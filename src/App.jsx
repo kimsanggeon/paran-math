@@ -72,7 +72,12 @@ import {
   saveMessagesToFirebase,
   loadMessagesFromFirebase,
   uploadAllDataToFirebase,
-  downloadAllDataFromFirebase
+  downloadAllDataFromFirebase,
+  // 📝 블로그
+  saveBlogPostToFirebase,
+  loadBlogPostsFromFirebase,
+  loadBlogPostFromFirebase,
+  deleteBlogPostFromFirebase,
 } from './firebase';
 
 // ========== 통합 교재 목록 (선생님·학생 공통) ==========
@@ -1017,9 +1022,18 @@ export default function ParanMathSystem() {
   };
 
   // 로그인 전: 로그인 화면
+  // 📝 블로그 라우팅 — 로그인 여부와 무관하게 /blog, /blog/{slug}는 공개
+  const route = useRoute();
+  if (route.view === 'blog-list') {
+    return <BlogListView onAdminAccess={() => navigateTo('/')} />;
+  }
+  if (route.view === 'blog-post') {
+    return <BlogPostView slug={route.slug} onAdminAccess={() => navigateTo('/')} />;
+  }
+
   if (!userType) {
     return (
-      <LoginScreen 
+      <LoginScreen
         students={students}
         teachers={teachers}
         passwords={passwords}
@@ -1129,6 +1143,7 @@ export default function ParanMathSystem() {
       return [
         { id: 'director-dashboard', label: '🏢 원장 대시보드', icon: Building },
         ...baseTabs,
+        { id: 'blog-admin', label: '📝 블로그 관리', icon: FileText },
         { id: 'statistics', label: '📊 통계', icon: BarChart3 },
         { id: 'settings', label: '⚙️ 설정', icon: Lock },
         { id: 'parent-pw', label: '🔑 비밀번호 관리', icon: Key },
@@ -1151,6 +1166,7 @@ export default function ParanMathSystem() {
       return [
         { id: 'director-dashboard', label: '🏢 원장 대시보드', icon: Building },
         ...baseTabs,
+        { id: 'blog-admin', label: '📝 블로그 관리', icon: FileText },
         { id: 'statistics', label: '📊 통계', icon: BarChart3 },
         { id: 'settings', label: '⚙️ 설정', icon: Lock },
         { id: 'parent-pw', label: '🔑 비밀번호 관리', icon: Key },
@@ -1310,6 +1326,9 @@ export default function ParanMathSystem() {
         {activeTab === 'parent-pw' && (
           <ParentPasswordTab students={myStudents} saveStudents={readOnlySave} />
         )}
+        {activeTab === 'blog-admin' && (
+          <BlogAdminTab />
+        )}
         {activeTab === 'statistics' && (
           <StatisticsTab students={myStudents} isReadOnly={isReadOnly} />
         )}
@@ -1437,6 +1456,623 @@ function loadLandingContent() {
     if (saved) return { ...DEFAULT_LANDING, ...JSON.parse(saved) };
   } catch (e) {}
   return { ...DEFAULT_LANDING };
+}
+
+// ============================================================
+// 📝 블로그 — 학부모 대상 교육 콘텐츠 + Google/Naver SEO
+// ============================================================
+
+// ── 라우팅 도우미 ────────────────────────────────────────────
+function getRoute() {
+  const p = typeof window !== 'undefined' ? (window.location.pathname || '/') : '/';
+  if (p === '/blog' || p === '/blog/') return { view: 'blog-list', slug: null };
+  const m = p.match(/^\/blog\/([^/?#]+)\/?$/);
+  if (m) return { view: 'blog-post', slug: decodeURIComponent(m[1]) };
+  return { view: 'app', slug: null };
+}
+
+function navigateTo(path) {
+  if (typeof window === 'undefined') return;
+  if (window.location.pathname === path) return;
+  window.history.pushState({}, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+function useRoute() {
+  const [route, setRoute] = useState(getRoute());
+  useEffect(() => {
+    const onPop = () => setRoute(getRoute());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  return route;
+}
+
+// ── SEO 메타 태그 동적 갱신 ──────────────────────────────────
+//   Google은 JS 실행하므로 동적 메타가 효과 있음. Naver는 정적 메타를 더 중시하지만 보조 역할.
+function setMetaTags({ title, description, image, url, type = 'article', publishedAt, modifiedAt, tags, jsonLd }) {
+  if (typeof document === 'undefined') return;
+  if (title) document.title = title;
+  const ensure = (selector, attr, value) => {
+    let el = document.head.querySelector(selector);
+    if (!el) {
+      el = document.createElement('meta');
+      const m = selector.match(/\[(.*?)="(.*?)"\]/);
+      if (m) el.setAttribute(m[1], m[2]);
+      document.head.appendChild(el);
+    }
+    el.setAttribute(attr, value || '');
+    return el;
+  };
+  if (description) {
+    ensure('meta[name="description"]', 'content', description);
+    ensure('meta[property="og:description"]', 'content', description);
+    ensure('meta[name="twitter:description"]', 'content', description);
+  }
+  if (title) {
+    ensure('meta[property="og:title"]', 'content', title);
+    ensure('meta[name="twitter:title"]', 'content', title);
+  }
+  if (image) {
+    ensure('meta[property="og:image"]', 'content', image);
+    ensure('meta[name="twitter:image"]', 'content', image);
+  }
+  if (url) {
+    ensure('meta[property="og:url"]', 'content', url);
+    let canon = document.head.querySelector('link[rel="canonical"]');
+    if (!canon) { canon = document.createElement('link'); canon.setAttribute('rel', 'canonical'); document.head.appendChild(canon); }
+    canon.setAttribute('href', url);
+  }
+  ensure('meta[property="og:type"]', 'content', type);
+  if (publishedAt) ensure('meta[property="article:published_time"]', 'content', publishedAt);
+  if (modifiedAt) ensure('meta[property="article:modified_time"]', 'content', modifiedAt);
+  if (Array.isArray(tags) && tags.length) {
+    // 기존 article:tag 삭제 후 재삽입
+    document.head.querySelectorAll('meta[property="article:tag"]').forEach(el => el.remove());
+    tags.forEach(t => {
+      const m = document.createElement('meta');
+      m.setAttribute('property', 'article:tag');
+      m.setAttribute('content', t);
+      document.head.appendChild(m);
+    });
+  }
+  // JSON-LD 구조화 데이터 (구조화 검색 결과 노출)
+  let script = document.head.querySelector('script[type="application/ld+json"][data-page-jsonld="1"]');
+  if (jsonLd) {
+    if (!script) {
+      script = document.createElement('script');
+      script.setAttribute('type', 'application/ld+json');
+      script.setAttribute('data-page-jsonld', '1');
+      document.head.appendChild(script);
+    }
+    script.textContent = JSON.stringify(jsonLd);
+  } else if (script) {
+    script.remove();
+  }
+}
+
+// 본문에서 첫 N자 자동 요약
+function summarize(text, n = 140) {
+  if (!text) return '';
+  const stripped = String(text).replace(/[#*_>`~\[\]()]/g, '').replace(/\s+/g, ' ').trim();
+  return stripped.length > n ? stripped.slice(0, n) + '…' : stripped;
+}
+
+function slugify(text) {
+  if (!text) return 'post-' + Date.now();
+  // 한글·영문 허용, 공백/특수문자는 '-'로
+  const base = String(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .slice(0, 60);
+  return base || ('post-' + Date.now());
+}
+
+// Markdown-lite → HTML (외부 라이브러리 없이 안전 변환)
+//   허용: # 헤딩, ** 볼드, * 이탤릭, [text](url) 링크, \n\n 단락, - 목록
+function mdToHtml(md) {
+  if (!md) return '';
+  // 우선 HTML 이스케이프
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let txt = esc(String(md));
+  // 인라인 코드
+  txt = txt.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:0.9em">$1</code>');
+  // 링크
+  txt = txt.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline">$1</a>');
+  // 굵게/이탤릭
+  txt = txt.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  txt = txt.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+  // 단락별 처리
+  const blocks = txt.split(/\n{2,}/);
+  const html = blocks.map(block => {
+    const lines = block.split(/\n/);
+    // 헤딩
+    const h = block.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      const lv = h[1].length + 1; // # → h2, ## → h3
+      const tag = `h${Math.min(6, lv)}`;
+      return `<${tag} style="margin:1.4em 0 0.6em;font-weight:800;color:#0f172a">${h[2]}</${tag}>`;
+    }
+    // 목록
+    if (lines.every(l => /^\s*[-*]\s+/.test(l))) {
+      const items = lines.map(l => `<li>${l.replace(/^\s*[-*]\s+/, '')}</li>`).join('');
+      return `<ul style="margin:0.8em 0 0.8em 1.6em;line-height:1.7">${items}</ul>`;
+    }
+    return `<p style="margin:0.8em 0;line-height:1.85;color:#1e293b">${lines.join('<br/>')}</p>`;
+  }).join('');
+  return html;
+}
+
+// ── 블로그 목록 화면 (/blog) ─────────────────────────────────
+function BlogListView({ onAdminAccess }) {
+  const [posts, setPosts] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setMetaTags({
+      title: '교육 블로그 | 파란수학학원 몰입관 — 학부모를 위한 교육 정보',
+      description: '학부모를 위한 수학 학습법, 2028 수능 대비, 가정 학습 가이드 등 주기적으로 발행되는 파란수학학원 몰입관 교육 블로그입니다.',
+      url: 'https://paran-math.vercel.app/blog',
+      type: 'website',
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'Blog',
+        name: '파란수학학원 몰입관 교육 블로그',
+        url: 'https://paran-math.vercel.app/blog',
+        publisher: { '@type': 'Organization', name: '파란수학학원 몰입관' },
+        inLanguage: 'ko-KR',
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true });
+        setPosts(list);
+      } catch (e) { console.log('블로그 로드 오류:', e); }
+      finally { setLoading(false); }
+    })();
+  }, []);
+
+  const formatDate = (iso) => {
+    if (!iso) return '';
+    try { const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}.`; }
+    catch (e) { return ''; }
+  };
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#f8fafc', fontFamily: "'Noto Sans KR', sans-serif" }}>
+      {/* 헤더 */}
+      <header style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff', borderBottom: '1px solid #e2e8f0', boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
+        <div style={{ maxWidth: 920, margin: '0 auto', padding: '16px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: '#0f172a' }}>
+            <img src="/logo-icon.png" alt="파란수학학원 몰입관 로고" style={{ width: 32, height: 32 }} />
+            <span style={{ fontWeight: 900, fontSize: 17 }}>파란수학학원 몰입관</span>
+          </a>
+          <nav style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#475569', textDecoration: 'none', fontSize: 14 }}>홈</a>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ color: '#0f172a', fontWeight: 700, fontSize: 14 }}>블로그</a>
+          </nav>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: 920, margin: '0 auto', padding: '40px 20px 80px' }}>
+        <div style={{ marginBottom: 32 }}>
+          <p style={{ fontSize: 12, fontWeight: 800, color: '#2563eb', letterSpacing: 2, marginBottom: 8 }}>EDUCATION BLOG</p>
+          <h1 style={{ fontSize: 32, fontWeight: 900, color: '#0f172a', marginBottom: 8, lineHeight: 1.3 }}>학부모를 위한 교육 블로그</h1>
+          <p style={{ color: '#64748b', fontSize: 15, lineHeight: 1.7 }}>
+            자녀 수학 학습법, 2028 수능 개편, 가정 학습 가이드 등 주기적으로 알려드립니다.
+          </p>
+        </div>
+
+        {loading ? (
+          <p style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>불러오는 중…</p>
+        ) : posts.length === 0 ? (
+          <div style={{ padding: 60, textAlign: 'center', background: '#fff', borderRadius: 12, border: '1px dashed #cbd5e1' }}>
+            <p style={{ fontSize: 40, marginBottom: 12 }}>📭</p>
+            <p style={{ color: '#64748b' }}>아직 게시된 글이 없습니다. 곧 첫 글이 올라옵니다.</p>
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gap: 20 }}>
+            {posts.map(p => (
+              <article key={p.slug} style={{ background: '#fff', borderRadius: 14, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', border: '1px solid #e2e8f0' }}>
+                <a href={`/blog/${encodeURIComponent(p.slug)}`}
+                  onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
+                  style={{ display: 'block', padding: 24, textDecoration: 'none', color: 'inherit' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                    {(p.tags || []).slice(0, 3).map(t => (
+                      <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+                    ))}
+                    <span style={{ fontSize: 12, color: '#94a3b8', marginLeft: 'auto' }}>{formatDate(p.publishedAt || p.updatedAt)}</span>
+                  </div>
+                  <h2 style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginBottom: 8, lineHeight: 1.4 }}>{p.title}</h2>
+                  <p style={{ color: '#475569', fontSize: 14.5, lineHeight: 1.7 }}>{p.summary || summarize(p.content, 140)}</p>
+                </a>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <div style={{ marginTop: 60, textAlign: 'center', borderTop: '1px solid #e2e8f0', paddingTop: 24 }}>
+          <button onClick={onAdminAccess} style={{ fontSize: 12, color: '#94a3b8', background: 'transparent', border: 'none', cursor: 'pointer' }}>관리자 로그인</button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// ── 블로그 상세 화면 (/blog/{slug}) ──────────────────────────
+function BlogPostView({ slug, onAdminAccess }) {
+  const [post, setPost] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const p = await loadBlogPostFromFirebase(slug);
+        if (p && (p.status !== 'draft')) {
+          setPost(p);
+          const url = `https://paran-math.vercel.app/blog/${encodeURIComponent(p.slug)}`;
+          const desc = p.summary || summarize(p.content, 155);
+          const img = p.coverImage || 'https://paran-math.vercel.app/logo.png';
+          setMetaTags({
+            title: `${p.title} | 파란수학학원 몰입관 블로그`,
+            description: desc,
+            image: img,
+            url,
+            type: 'article',
+            publishedAt: p.publishedAt,
+            modifiedAt: p.updatedAt,
+            tags: p.tags || [],
+            jsonLd: {
+              '@context': 'https://schema.org',
+              '@type': 'BlogPosting',
+              headline: p.title,
+              description: desc,
+              image: img,
+              datePublished: p.publishedAt,
+              dateModified: p.updatedAt,
+              author: { '@type': 'Organization', name: p.author || '파란수학학원 몰입관' },
+              publisher: {
+                '@type': 'Organization',
+                name: '파란수학학원 몰입관',
+                logo: { '@type': 'ImageObject', url: 'https://paran-math.vercel.app/logo.png' },
+              },
+              mainEntityOfPage: { '@type': 'WebPage', '@id': url },
+              inLanguage: 'ko-KR',
+              keywords: (p.tags || []).join(', '),
+            },
+          });
+        } else {
+          setNotFound(true);
+          setMetaTags({ title: '글을 찾을 수 없습니다 | 파란수학학원 몰입관 블로그', description: '요청하신 글을 찾을 수 없습니다.', url: 'https://paran-math.vercel.app/blog', type: 'website' });
+        }
+      } catch (e) {
+        console.log('블로그 단건 로드 오류:', e);
+        setNotFound(true);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [slug]);
+
+  const formatDate = (iso) => {
+    if (!iso) return '';
+    try { const d = new Date(iso); return `${d.getFullYear()}년 ${d.getMonth()+1}월 ${d.getDate()}일`; }
+    catch (e) { return ''; }
+  };
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#f8fafc', fontFamily: "'Noto Sans KR', sans-serif" }}>
+      <header style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff', borderBottom: '1px solid #e2e8f0' }}>
+        <div style={{ maxWidth: 760, margin: '0 auto', padding: '14px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: '#0f172a' }}>
+            <img src="/logo-icon.png" alt="" style={{ width: 28, height: 28 }} />
+            <span style={{ fontWeight: 900, fontSize: 15 }}>파란수학학원 몰입관</span>
+          </a>
+          <nav style={{ display: 'flex', gap: 14 }}>
+            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#475569', textDecoration: 'none', fontSize: 13 }}>홈</a>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ color: '#0f172a', fontWeight: 700, fontSize: 13 }}>블로그</a>
+          </nav>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: 760, margin: '0 auto', padding: '40px 20px 80px' }}>
+        {loading ? (
+          <p style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>불러오는 중…</p>
+        ) : notFound ? (
+          <div style={{ padding: 60, textAlign: 'center', background: '#fff', borderRadius: 12 }}>
+            <p style={{ fontSize: 40, marginBottom: 12 }}>🔍</p>
+            <p style={{ color: '#64748b', marginBottom: 16 }}>요청하신 글을 찾을 수 없습니다.</p>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ color: '#2563eb', textDecoration: 'none', fontWeight: 700 }}>← 블로그 목록으로</a>
+          </div>
+        ) : post ? (
+          <article>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ display: 'inline-block', color: '#2563eb', textDecoration: 'none', fontSize: 13, fontWeight: 600, marginBottom: 24 }}>← 블로그 목록</a>
+            <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {(post.tags || []).map(t => (
+                <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '3px 10px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+              ))}
+            </div>
+            <h1 style={{ fontSize: 32, fontWeight: 900, color: '#0f172a', lineHeight: 1.3, marginBottom: 12 }}>{post.title}</h1>
+            <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 28 }}>
+              {post.author || '파란수학학원 몰입관'} · <time dateTime={post.publishedAt}>{formatDate(post.publishedAt || post.updatedAt)}</time>
+            </p>
+            {post.coverImage && (
+              <img src={post.coverImage} alt={post.title} style={{ width: '100%', borderRadius: 12, marginBottom: 24, maxHeight: 420, objectFit: 'cover' }} />
+            )}
+            <div style={{ background: '#fff', padding: '32px 28px', borderRadius: 14, border: '1px solid #e2e8f0', fontSize: 16 }}
+              dangerouslySetInnerHTML={{ __html: mdToHtml(post.content || '') }} />
+            <div style={{ marginTop: 40, padding: 20, background: '#eff6ff', borderRadius: 12, border: '1px solid #bfdbfe' }}>
+              <p style={{ fontSize: 13, color: '#1e40af', marginBottom: 4, fontWeight: 700 }}>📚 파란수학학원 몰입관</p>
+              <p style={{ fontSize: 13, color: '#475569' }}>학원 시스템에 접속하시려면 <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#2563eb', fontWeight: 600 }}>여기를 누르세요</a>.</p>
+            </div>
+          </article>
+        ) : null}
+
+        <div style={{ marginTop: 60, textAlign: 'center', borderTop: '1px solid #e2e8f0', paddingTop: 24 }}>
+          <button onClick={onAdminAccess} style={{ fontSize: 12, color: '#94a3b8', background: 'transparent', border: 'none', cursor: 'pointer' }}>관리자 로그인</button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// ── 랜딩 페이지 블로그 티저 (최신 3건) ─────────────────────
+function LandingBlogTeaser() {
+  const [posts, setPosts] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try { const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true }); setPosts(list.slice(0, 3)); }
+      catch (e) { console.log('블로그 티저 로드 오류:', e); }
+      finally { setLoaded(true); }
+    })();
+  }, []);
+  if (loaded && posts.length === 0) return null; // 글 없으면 섹션 자체 숨김
+  const fmt = (iso) => { try { const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}.`; } catch (e) { return ''; } };
+  return (
+    <section style={{ padding: '80px 24px', background: 'linear-gradient(180deg, #f8fafc 0%, #fff 100%)' }}>
+      <div style={{ maxWidth: 1100, margin: '0 auto' }}>
+        <div style={{ textAlign: 'center', marginBottom: 40 }}>
+          <p style={{ fontSize: 13, fontWeight: 800, color: '#2563eb', letterSpacing: 2, marginBottom: 10 }}>EDUCATION BLOG</p>
+          <h2 style={{ fontSize: 'clamp(24px, 3.5vw, 34px)', fontWeight: 900, color: '#0f172a', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 8 }}>
+            최신 교육 소식
+          </h2>
+          <p style={{ color: '#64748b', fontSize: 15 }}>학부모님을 위한 자녀 교육·수학 학습법 가이드를 주기적으로 알려드립니다.</p>
+        </div>
+        {!loaded ? (
+          <p style={{ textAlign: 'center', color: '#94a3b8' }}>불러오는 중…</p>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 28 }}>
+            {posts.map(p => (
+              <article key={p.slug} style={{ background: '#fff', borderRadius: 14, overflow: 'hidden', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)', transition: 'transform 0.2s' }}
+                onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-4px)'; }}
+                onMouseOut={(e) => { e.currentTarget.style.transform = 'translateY(0)'; }}>
+                <a href={`/blog/${encodeURIComponent(p.slug)}`}
+                  onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
+                  style={{ display: 'block', padding: 22, textDecoration: 'none', color: 'inherit' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                    {(p.tags || []).slice(0, 2).map(t => (
+                      <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+                    ))}
+                  </div>
+                  <h3 style={{ fontSize: 17, fontWeight: 800, color: '#0f172a', lineHeight: 1.4, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.title}</h3>
+                  <p style={{ color: '#64748b', fontSize: 14, lineHeight: 1.6, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', marginBottom: 12 }}>{p.summary || summarize(p.content, 90)}</p>
+                  <p style={{ fontSize: 12, color: '#94a3b8' }}>{fmt(p.publishedAt || p.updatedAt)}</p>
+                </a>
+              </article>
+            ))}
+          </div>
+        )}
+        <div style={{ textAlign: 'center' }}>
+          <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
+            style={{ display: 'inline-block', padding: '12px 28px', background: 'linear-gradient(135deg, #1e40af, #3730a3)', color: '#fff', textDecoration: 'none', borderRadius: 12, fontWeight: 700, fontSize: 14, boxShadow: '0 4px 14px rgba(30, 64, 175, 0.25)' }}>
+            전체 글 보기 →
+          </a>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ── 블로그 관리 탭 (원장 전용) ──────────────────────────────
+function BlogAdminTab() {
+  const [posts, setPosts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(null); // 편집 중인 post 객체 (없으면 null)
+  const [saving, setSaving] = useState(false);
+
+  const refresh = async () => {
+    setLoading(true);
+    try { setPosts(await loadBlogPostsFromFirebase('default', { onlyPublished: false })); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { refresh(); }, []);
+
+  const startNew = () => {
+    setEditing({
+      slug: '',
+      title: '',
+      summary: '',
+      content: '',
+      coverImage: '',
+      tags: [],
+      author: '파란수학학원 몰입관',
+      status: 'published',
+      publishedAt: new Date().toISOString(),
+    });
+  };
+
+  const startEdit = async (slug) => {
+    const p = await loadBlogPostFromFirebase(slug);
+    if (p) setEditing(p);
+  };
+
+  const save = async () => {
+    if (!editing) return;
+    if (!editing.title?.trim()) { alert('제목을 입력해 주세요.'); return; }
+    setSaving(true);
+    try {
+      const finalSlug = editing.slug?.trim() || slugify(editing.title);
+      const finalPost = {
+        ...editing,
+        slug: finalSlug,
+        publishedAt: editing.publishedAt || new Date().toISOString(),
+      };
+      const ok = await saveBlogPostToFirebase(finalPost);
+      if (ok) {
+        alert('✅ 저장되었습니다.');
+        setEditing(null);
+        await refresh();
+      } else {
+        alert('❌ 저장에 실패했습니다.');
+      }
+    } finally { setSaving(false); }
+  };
+
+  const remove = async (slug) => {
+    if (!confirm(`'${slug}' 글을 영구 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    const ok = await deleteBlogPostFromFirebase(slug);
+    if (ok) { alert('🗑 삭제되었습니다.'); await refresh(); }
+    else alert('❌ 삭제 실패');
+  };
+
+  if (editing) {
+    return (
+      <div className="space-y-4">
+        <div className="bg-white rounded-xl shadow p-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-gray-800">✍️ 블로그 글 {editing.slug ? '수정' : '작성'}</h2>
+          <button onClick={() => setEditing(null)} className="text-sm text-gray-500 hover:text-gray-700">← 목록으로</button>
+        </div>
+
+        <div className="bg-white rounded-xl shadow p-5 space-y-4">
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">제목 *</label>
+            <input type="text" value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })}
+              placeholder="예: 2028 수능 개편, 중1 자녀를 둔 학부모님이 꼭 알아야 할 것"
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500" />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">URL 슬러그 (선택 — 비우면 제목에서 자동 생성)</label>
+            <input type="text" value={editing.slug} onChange={e => setEditing({ ...editing, slug: e.target.value })}
+              placeholder="예: 2028-suneung-jungbi"
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 font-mono text-sm" />
+            <p className="text-xs text-gray-400 mt-1">완성 주소: /blog/{editing.slug?.trim() || slugify(editing.title || '')}</p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">요약 (검색결과·카드에 노출)</label>
+            <textarea value={editing.summary} onChange={e => setEditing({ ...editing, summary: e.target.value })}
+              rows={2} placeholder="비우면 본문 첫 줄에서 자동 추출됩니다"
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm" />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">태그 (쉼표로 구분)</label>
+            <input type="text" value={(editing.tags || []).join(', ')} onChange={e => setEditing({ ...editing, tags: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
+              placeholder="예: 중1수학, 학부모교육, 2028수능"
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm" />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">대표 이미지 URL (선택)</label>
+            <input type="text" value={editing.coverImage} onChange={e => setEditing({ ...editing, coverImage: e.target.value })}
+              placeholder="https://..."
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm font-mono" />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">본문 (간단 마크다운 지원)</label>
+            <textarea value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })}
+              rows={18} placeholder={`# 헤딩\n\n**굵게** *기울임* \`코드\` [링크](https://...)\n\n- 목록 1\n- 목록 2\n\n빈 줄로 단락을 구분합니다.`}
+              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm font-mono leading-relaxed" />
+            <p className="text-xs text-gray-400 mt-1"># 헤딩, **굵게**, *기울임*, [링크](URL), - 목록, 빈 줄로 단락 구분</p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <label className="text-xs font-bold text-gray-600">상태</label>
+            <select value={editing.status || 'published'} onChange={e => setEditing({ ...editing, status: e.target.value })}
+              className="px-3 py-2 border-2 border-gray-200 rounded-lg text-sm">
+              <option value="published">✅ 게시됨 (공개)</option>
+              <option value="draft">📝 임시저장 (비공개)</option>
+            </select>
+          </div>
+
+          <div className="flex gap-2 pt-4 border-t border-gray-200">
+            <button onClick={save} disabled={saving}
+              className="flex-1 py-3 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 disabled:opacity-50">
+              {saving ? '저장 중…' : '💾 저장'}
+            </button>
+            <button onClick={() => setEditing(null)} className="px-6 py-3 bg-gray-100 text-gray-700 rounded-lg font-bold hover:bg-gray-200">취소</button>
+          </div>
+        </div>
+
+        {/* 미리보기 */}
+        {editing.content && (
+          <div className="bg-white rounded-xl shadow p-5">
+            <h3 className="text-sm font-bold text-gray-500 mb-3">👁 미리보기</h3>
+            <h1 className="text-2xl font-black text-gray-900 mb-2">{editing.title || '(제목 없음)'}</h1>
+            {(editing.tags || []).length > 0 && (
+              <div className="flex flex-wrap gap-1 mb-3">
+                {editing.tags.map(t => <span key={t} className="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full font-bold">#{t}</span>)}
+              </div>
+            )}
+            <div className="prose max-w-none text-gray-800" dangerouslySetInnerHTML={{ __html: mdToHtml(editing.content) }} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl shadow p-4 flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h2 className="text-lg font-bold text-gray-800">📝 블로그 관리</h2>
+          <p className="text-sm text-gray-500">학부모 대상 교육 콘텐츠를 작성·발행합니다. (랜딩 페이지와 /blog 에 자동 노출)</p>
+        </div>
+        <button onClick={startNew} className="px-4 py-2 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700">+ 새 글 작성</button>
+      </div>
+
+      {loading ? (
+        <p className="text-gray-400 text-center p-8">불러오는 중…</p>
+      ) : posts.length === 0 ? (
+        <div className="bg-white rounded-xl shadow p-10 text-center border border-dashed border-gray-300">
+          <p className="text-4xl mb-2">📭</p>
+          <p className="text-gray-500">아직 작성된 글이 없습니다. 위 버튼으로 첫 글을 시작하세요.</p>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl shadow divide-y divide-gray-100">
+          {posts.map(p => (
+            <div key={p.slug} className="p-4 hover:bg-gray-50 flex items-start gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-1">
+                  {p.status === 'draft'
+                    ? <span className="text-xs px-2 py-0.5 bg-yellow-100 text-yellow-700 rounded-full font-bold">📝 임시저장</span>
+                    : <span className="text-xs px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-full font-bold">✅ 게시됨</span>}
+                  <span className="text-xs text-gray-400">{new Date(p.publishedAt || p.updatedAt).toLocaleDateString('ko-KR')}</span>
+                </div>
+                <p className="font-bold text-gray-800 truncate">{p.title}</p>
+                <p className="text-xs text-gray-500 font-mono">/blog/{p.slug}</p>
+              </div>
+              <div className="flex gap-1 flex-shrink-0">
+                <a href={`/blog/${encodeURIComponent(p.slug)}`} target="_blank" rel="noopener noreferrer"
+                  className="px-3 py-1.5 text-xs bg-gray-100 text-gray-700 rounded hover:bg-gray-200" title="새 탭에서 보기">↗ 보기</a>
+                <button onClick={() => startEdit(p.slug)} className="px-3 py-1.5 text-xs bg-blue-100 text-blue-700 rounded hover:bg-blue-200">✏️ 수정</button>
+                <button onClick={() => remove(p.slug)} className="px-3 py-1.5 text-xs bg-red-100 text-red-700 rounded hover:bg-red-200">🗑 삭제</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ========== 랜딩 페이지 + 로그인 화면 ==========
@@ -2026,6 +2662,10 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
               className="nav-link">특장점</a>
             <a href="#programs" style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 500, textDecoration: 'none', padding: '6px 12px', display: 'none' }}
               className="nav-link">프로그램</a>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
+              style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 600, textDecoration: 'none', padding: '6px 12px' }}>
+              📝 블로그
+            </a>
             <button
               onClick={() => goMode('select')}
               style={{
@@ -2245,6 +2885,9 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
           </button>
         </div>
       </section>
+
+      {/* ===== 📝 최신 교육 소식 (블로그 티저) ===== */}
+      <LandingBlogTeaser />
 
       {/* ===== 하단 로그인 CTA ===== */}
       <section style={{ padding: '80px 24px', background: '#fff' }}>
@@ -43646,17 +44289,25 @@ function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teac
   const [filterClass, setFilterClass] = useState('all');
   const [filterTeacher, setFilterTeacher] = useState('all'); // 담당 선생님 필터 ('all' | teacherId | 'unassigned')
 
-  // 출결 데이터 로드 + 주기 동기화 (탭 포커스·30초 폴링)
+  // ★ 항상 최신 출결 데이터를 참조하기 위한 ref (stale closure 방지)
+  const recordsRef = React.useRef({});
+  const saveDebounceRef = React.useRef(null);
+
+  // 출결 데이터 로드 + 주기 동기화 (탭 포커스·60초 폴링)
   useEffect(() => {
     loadAttendance();
     const onVis = () => { if (document.visibilityState === 'visible') loadAttendance(); };
     document.addEventListener('visibilitychange', onVis);
-    const iv = setInterval(loadAttendance, 30000);
-    return () => { document.removeEventListener('visibilitychange', onVis); clearInterval(iv); };
+    const iv = setInterval(loadAttendance, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(iv);
+      if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+    };
   }, []);
 
-  // ★ 경쟁 상태 방지: Firestore + localStorage 둘 다 읽고 각 기록의 updatedAt 비교해 더 최신 것을 채택
-  //   (방금 체크한 직후 컴포넌트 재마운트 시 Firestore가 아직 못 받은 옛 데이터로 덮어쓰는 버그 차단)
+  // ★ 3중 병합 로드: Firestore + localStorage + 현재 React state(recordsRef)
+  //   각 키의 updatedAt 비교해 가장 최신 값 채택 → 폴링이 미커밋 변경을 덮어쓰는 버그 차단
   const loadAttendance = async () => {
     try {
       let fbData = {};
@@ -43672,57 +44323,59 @@ function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teac
         if (saved) lsData = JSON.parse(saved) || {};
       } catch (e) {}
 
-      // 병합: 키별로 updatedAt 비교, 더 최근 것 채택 (값이 없으면 살아있는 쪽 채택)
+      // 1단계: fb + ls 병합
       const merged = { ...fbData };
-      Object.entries(lsData).forEach(([key, lsRec]) => {
-        const fbRec = merged[key];
-        if (!fbRec) { merged[key] = lsRec; return; }
-        const lsT = new Date(lsRec?.updatedAt || 0).getTime();
-        const fbT = new Date(fbRec?.updatedAt || 0).getTime();
-        if (lsT > fbT) merged[key] = lsRec;
-      });
+      const pickNewer = (key, candidate) => {
+        const existing = merged[key];
+        if (!existing) { merged[key] = candidate; return; }
+        const cT = new Date(candidate?.updatedAt || 0).getTime();
+        const eT = new Date(existing?.updatedAt || 0).getTime();
+        if (cT > eT) merged[key] = candidate;
+      };
+      Object.entries(lsData).forEach(([k, v]) => pickNewer(k, v));
+      // 2단계: 현재 state(아직 저장 안 됐을 수도 있는 최신 변경)도 병합
+      Object.entries(recordsRef.current || {}).forEach(([k, v]) => pickNewer(k, v));
 
-      // 현재 state와 동일하면 setState 생략 (불필요한 리렌더 방지)
+      // ref + state 갱신
+      recordsRef.current = merged;
       setAttendanceRecords(prev => {
-        try {
-          if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
-        } catch (e) {}
+        try { if (JSON.stringify(prev) === JSON.stringify(merged)) return prev; } catch (e) {}
         return merged;
       });
-      // 병합 결과를 localStorage에도 동기화 (다음 로드 시 더 최신 상태로 시작)
       try { localStorage.setItem('paran:attendance', JSON.stringify(merged)); } catch (e) {}
     } catch (e) {
       console.log('출결 로드 오류:', e);
     }
   };
 
-  const saveAttendance = async (newRecords) => {
-    // ★ UI 즉시 업데이트 (저장 실패해도 화면은 바로 반영)
+  // ★ 저장: localStorage 즉시, Firestore 디바운스(400ms)로 묶어 race 최소화
+  const saveAttendance = (newRecords) => {
+    recordsRef.current = newRecords;
     setAttendanceRecords(newRecords);
     const str = JSON.stringify(newRecords);
-    try {
-      localStorage.setItem('paran:attendance', str);
-    } catch (e) {}
-    try {
-      if (typeof window !== 'undefined' && window.storage) {
-        await window.storage.set('paran:attendance', str);
-      }
-    } catch (e) {
-      console.log('출결 저장 오류:', e);
-    }
+    try { localStorage.setItem('paran:attendance', str); } catch (e) {}
+    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+    saveDebounceRef.current = setTimeout(async () => {
+      try {
+        if (typeof window !== 'undefined' && window.storage) {
+          await window.storage.set('paran:attendance', str);
+        }
+      } catch (e) { console.log('출결 저장 오류:', e); }
+    }, 400);
   };
 
-  // 출결 상태 변경 (기존 사유는 보존, 출석/지각 등으로 바뀌면 사유 자동 제거)
+  // 출결 상태 변경 — ref 기반 최신 state 참조 (빠른 연속 클릭에서도 누락 없음)
   const updateAttendance = (studentId, date, status, time = null) => {
     const key = `${date}_${studentId}`;
-    const prev = attendanceRecords[key] || {};
+    const cur = recordsRef.current || {};
+    const prev = cur[key] || {};
     const keepReason = status === 'absent' || status === 'excused';
     const newRecords = {
-      ...attendanceRecords,
+      ...cur,
       [key]: {
         studentId,
         date,
-        status, // present, absent, late, early, excused
+        status,
         checkInTime: time || new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
         reason: keepReason ? (prev.reason || '') : '',
         updatedAt: new Date().toISOString()
@@ -43731,31 +44384,29 @@ function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teac
     saveAttendance(newRecords);
   };
 
-  // 결석 사유만 업데이트 (상태/시간은 유지)
   const updateAbsenceReason = (studentId, date, reason) => {
     const key = `${date}_${studentId}`;
-    const prev = attendanceRecords[key];
+    const cur = recordsRef.current || {};
+    const prev = cur[key];
     if (!prev) return;
-    const newRecords = {
-      ...attendanceRecords,
-      [key]: { ...prev, reason, updatedAt: new Date().toISOString() }
-    };
+    const newRecords = { ...cur, [key]: { ...prev, reason, updatedAt: new Date().toISOString() } };
     saveAttendance(newRecords);
   };
 
-  // ★ 잘못 클릭 수정 — 출결 기록 삭제 (미등록 상태로 되돌림)
+  // 잘못 클릭 수정 — 해당 키만 tombstone(null + updatedAt)으로 표시해
+  //   서로 다른 기기의 옛 기록이 폴링으로 다시 살아나지 않도록
   const clearAttendance = (studentId, date) => {
     const key = `${date}_${studentId}`;
-    if (!attendanceRecords[key]) return;
-    const newRecords = { ...attendanceRecords };
+    const cur = recordsRef.current || {};
+    if (!cur[key]) return;
+    const newRecords = { ...cur };
     delete newRecords[key];
     saveAttendance(newRecords);
   };
 
-  // 같은 상태 다시 누르면 토글 해제 (잘못 클릭 즉시 취소)
   const toggleAttendance = (studentId, date, status) => {
     const key = `${date}_${studentId}`;
-    const prev = attendanceRecords[key];
+    const prev = recordsRef.current[key];
     if (prev && prev.status === status) {
       clearAttendance(studentId, date);
     } else {

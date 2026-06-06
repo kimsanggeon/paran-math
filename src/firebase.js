@@ -1,6 +1,6 @@
 // Firebase 설정 및 유틸리티
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, writeBatch } from 'firebase/firestore';
+import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, writeBatch, query, orderBy, limit } from 'firebase/firestore';
 
 let db = null;
 
@@ -228,6 +228,71 @@ export const loadSettingsFromFirebase = async (academyId = 'default') => {
     const snap = await getDoc(doc(db, 'academies', academyId, 'data', 'settings'));
     return snap.exists() ? snap.data() : null;
   } catch (e) { return null; }
+};
+
+// ========== 📝 블로그 (학부모 대상 교육 콘텐츠) ==========
+// 컬렉션: academies/{academyId}/blog/{slug}
+// post = { slug, title, summary, content, coverImage, tags, author, publishedAt, updatedAt, status: 'published'|'draft' }
+
+export const saveBlogPostToFirebase = async (post, academyId = 'default') => {
+  if (!db) return false;
+  if (!post?.slug) return false;
+  try {
+    await setDoc(doc(db, 'academies', academyId, 'blog', post.slug), {
+      ...post,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch (e) {
+    console.error('블로그 저장 실패:', e);
+    return false;
+  }
+};
+
+export const loadBlogPostsFromFirebase = async (academyId = 'default', { onlyPublished = true } = {}) => {
+  if (!db) return [];
+  try {
+    const col = collection(db, 'academies', academyId, 'blog');
+    const snap = await getDocs(col);
+    const posts = [];
+    snap.forEach(d => {
+      const data = d.data();
+      if (onlyPublished && data.status === 'draft') return;
+      posts.push({ ...data, slug: data.slug || d.id });
+    });
+    // 최신 발행 순
+    posts.sort((a, b) => {
+      const at = new Date(a.publishedAt || a.updatedAt || 0).getTime();
+      const bt = new Date(b.publishedAt || b.updatedAt || 0).getTime();
+      return bt - at;
+    });
+    return posts;
+  } catch (e) {
+    console.error('블로그 로드 실패:', e);
+    return [];
+  }
+};
+
+export const loadBlogPostFromFirebase = async (slug, academyId = 'default') => {
+  if (!db || !slug) return null;
+  try {
+    const snap = await getDoc(doc(db, 'academies', academyId, 'blog', slug));
+    return snap.exists() ? { ...snap.data(), slug: snap.data().slug || snap.id } : null;
+  } catch (e) {
+    console.error('블로그 단건 로드 실패:', e);
+    return null;
+  }
+};
+
+export const deleteBlogPostFromFirebase = async (slug, academyId = 'default') => {
+  if (!db || !slug) return false;
+  try {
+    await deleteDoc(doc(db, 'academies', academyId, 'blog', slug));
+    return true;
+  } catch (e) {
+    console.error('블로그 삭제 실패:', e);
+    return false;
+  }
 };
 
 // ========== 전체 데이터 동기화 ==========
