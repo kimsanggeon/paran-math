@@ -78,6 +78,11 @@ import {
   loadBlogPostsFromFirebase,
   loadBlogPostFromFirebase,
   deleteBlogPostFromFirebase,
+  likeBlogPost,
+  unlikeBlogPost,
+  addBlogComment,
+  loadBlogComments,
+  deleteBlogComment,
 } from './firebase';
 
 // ========== 통합 교재 목록 (선생님·학생 공통) ==========
@@ -147,9 +152,125 @@ function MiddleGradeBadge() {
 // 전체 교재 flat 배열 (검색·매핑용)
 const ALL_TEXTBOOKS = TEXTBOOK_GROUPS.flatMap(g => g.books);
 
+// 🆕 ========== 📎 첨부 파일 다운로드 헬퍼 (모바일 호환) ==========
+// base64 data URL → Blob → URL.createObjectURL → programmatic click
+// iOS Safari·Chrome Mobile 등에서 data URL + download 속성이 동작하지 않는 문제 해결
+function downloadAttachment(att) {
+  if (!att?.data) return;
+  try {
+    const [header, base64] = att.data.split(',');
+    const mime = header?.match(/:(.*?);/)?.[1] || att.type || 'application/octet-stream';
+    const binary = atob(base64 || '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = att.name || 'download';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 200);
+  } catch (e) {
+    console.error('파일 다운로드 실패:', e);
+    // Fallback — 새 탭에서 열기 (모바일은 여기서 사용자가 공유 메뉴로 저장)
+    try { window.open(att.data, '_blank'); } catch (e2) {}
+  }
+}
+
+// 🆕 ========== 🌱 몰입의 나무 (Forest 스타일 감정 애착 게임화) ==========
+const TREE_STAGES = [
+  { level: 0, name: '씨앗',       emoji: '🌰', waters: 0,   desc: '이제 막 심었어요' },
+  { level: 1, name: '새싹',       emoji: '🌱', waters: 5,   desc: '작은 새싹이 돋았어요' },
+  { level: 2, name: '어린 잎',    emoji: '🌿', waters: 15,  desc: '연두빛 잎이 자라요' },
+  { level: 3, name: '작은 나무',  emoji: '🪴', waters: 30,  desc: '작은 나무가 되었어요' },
+  { level: 4, name: '큰 나무',    emoji: '🌳', waters: 50,  desc: '큰 나무가 되었어요!' },
+  { level: 5, name: '꽃 핀 나무', emoji: '🌸', waters: 75,  desc: '꽃이 활짝 피었어요!' },
+  { level: 6, name: '열매 나무',  emoji: '🍎', waters: 100, desc: '🏆 열매가 열렸어요! (완성)' },
+];
+
+function getTreeState(student) {
+  const tree = student?.tower?.tree || { plantedAt: null, waterCount: 0, lastWateredAt: null, gardenCount: 0, lastAttitudeAvg: null };
+  const waters = tree.waterCount || 0;
+  // 현재 단계 결정
+  let currentStage = TREE_STAGES[0];
+  let nextStage = TREE_STAGES[1] || null;
+  for (let i = TREE_STAGES.length - 1; i >= 0; i--) {
+    if (waters >= TREE_STAGES[i].waters) {
+      currentStage = TREE_STAGES[i];
+      nextStage = TREE_STAGES[i + 1] || null;
+      break;
+    }
+  }
+  // 시들기 상태 결정 (마지막 물 준 날짜 기준)
+  const now = new Date();
+  const last = tree.lastWateredAt ? new Date(tree.lastWateredAt) : null;
+  const daysSince = last ? Math.floor((now - last) / 86400000) : 0;
+  let wiltState = 'healthy';
+  if (!last) wiltState = 'seed';
+  else if (daysSince >= 7) wiltState = 'dying';
+  else if (daysSince >= 4) wiltState = 'wilting';
+  else if (daysSince >= 2) wiltState = 'thirsty';
+  // 🆕 태도 <=2.5 시 즉시 시듦 (건강 상태를 wilting으로 강제 오버라이드)
+  const attAvg = Number(tree.lastAttitudeAvg);
+  const attitudeForcedWilt = !isNaN(attAvg) && attAvg > 0 && attAvg <= 2.5;
+  if (attitudeForcedWilt && (wiltState === 'healthy' || wiltState === 'thirsty' || wiltState === 'seed')) {
+    wiltState = 'wilting';
+  }
+  const progressToNext = nextStage
+    ? Math.min(1, (waters - currentStage.waters) / (nextStage.waters - currentStage.waters))
+    : 1;
+  return { ...tree, waters, stage: currentStage, nextStage, wiltState, daysSinceWater: daysSince, progressToNext, attitudeAvg: attAvg > 0 ? attAvg : null, attitudeForcedWilt };
+}
+
+// 🆕 ========== 🎁 미스터리 박스 (일일 가챠) ==========
+const MYSTERY_REWARDS = [
+  { type: 'seed',      label: '🌱 씨앗 물방울 3개',     weight: 60, effect: 'water:3',  color: 'emerald' },
+  { type: 'floor1',    label: '⭐ 몰입의 탑 +1층',      weight: 25, effect: 'floor:1',  color: 'yellow' },
+  { type: 'card',      label: '🃏 수학자 카드 1장!',    weight: 10, effect: 'card',     color: 'purple' },
+  { type: 'special',   label: '💎 특별 보상 +3층',      weight: 4,  effect: 'floor:3',  color: 'sky' },
+  { type: 'legendary', label: '🌟 레전더리! 몰입의 탑 +10층', weight: 1, effect: 'floor:10', color: 'rose' },
+];
+
+const MATH_CARDS = [
+  { id: 'pythagoras', name: '피타고라스',  emoji: '📐', rarity: 'common',    quote: '만물의 근원은 수' },
+  { id: 'euclid',     name: '유클리드',    emoji: '📏', rarity: 'common',    quote: '기하학에 왕도는 없다' },
+  { id: 'archimedes', name: '아르키메데스',emoji: '💧', rarity: 'common',    quote: '유레카!' },
+  { id: 'euler',      name: '오일러',      emoji: '🔢', rarity: 'uncommon',  quote: 'e^(iπ) + 1 = 0' },
+  { id: 'gauss',      name: '가우스',      emoji: '📊', rarity: 'uncommon',  quote: '수학은 과학의 여왕' },
+  { id: 'riemann',    name: '리만',        emoji: '🌀', rarity: 'uncommon',  quote: '가설의 아버지' },
+  { id: 'newton',     name: '뉴턴',        emoji: '🍎', rarity: 'rare',      quote: '거인의 어깨 위에서' },
+  { id: 'leibniz',    name: '라이프니츠',  emoji: '∫',  rarity: 'rare',      quote: '미적분의 아버지' },
+  { id: 'fermat',     name: '페르마',      emoji: '📝', rarity: 'very-rare', quote: '여백이 부족하여…' },
+  { id: 'ramanujan',  name: '라마누잔',    emoji: '🌟', rarity: 'legendary', quote: '방정식은 신의 언어' },
+];
+
+// 🆕 ========== 🎁 마일스톤 보상 설정 ==========
+// 10층마다 자동 부여 / 70층+: 2개 선택 / 100층+: 3개 선택
+const MILESTONE_REWARDS = {
+  10: { type: 'rest5min',         name: '휴식 5분 추가권',      icon: '☕', cost: 10, desc: '쉬는 시간 5분 추가' },
+  20: { type: 'wrongnote-exempt', name: '오답노트 작성 면제권', icon: '📝', cost: 20, desc: '오답노트 1회 작성 면제' },
+  30: { type: 'homework-exempt',  name: '숙제 면제권',          icon: '📚', cost: 30, desc: '숙제 1회 면제' },
+  40: { type: 'retest-exempt',    name: '재시험 면제권',        icon: '🛡️', cost: 40, desc: '재시험 1회 면제' },
+  50: { type: 'remedial-exempt',  name: '보충 면제권',          icon: '🎯', cost: 50, desc: '보충 1회 면제' },
+  60: { type: 'ct-exempt',        name: 'CT 면제권',            icon: '✅', cost: 60, desc: '체킹테스트 1회 면제' },
+};
+const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
+
 // ========== 🏰 몰입의 탑 — 층수 계산 함수 (v2) ==========
 function calculateTowerFloor(reportData, student = {}) {
-  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0 };
+  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
+  // 🆕 사용한 마일스톤 보상의 층수 차감 (음수)
+  const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used');
+  bd.rewardSpent = -usedRewards.reduce((sum, r) => sum + (Number(r.floorCost) || 0), 0);
+  // 🆕 미스터리 박스 누적 층수 보너스
+  bd.mysteryBonus = Number(student.tower?.mysteryBonus) || 0;
+  // 🆕 시스템 baseline 조정 (음수) — 이전 revert 스크립트로 설정된 기준선, 학생에게 안 보임
+  bd.baselineAdjustment = Number(student.tower?.baselineAdjustment) || 0;
   const result = { floor: 0, breakdown: bd, defenseStatus: 'safe', lastDefenseDate: null, defenseStreak: 0, milestones: [], unclaimedMilestones: [] };
   if (!reportData?.sessions || reportData.sessions.length === 0) {
     // 숙제+수동 포인트는 세션 없어도 계산
@@ -173,6 +294,17 @@ function calculateTowerFloor(reportData, student = {}) {
   // ★ 학습 태도 방어 실패 누적 카운트 (방어 상태 최종 판정에 활용)
   let recentLowAttitudeCount = 0;
   let recentVeryLowAttitudeCount = 0;
+  // 🆕 근성 트래킹: 같은 단원 반복 응시 + 점수 향상 감지
+  const unitBestPct = {}; // { scope: bestPct }
+  const scopeAttemptCount = {}; // { scope: 응시횟수 }
+  // 🆕 연속 미통과 추적 — 3회+ → 벌칙 30문제, 5회+ → 보충 안내
+  let consecutiveTestFails = 0;
+  const penaltyEvents = []; // [{ type: '30problems' | 'remedial', sessionDate, consecutiveCount, testType }]
+
+  // ★ 승인된 면제권 — 패널티 면제용 (숙제/재시험 모두 sessionDate 기준)
+  const approvedTickets = (student.tower?.ticketRequests || []).filter(r => r.status === 'approved');
+  const homeworkExemptDates = new Set(approvedTickets.filter(r => r.type === 'homework').map(r => r.sessionDate));
+  const retestExemptDates = new Set(approvedTickets.filter(r => r.type === 'retest').map(r => r.sessionDate));
 
   sessions.forEach(session => {
     const tests = [
@@ -216,11 +348,27 @@ function calculateTowerFloor(reportData, student = {}) {
           if (test.difficulty === 'highest' || test.difficulty === 'high') { bd.test += 2; }
           else if (test.testType === '주간테스트') { bd.test += 1; }
           else { bd.test += 0.5; } // 일일테스트 등
+          // 🆕 통과 시 연속 미통과 카운터 리셋
+          if (test.testType === '주간테스트' || test.testType === '일일테스트') {
+            consecutiveTestFails = 0;
+          }
         } else {
-          // ★ 미통과 패널티 (요청 사양): 주간 -2.0, 일일 -1.5
-          //    각 회차마다 즉시 차감 — 통과한 회차가 있어도 실패 자체는 누적된다.
-          if (test.testType === '주간테스트') bd.defense -= 2.0;
-          else if (test.testType === '일일테스트') bd.defense -= 1.5;
+          // ★ 미통과 패널티 (완화 적용): 주간 -1.0, 일일 -0.7
+          //    🛡️ 재시험 면제권 승인된 날짜의 시험은 패널티 면제 (session 또는 ticket 기반)
+          const isRetestExempt = retestExemptDates.has(session.date) || session.testExempt === true;
+          if (!isRetestExempt) {
+            if (test.testType === '주간테스트') bd.defense -= 1.0;
+            else if (test.testType === '일일테스트') bd.defense -= 0.7;
+            // 🆕 연속 미통과 카운트 (난이도 무관) → 3회+: 벌칙 30문제, 5회+: 보충
+            if (test.testType === '주간테스트' || test.testType === '일일테스트') {
+              consecutiveTestFails++;
+              if (consecutiveTestFails === 3) {
+                penaltyEvents.push({ type: '30problems', sessionDate: session.date, consecutiveCount: 3, testType: test.testType });
+              } else if (consecutiveTestFails === 5) {
+                penaltyEvents.push({ type: 'remedial', sessionDate: session.date, consecutiveCount: 5, testType: test.testType });
+              }
+            }
+          }
         }
       }
 
@@ -229,24 +377,47 @@ function calculateTowerFloor(reportData, student = {}) {
         if (a === true) { consecutiveCorrect++; if (consecutiveCorrect >= 5) { bd.combo += 0.5; consecutiveCorrect = 0; } }
         else if (a === false) { consecutiveCorrect = 0; }
       });
+
+      // 🆕 참여/근성 보상은 난이도 '중'·'중하'만 적용 (medium / medium-low)
+      const isMidDifficulty = test.difficulty === 'medium' || test.difficulty === 'medium-low';
+      const isRegularTest = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가';
+
+      // 🆕 참여 보상 — 시험 응시 시 +0.1 (난이도 '중'·'중하'만, 통과 여부 무관)
+      if (total > 0 && isMidDifficulty && isRegularTest) {
+        bd.participation += 0.1;
+      }
+
+      // 🆕 근성 보너스 — 점수 향상 감지 (같은 단원에서 +10점 이상 향상, 난이도 '중'·'중하'만)
+      const scope = test.testScope || '';
+      if (scope && total > 0 && isMidDifficulty && isRegularTest) {
+        const pct = Math.round((answers.filter(a => a === true).length / total) * 100);
+        const prevBest = unitBestPct[scope] || 0;
+        if (prevBest > 0 && pct >= prevBest + 10) {
+          bd.grit += 0.5; // 점수 +10점 이상 성장
+        }
+        unitBestPct[scope] = Math.max(prevBest, pct);
+        scopeAttemptCount[scope] = (scopeAttemptCount[scope] || 0) + 1;
+      }
     });
 
-    // ── 학습 태도 (보상 + 패널티) ──
+    // ── 학습 태도 (5단계 보상/패널티 — 사용자 정의) ──
+    // 평균 ≥4: +5점 / 3.5~3.99: +2.5점 / 3~3.49: 0점 / 2.6~2.99: -1점 / ≤2.5: -2.5점
     const attScores = [session.understanding, session.participation, session.concentration, session.attitude, session.persistence].filter(v => v && v > 0);
     if (attScores.length >= 3) {
       const avg = attScores.reduce((s, v) => s + v, 0) / attScores.length;
-      if (avg >= 4.5) bd.attitude += 1;
-      else if (avg >= 4) bd.attitude += 0.5;
-      // ★ 학습 태도 방어 실패 패널티 강화 (단계별)
-      else if (avg <= 2) {
-        bd.defense -= 3.5; // 매우 낮음 — 보상 자제 강력 신호
+      if (avg >= 4) {
+        bd.attitude += 5; // 최우수 태도
+      } else if (avg >= 3.5) {
+        bd.attitude += 2.5; // 우수 태도
+      } else if (avg >= 3) {
+        // 보통 — 가감 없음
+      } else if (avg > 2.5) {
+        bd.defense -= 1; // 낮음 (2.6~2.99)
+        recentLowAttitudeCount++;
+      } else {
+        bd.defense -= 2.5; // 매우 낮음 (≤2.5)
         recentLowAttitudeCount++;
         recentVeryLowAttitudeCount++;
-      } else if (avg <= 3) {
-        bd.defense -= 2.5; // 낮음 (강화: -1.5 → -2.5)
-        recentLowAttitudeCount++;
-      } else if (avg <= 3.5) {
-        bd.defense -= 1.0; // 보통 이하 (새 단계)
       }
     }
 
@@ -261,6 +432,9 @@ function calculateTowerFloor(reportData, student = {}) {
   hw.forEach(h => {
     if (h.completed) {
       bd.homework += 0.3;
+      consecutiveHwMiss = 0;
+    } else if (h.dueDate && homeworkExemptDates.has(h.dueDate)) {
+      // 🎯 숙제 면제권 승인된 날짜의 숙제는 패널티 면제, 연속 카운트도 리셋
       consecutiveHwMiss = 0;
     } else {
       bd.defense -= 0.5; // 숙제 1회 미완료 (강화: -0.3 → -0.5)
@@ -309,11 +483,26 @@ function calculateTowerFloor(reportData, student = {}) {
     if (result.defenseStreak) result.defenseStreak = 0; // 연속 방어 카운트 초기화
   }
 
+  // 🆕 연속 응시 보너스 — 같은 단원 3회+ 반복 도전 (끈기)
+  Object.values(scopeAttemptCount).forEach(cnt => {
+    if (cnt >= 5) bd.grit += 1.5;
+    else if (cnt >= 3) bd.grit += 1.0;
+  });
+
   // ── 선생님 수동 몰입 포인트 ──
   bd.manualPoints = student.tower?.manualPoints || 0;
+  // ── 선생님 수동 방어 조정 ──
+  //   defenseOverride: 절대값으로 덮어쓰기 (계산된 모든 방어값 무시 → 예: -10으로 고정)
+  //   manualDefense: 가산 (기존 계산에 더하기)
+  //   둘 다 있으면 defenseOverride 우선
+  if (student.tower?.defenseOverride !== undefined && student.tower?.defenseOverride !== null) {
+    bd.defense = Number(student.tower.defenseOverride) || 0;
+  } else if (student.tower?.manualDefense !== undefined && student.tower?.manualDefense !== null) {
+    bd.defense += Number(student.tower.manualDefense) || 0;
+  }
 
-  // ── 최종 층수 계산 ──
-  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints) * 2) / 2);
+  // ── 최종 층수 계산 (rewardSpent, mysteryBonus, baselineAdjustment 모두 포함) ──
+  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
 
   // ── 마일스톤 달성 체크 (10층 단위) ──
   const milestoneFloors = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
@@ -325,6 +514,10 @@ function calculateTowerFloor(reportData, student = {}) {
 
   // ── 점령자 보상 (가장 높은 학생에게만) ──
   result.isConqueror = false; // 호출하는 쪽에서 전체 학생 비교 후 설정
+
+  // 🆕 연속 미통과 페널티 이벤트 + 현재 연속 카운트 노출
+  result.penaltyEvents = penaltyEvents;
+  result.consecutiveTestFails = consecutiveTestFails;
 
   return result;
 }
@@ -620,9 +813,52 @@ export default function ParanMathSystem() {
   }, []);
 
   // 로그인 상태: null, 'superadmin', 'director', 'teacher', 'parent'
-  const [userType, setUserType] = useState(null);
-  const [loggedInStudent, setLoggedInStudent] = useState(null);
-  const [loggedInTeacher, setLoggedInTeacher] = useState(null); // 로그인한 선생님
+  // 🆕 로그인 유지 정책:
+  //    • 선생님/원장/관리자: PWA SW 새로고침에도 로그인 유지 (localStorage 영구 저장)
+  //    • 학생/학부모: 보안상 앱 종료 시 자동 로그아웃 (localStorage 저장 X)
+  //      → 앱을 나갔다 다시 열면 로그인 화면부터
+  const AUTH_KEY = 'paran:auth:session';
+  const PERSISTABLE_TYPES = ['teacher', 'director', 'superadmin']; // 로그인 유지 대상
+  const isPersistableType = (t) => PERSISTABLE_TYPES.includes(t);
+
+  const loadPersistedAuth = () => {
+    try {
+      const saved = localStorage.getItem(AUTH_KEY);
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      // 학생/학부모의 저장 데이터는 무시 (구버전 잔재 방어)
+      if (!isPersistableType(parsed?.userType)) {
+        try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+        return null;
+      }
+      return parsed;
+    } catch (e) {}
+    return null;
+  };
+
+  const [userType, setUserType] = useState(() => loadPersistedAuth()?.userType || null);
+  const [loggedInStudent, setLoggedInStudent] = useState(() => loadPersistedAuth()?.loggedInStudent || null);
+  const [loggedInTeacher, setLoggedInTeacher] = useState(() => loadPersistedAuth()?.loggedInTeacher || null);
+
+  // 🆕 로그인 상태 변경 시 자동 영구 저장 (선생님/원장/관리자만)
+  //    학생/학부모는 저장 안 함 → 앱 종료·재시작 시 자동 로그아웃
+  React.useEffect(() => {
+    try {
+      if (userType && isPersistableType(userType)) {
+        localStorage.setItem(AUTH_KEY, JSON.stringify({
+          userType,
+          loggedInStudent,
+          loggedInTeacher,
+          savedAt: new Date().toISOString(),
+        }));
+      } else {
+        // 학생/학부모 로그인 or 로그아웃 시 이전 캐시 정리
+        localStorage.removeItem(AUTH_KEY);
+      }
+    } catch (e) {}
+  }, [userType, loggedInStudent, loggedInTeacher]); // eslint-disable-line
+  // 🔔 블로그 새 글 폴링 (로그인한 사용자에게 알림)
+  useBlogNotifications(!!userType);
 
   
   // 기존 상태
@@ -736,7 +972,44 @@ export default function ParanMathSystem() {
       }
       cleaned.push(copy);
     });
-    return cleaned;
+
+    // 🆕 이름+반 기준 2차 중복 제거 (id는 다른데 같은 학생인 경우 — 복제본 방어)
+    //    활동 데이터가 많은 쪽을 정본으로 유지 (tower·homework·exp·전화 등 종합 점수)
+    const activityScore = (s) => {
+      let sc = 0;
+      if (s.tower) sc += Object.keys(s.tower).length;
+      if (s.tower?.currentFloor) sc += 10;
+      if (Array.isArray(s.tower?.pointHistory)) sc += s.tower.pointHistory.length * 2;
+      if (s.tower?.mysteryBox?.totalOpens) sc += 5;
+      if (Array.isArray(s.homework)) sc += s.homework.length;
+      if (Array.isArray(s.badges)) sc += s.badges.length;
+      if (s.exp) sc += 5;
+      if (s.phone) sc += 3;
+      if (s.parentPhone) sc += 3;
+      if (Array.isArray(s.schoolScores)) sc += s.schoolScores.length;
+      return sc;
+    };
+    const byNameClass = new Map(); // "이름|반" -> index in deduped
+    const deduped = [];
+    cleaned.forEach(s => {
+      const key = `${(s.name || '').trim()}|${(s.className || '').trim()}`;
+      if (!s.name) { deduped.push(s); return; } // 이름 없으면 그대로
+      if (byNameClass.has(key)) {
+        const existingIdx = byNameClass.get(key);
+        const existing = deduped[existingIdx];
+        // 활동 점수 높은 쪽 유지
+        if (activityScore(s) > activityScore(existing)) {
+          console.warn('⚠️ 동일 학생 중복(이름+반) 정리 — 활동 많은 버전 유지:', s.name, `(${s.className})`);
+          deduped[existingIdx] = s;
+        } else {
+          console.warn('⚠️ 동일 학생 중복(이름+반) 제거:', s.name, `(${s.className})`);
+        }
+      } else {
+        byNameClass.set(key, deduped.length);
+        deduped.push(s);
+      }
+    });
+    return deduped;
   };
 
   // localStorage가 Firebase보다 더 최신일 수 있는 필드들을 보존: schoolScores + tower 상태
@@ -762,13 +1035,20 @@ export default function ParanMathSystem() {
         }
 
         // 2) ★ tower.claimedMilestones 병합: 로컬에서만 수령 처리된 마일스톤이 있으면 보존 (보상 중복 수령 방지)
+        //    🚨 중요: Firebase tower 값이 항상 우선 (manualPoints/currentFloor/highestFloor/rewards 등은 절대 로컬 stale 값으로 덮어쓰지 않음)
+        //    🆕 stale 방어: 로컬 claimed는 (a) 실제 도달한 층수(highestFloor 이하)이거나
+        //       (b) Firebase rewards에 해당 보상이 실존할 때만 union — 옛 기기 캐시의 유령 claimed 부활 차단
         const localClaimed = Array.isArray(localMatch.tower?.claimedMilestones) ? localMatch.tower.claimedMilestones : [];
         const fbClaimed = Array.isArray(fb.tower?.claimedMilestones) ? fb.tower.claimedMilestones : [];
-        const claimedUnion = Array.from(new Set([...fbClaimed, ...localClaimed]));
+        const fbHighest = Number(fb.tower?.highestFloor) || 0;
+        const fbRewardMs = new Set((fb.tower?.rewards || []).map(r => r.earnedFromMilestone));
+        const validLocalClaimed = localClaimed.filter(m => m <= fbHighest + 0.05 || fbRewardMs.has(m));
+        const claimedUnion = Array.from(new Set([...fbClaimed, ...validLocalClaimed]));
         const claimedAdded = claimedUnion.length - fbClaimed.length;
         if (claimedAdded > 0) {
-          console.log('🔄 마일스톤 수령 기록 병합:', fb.name, 'Firebase', fbClaimed.length, '+ 로컬', claimedAdded);
-          result = { ...result, tower: { ...(fb.tower || {}), ...(localMatch.tower || {}), claimedMilestones: claimedUnion } };
+          console.log('🔄 마일스톤 수령 기록 병합:', fb.name, 'Firebase', fbClaimed.length, '+ 로컬(검증됨)', claimedAdded);
+          // ✅ claimedMilestones만 union — 다른 tower 필드는 Firebase 값 그대로 보존
+          result = { ...result, tower: { ...(fb.tower || {}), claimedMilestones: claimedUnion } };
         }
 
         // 3) tower.tickets 병합: 로컬 잔액이 Firebase보다 작으면(=학생이 더 사용한 상태) 로컬을 우선
@@ -943,9 +1223,41 @@ export default function ParanMathSystem() {
     }
   };
 
-  const saveStudents = async (newStudents) => {
+  const saveStudents = async (newStudents, opts = {}) => {
     // 🪦 묘비 학생 자동 제거 — 캐시된 state가 영구 삭제 학생을 다시 저장하려 해도 차단
     newStudents = filterTombstoned(newStudents);
+
+    // 🛡️ 연락처 필드 보호 — phone/parentPhone/parentName이 다른 코드 경로(보고서 저장·탑 자동저장 등)에서
+    //    실수로 비어 사라지는 것을 차단. 학생 정보 수정 폼에서만 opts.allowEmptyContacts=true 로 명시적 지우기 허용.
+    if (!opts.allowEmptyContacts) {
+      const existing = window.__paranStudents || students || [];
+      const existingMap = new Map(existing.map(s => [String(s.id), s]));
+      const protectedFields = ['phone', 'parentPhone', 'parentName', 'schoolName', 'parentPassword', 'studentPassword'];
+      let preservedCount = 0;
+      newStudents = newStudents.map(s => {
+        const old = existingMap.get(String(s.id));
+        if (!old) return s;
+        // 이름이 다르면 별개 학생일 수 있으니 보호 안 함 (오인 매칭 방지)
+        if (old.name && s.name && old.name !== s.name) return s;
+        const restoreFields = {};
+        protectedFields.forEach(field => {
+          const newVal = s[field];
+          const oldVal = old[field];
+          // 새 값이 비어있고(undefined/null/'') 기존 값이 의미 있는 값이면 복원
+          if ((newVal === undefined || newVal === null || newVal === '') &&
+              oldVal && typeof oldVal === 'string' && oldVal.trim() !== '') {
+            restoreFields[field] = oldVal;
+            preservedCount++;
+            try { console.warn('🛡️ 학생 필드 보호 — ' + (s.name || s.id) + '.' + field + ' = "' + oldVal + '" (덮어쓰기 차단)'); } catch (e) {}
+          }
+        });
+        return Object.keys(restoreFields).length > 0 ? { ...s, ...restoreFields } : s;
+      });
+      if (preservedCount > 0) {
+        try { console.warn('🛡️ saveStudents: 총 ' + preservedCount + '개 필드 자동 복구됨 — 데이터 손실 차단'); } catch (e) {}
+      }
+    }
+
     // 1. 메모리 캐시 + React state 즉시 업데이트
     window.__paranStudents = newStudents;
     setStudents(newStudents);
@@ -1028,7 +1340,8 @@ export default function ParanMathSystem() {
     return <BlogListView onAdminAccess={() => navigateTo('/')} />;
   }
   if (route.view === 'blog-post') {
-    return <BlogPostView slug={route.slug} onAdminAccess={() => navigateTo('/')} />;
+    return <BlogPostView slug={route.slug} onAdminAccess={() => navigateTo('/')}
+      currentUserType={userType} currentStudent={loggedInStudent} currentTeacher={loggedInTeacher} />;
   }
 
   if (!userType) {
@@ -1039,8 +1352,14 @@ export default function ParanMathSystem() {
         passwords={passwords}
         onLogin={(type, data) => {
           setUserType(type);
-          if (type === 'parent' && data) setLoggedInStudent(data);
-          if (type === 'student' && data) setLoggedInStudent(data);
+          // 🆕 로그인 시 정본 레코드로 재연결 — 캐시의 옛 id로 로그인해도 App students의 최신 본 사용
+          //    (id 불일치로 저장·랭킹·박스가 어긋나는 문제의 근본 차단)
+          const resolveCanonical = (d) => {
+            if (!d?.name || !Array.isArray(students)) return d;
+            return students.find(s => s.id === d.id) || students.find(s => s.name === d.name) || d;
+          };
+          if (type === 'parent' && data) setLoggedInStudent(resolveCanonical(data));
+          if (type === 'student' && data) setLoggedInStudent(resolveCanonical(data));
           if (type === 'teacher' && data) setLoggedInTeacher(data);
           // 읽기 전용 원장/원장은 원장 대시보드로, 선생님은 첫 탭으로
           if (type === 'director-readonly' || type === 'director' || type === 'superadmin') {
@@ -1312,7 +1631,10 @@ export default function ParanMathSystem() {
           <DiagnosisTab students={myStudents} saveStudents={saveMergedStudents} />
         )}
         {activeTab === 'notice' && (
-          <NoticeTab students={myStudents} userType={userType} loggedInTeacher={loggedInTeacher} storageKey={userType === 'director' || userType === 'superadmin' ? 'paran:notices:director' : 'paran:notices'} />
+          <NoticeTab students={myStudents} userType={userType} loggedInTeacher={loggedInTeacher}
+            storageKey={userType === 'director' || userType === 'superadmin' ? 'paran:notices:director' : 'paran:notices'}
+            readonlyKeys={userType === 'teacher' ? ['paran:notices:director'] : (userType === 'director' || userType === 'superadmin') ? ['paran:notices'] : []}
+          />
         )}
         {activeTab === 'consult' && (
           <ConsultTab students={myStudents} saveStudents={saveMergedStudents} storageKey={userType === 'director' || userType === 'superadmin' ? 'paran:consults:director' : 'paran:consults'} />
@@ -1459,6 +1781,108 @@ function loadLandingContent() {
 }
 
 // ============================================================
+// 🔔 PWA 알림 시스템 — Notification API + Firestore 폴링
+//   V1: 앱이 열려있거나 백그라운드일 때 작동 (PWA 설치 시 효과 ↑)
+//   V2 (추후): FCM Web Push로 앱이 닫혀있어도 작동
+// ============================================================
+
+function showNotif(title, options = {}) {
+  if (typeof Notification === 'undefined') return null;
+  if (Notification.permission !== 'granted') return null;
+  try {
+    const n = new Notification(title, {
+      icon: '/logo-icon.png',
+      badge: '/logo-icon.png',
+      lang: 'ko',
+      requireInteraction: false,
+      ...options,
+    });
+    if (options.url) {
+      n.onclick = () => {
+        try { window.focus(); } catch (e) {}
+        const curPath = (typeof window !== 'undefined' ? window.location.pathname : '/');
+        if (options.url !== curPath) navigateTo(options.url);
+        try { n.close(); } catch (e) {}
+      };
+    }
+    return n;
+  } catch (e) { console.log('알림 표시 오류:', e); return null; }
+}
+
+function getLastSeen(key) {
+  try { return localStorage.getItem('paran:notif:lastSeen:' + key) || ''; } catch (e) { return ''; }
+}
+function setLastSeen(key, value) {
+  try { localStorage.setItem('paran:notif:lastSeen:' + key, String(value)); } catch (e) {}
+}
+
+function NotificationBell() {
+  const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+  if (perm === 'unsupported') return null;
+  const ask = async () => {
+    try {
+      const r = await Notification.requestPermission();
+      setPerm(r);
+      if (r === 'granted') {
+        showNotif('🔔 알림이 켜졌습니다', { body: '새 블로그 글, 자녀 학습 소식 등을 받아보세요.', tag: 'first-on' });
+      }
+    } catch (e) {}
+  };
+  if (perm === 'granted') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full font-bold border border-emerald-200" title="실시간 알림이 활성화되어 있습니다">
+        🔔 알림 ON
+      </span>
+    );
+  }
+  if (perm === 'denied') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-gray-500 bg-gray-50 px-2.5 py-1 rounded-full font-bold border border-gray-200" title="브라우저 설정에서 알림을 허용해 주세요">
+        🔕 알림 차단됨
+      </span>
+    );
+  }
+  return (
+    <button onClick={ask} className="inline-flex items-center gap-1 text-xs text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-full font-bold border border-blue-200 transition-colors" title="새 글·자녀 소식을 알림으로 받기">
+      🔔 알림 받기
+    </button>
+  );
+}
+
+// 블로그 새 글 폴링 (모든 로그인 사용자 공통, 60초마다)
+function useBlogNotifications(enabled) {
+  useEffect(() => {
+    if (!enabled) return;
+    let stopped = false;
+    let firstRun = true;
+    const check = async () => {
+      try {
+        const posts = await loadBlogPostsFromFirebase('default', { onlyPublished: true });
+        if (stopped || !posts.length) return;
+        const newest = posts[0];
+        const newestTime = newest.publishedAt || newest.updatedAt || '';
+        const lastSeen = getLastSeen('blog');
+        if (newestTime && newestTime > lastSeen) {
+          // 첫 실행이거나 기존 lastSeen이 없으면 알림 없이 기록만 (스팸 방지)
+          if (!firstRun && lastSeen) {
+            showNotif('📚 새 교육 글이 올라왔습니다', {
+              body: newest.title,
+              tag: 'blog-' + newest.slug,
+              url: '/blog/' + encodeURIComponent(newest.slug),
+            });
+          }
+          setLastSeen('blog', newestTime);
+        }
+        firstRun = false;
+      } catch (e) { console.log('블로그 알림 폴링 오류:', e); }
+    };
+    check();
+    const iv = setInterval(check, 60000);
+    return () => { stopped = true; clearInterval(iv); };
+  }, [enabled]);
+}
+
+// ============================================================
 // 📝 블로그 — 학부모 대상 교육 콘텐츠 + Google/Naver SEO
 // ============================================================
 
@@ -1577,10 +2001,17 @@ function mdToHtml(md) {
   // 우선 HTML 이스케이프
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   let txt = esc(String(md));
+  // 인라인 스타일 제거 — 반응형 스타일은 .blog-content CSS로 통일
   // 인라인 코드
-  txt = txt.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:0.9em">$1</code>');
+  txt = txt.replace(/`([^`]+)`/g, '<code>$1</code>');
+  // 📱 반응형 이미지 — ![alt](desktop.svg||mobile.svg) 형식 (먼저 매칭)
+  txt = txt.replace(/!\[([^\]]*)\]\(([^()|]+)\|\|([^()|]+)\)/g, (m, alt, desktop, mobile) =>
+    `<picture><source media="(max-width: 640px)" srcset="${mobile}" /><img src="${desktop}" alt="${alt}" loading="lazy" /></picture>`
+  );
+  // 이미지 — 링크보다 먼저(![alt](url) 패턴이 [text](url)과 충돌하지 않게)
+  txt = txt.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" />');
   // 링크
-  txt = txt.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline">$1</a>');
+  txt = txt.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   // 굵게/이탤릭
   txt = txt.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   txt = txt.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
@@ -1593,16 +2024,132 @@ function mdToHtml(md) {
     if (h) {
       const lv = h[1].length + 1; // # → h2, ## → h3
       const tag = `h${Math.min(6, lv)}`;
-      return `<${tag} style="margin:1.4em 0 0.6em;font-weight:800;color:#0f172a">${h[2]}</${tag}>`;
+      return `<${tag}>${h[2]}</${tag}>`;
     }
     // 목록
     if (lines.every(l => /^\s*[-*]\s+/.test(l))) {
       const items = lines.map(l => `<li>${l.replace(/^\s*[-*]\s+/, '')}</li>`).join('');
-      return `<ul style="margin:0.8em 0 0.8em 1.6em;line-height:1.7">${items}</ul>`;
+      return `<ul>${items}</ul>`;
     }
-    return `<p style="margin:0.8em 0;line-height:1.85;color:#1e293b">${lines.join('<br/>')}</p>`;
+    // 인용
+    if (lines.every(l => /^\s*>\s*/.test(l))) {
+      const inner = lines.map(l => l.replace(/^\s*>\s?/, '')).join('<br/>');
+      return `<blockquote><p>${inner}</p></blockquote>`;
+    }
+    return `<p>${lines.join('<br/>')}</p>`;
   }).join('');
   return html;
+}
+
+// ── 📱 블로그 공용 반응형 스타일 (모바일 최적화) ────────────
+const BLOG_RESPONSIVE_CSS = `
+  .blog-root { min-height: 100vh; background: #f8fafc; font-family: 'Noto Sans KR', 'Malgun Gothic', sans-serif; -webkit-text-size-adjust: 100%; }
+  .blog-header { position: sticky; top: 0; z-index: 10; background: #fff; border-bottom: 1px solid #e2e8f0; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+  .blog-header-inner { max-width: 760px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .blog-header-brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: #0f172a; min-width: 0; }
+  .blog-header-brand img { width: 28px; height: 28px; flex-shrink: 0; }
+  .blog-header-brand-name { font-weight: 900; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .blog-nav { display: flex; gap: 14px; flex-shrink: 0; }
+  .blog-nav a { text-decoration: none; font-size: 13px; padding: 4px 0; }
+  .blog-nav a.is-home { color: #475569; }
+  .blog-nav a.is-blog { color: #0f172a; font-weight: 700; }
+  .blog-main { max-width: 760px; margin: 0 auto; padding: 40px 20px 80px; }
+  .blog-list-main { max-width: 920px; margin: 0 auto; padding: 40px 20px 80px; }
+  .blog-back-link { display: inline-block; color: #2563eb; text-decoration: none; font-size: 13px; font-weight: 600; margin-bottom: 24px; padding: 6px 0; }
+  .blog-tag-row { margin-bottom: 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .blog-tag-chip { font-size: 11px; color: #2563eb; background: #eff6ff; padding: 3px 10px; border-radius: 999px; font-weight: 700; }
+  .blog-title { font-size: 32px; font-weight: 900; color: #0f172a; line-height: 1.3; margin: 0 0 12px; word-break: keep-all; overflow-wrap: break-word; }
+  .blog-meta { color: #94a3b8; font-size: 13px; margin: 0 0 28px; }
+  .blog-cover { width: 100%; border-radius: 12px; margin-bottom: 24px; max-height: 420px; object-fit: contain; display: block; background: #f8fafc; }
+  .blog-content { background: #fff; padding: 32px 28px; border-radius: 14px; border: 1px solid #e2e8f0; font-size: 16px; line-height: 1.85; color: #1e293b; word-break: keep-all; overflow-wrap: break-word; }
+  .blog-content picture { display: block; margin: 16px auto; }
+  .blog-content picture img { max-width: 100%; height: auto; border-radius: 12px; display: block; box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin: 0 auto; }
+  .blog-content > *:first-child { margin-top: 0; }
+  .blog-content > *:last-child { margin-bottom: 0; }
+  .blog-content img { max-width: 100%; height: auto; border-radius: 12px; display: block; margin: 16px auto; }
+  .blog-content h1, .blog-content h2, .blog-content h3, .blog-content h4 { color: #0f172a; line-height: 1.4; word-break: keep-all; }
+  .blog-content h2 { font-size: 24px; font-weight: 900; margin: 32px 0 14px; padding-left: 12px; border-left: 4px solid #2563eb; }
+  .blog-content h3 { font-size: 19px; font-weight: 800; margin: 28px 0 12px; }
+  .blog-content h4 { font-size: 17px; font-weight: 700; margin: 22px 0 10px; }
+  .blog-content p { margin: 12px 0; }
+  .blog-content ul, .blog-content ol { padding-left: 1.4em; margin: 12px 0; }
+  .blog-content li { margin: 4px 0; line-height: 1.75; }
+  .blog-content li + li { margin-top: 6px; }
+  .blog-content blockquote { border-left: 4px solid #2563eb; background: #f1f5f9; padding: 12px 16px; margin: 16px 0; color: #334155; border-radius: 0 8px 8px 0; }
+  .blog-content blockquote p { margin: 4px 0; }
+  .blog-content pre { background: #0f172a; color: #f8fafc; padding: 14px 16px; border-radius: 10px; overflow-x: auto; margin: 16px 0; font-size: 13px; -webkit-overflow-scrolling: touch; }
+  .blog-content code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 0.92em; font-family: 'D2Coding', Consolas, Monaco, monospace; }
+  .blog-content pre code { background: transparent; padding: 0; color: inherit; font-size: 13px; }
+  .blog-content a { color: #2563eb; text-decoration: underline; word-break: break-all; }
+  .blog-content strong { font-weight: 800; color: #0f172a; }
+  .blog-content hr { border: 0; border-top: 1px solid #e2e8f0; margin: 28px 0; }
+  .blog-content table { display: block; overflow-x: auto; border-collapse: collapse; width: 100%; margin: 16px 0; -webkit-overflow-scrolling: touch; }
+  .blog-content th, .blog-content td { border: 1px solid #e2e8f0; padding: 8px 12px; text-align: left; vertical-align: top; }
+  .blog-content th { background: #f8fafc; font-weight: 700; }
+  .blog-footer-card { margin-top: 40px; padding: 20px; background: #eff6ff; border-radius: 12px; border: 1px solid #bfdbfe; }
+  .blog-footer-card-title { font-size: 13px; color: #1e40af; margin: 0 0 4px; font-weight: 700; }
+  .blog-footer-card-body { font-size: 13px; color: #475569; margin: 0; }
+  .blog-list-hero { margin-bottom: 32px; }
+  .blog-list-eyebrow { font-size: 12px; font-weight: 800; color: #2563eb; letter-spacing: 2px; margin: 0 0 8px; }
+  .blog-list-title { font-size: 32px; font-weight: 900; color: #0f172a; margin: 0 0 8px; line-height: 1.3; word-break: keep-all; }
+  .blog-list-subtitle { color: #64748b; font-size: 15px; line-height: 1.7; margin: 0; word-break: keep-all; }
+  .blog-list-grid { display: grid; gap: 20px; }
+  .blog-list-card { background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.05); border: 1px solid #e2e8f0; }
+  .blog-list-card-link { display: block; padding: 24px; text-decoration: none; color: inherit; }
+  .blog-list-card-link:active { background: #f8fafc; }
+  .blog-list-card-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .blog-list-card-date { font-size: 12px; color: #94a3b8; margin-left: auto; }
+  .blog-list-card-h2 { font-size: 22px; font-weight: 800; color: #0f172a; margin: 8px 0; line-height: 1.4; word-break: keep-all; }
+  .blog-list-card-summary { color: #475569; font-size: 14.5px; line-height: 1.7; margin: 0; word-break: keep-all; }
+
+  /* ── 모바일 (≤ 640px) ── */
+  @media (max-width: 640px) {
+    .blog-header-inner { padding: 11px 14px; gap: 8px; }
+    .blog-header-brand img { width: 24px; height: 24px; }
+    .blog-header-brand-name { font-size: 13.5px; }
+    .blog-nav { gap: 10px; }
+    .blog-nav a { font-size: 12.5px; }
+    .blog-main { padding: 22px 14px 60px; }
+    .blog-list-main { padding: 22px 14px 60px; }
+    .blog-back-link { font-size: 12.5px; margin-bottom: 18px; }
+    .blog-tag-chip { font-size: 10.5px; padding: 2px 8px; }
+    .blog-title { font-size: 22px; line-height: 1.35; margin-bottom: 8px; }
+    .blog-meta { font-size: 12px; margin-bottom: 20px; }
+    .blog-cover { max-height: none; margin-bottom: 16px; border-radius: 10px; }
+    .blog-content picture img { max-width: 100%; border-radius: 10px; }
+    .blog-content { padding: 20px 16px; font-size: 15px; line-height: 1.75; border-radius: 12px; }
+    .blog-content h2 { font-size: 19px; margin: 24px 0 10px; padding-left: 10px; border-left-width: 3px; }
+    .blog-content h3 { font-size: 16.5px; margin: 22px 0 8px; }
+    .blog-content h4 { font-size: 15px; margin: 18px 0 8px; }
+    .blog-content ul, .blog-content ol { padding-left: 1.2em; }
+    .blog-content pre { font-size: 12.5px; padding: 12px; border-radius: 8px; }
+    .blog-content blockquote { padding: 10px 12px; margin: 14px 0; }
+    .blog-footer-card { padding: 16px; margin-top: 32px; }
+    .blog-list-hero { margin-bottom: 24px; }
+    .blog-list-eyebrow { font-size: 11px; letter-spacing: 1.5px; }
+    .blog-list-title { font-size: 22px; line-height: 1.35; }
+    .blog-list-subtitle { font-size: 13.5px; line-height: 1.65; }
+    .blog-list-grid { gap: 14px; }
+    .blog-list-card-link { padding: 18px; }
+    .blog-list-card-tags { gap: 6px; }
+    .blog-list-card-date { font-size: 11px; }
+    .blog-list-card-h2 { font-size: 18px; margin: 6px 0; line-height: 1.4; }
+    .blog-list-card-summary { font-size: 13.5px; line-height: 1.65; }
+  }
+
+  /* ── 태블릿 (641–900px) — 본문 패딩만 미세 조정 ── */
+  @media (min-width: 641px) and (max-width: 900px) {
+    .blog-main, .blog-list-main { padding: 32px 18px 70px; }
+    .blog-content { padding: 28px 22px; }
+  }
+
+  /* 노치/하단 안전영역 */
+  @supports (padding: env(safe-area-inset-bottom)) {
+    .blog-main, .blog-list-main { padding-bottom: max(60px, calc(60px + env(safe-area-inset-bottom))); }
+  }
+`;
+function BlogResponsiveStyle() {
+  return <style dangerouslySetInnerHTML={{ __html: BLOG_RESPONSIVE_CSS }} />;
 }
 
 // ── 블로그 목록 화면 (/blog) ─────────────────────────────────
@@ -1644,26 +2191,27 @@ function BlogListView({ onAdminAccess }) {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f8fafc', fontFamily: "'Noto Sans KR', sans-serif" }}>
+    <div className="blog-root">
+      <BlogResponsiveStyle />
       {/* 헤더 */}
-      <header style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff', borderBottom: '1px solid #e2e8f0', boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-        <div style={{ maxWidth: 920, margin: '0 auto', padding: '16px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: '#0f172a' }}>
-            <img src="/logo-icon.png" alt="파란수학학원 몰입관 로고" style={{ width: 32, height: 32 }} />
-            <span style={{ fontWeight: 900, fontSize: 17 }}>파란수학학원 몰입관</span>
+      <header className="blog-header">
+        <div className="blog-header-inner" style={{ maxWidth: 920 }}>
+          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} className="blog-header-brand">
+            <img src="/logo-icon.png" alt="파란수학학원 몰입관 로고" />
+            <span className="blog-header-brand-name">파란수학학원 몰입관</span>
           </a>
-          <nav style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#475569', textDecoration: 'none', fontSize: 14 }}>홈</a>
-            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ color: '#0f172a', fontWeight: 700, fontSize: 14 }}>블로그</a>
+          <nav className="blog-nav">
+            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} className="is-home">홈</a>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} className="is-blog">블로그</a>
           </nav>
         </div>
       </header>
 
-      <main style={{ maxWidth: 920, margin: '0 auto', padding: '40px 20px 80px' }}>
-        <div style={{ marginBottom: 32 }}>
-          <p style={{ fontSize: 12, fontWeight: 800, color: '#2563eb', letterSpacing: 2, marginBottom: 8 }}>EDUCATION BLOG</p>
-          <h1 style={{ fontSize: 32, fontWeight: 900, color: '#0f172a', marginBottom: 8, lineHeight: 1.3 }}>학부모를 위한 교육 블로그</h1>
-          <p style={{ color: '#64748b', fontSize: 15, lineHeight: 1.7 }}>
+      <main className="blog-list-main">
+        <div className="blog-list-hero">
+          <p className="blog-list-eyebrow">EDUCATION BLOG</p>
+          <h1 className="blog-list-title">학부모를 위한 교육 블로그</h1>
+          <p className="blog-list-subtitle">
             자녀 수학 학습법, 2028 수능 개편, 가정 학습 가이드 등 주기적으로 알려드립니다.
           </p>
         </div>
@@ -1676,20 +2224,20 @@ function BlogListView({ onAdminAccess }) {
             <p style={{ color: '#64748b' }}>아직 게시된 글이 없습니다. 곧 첫 글이 올라옵니다.</p>
           </div>
         ) : (
-          <div style={{ display: 'grid', gap: 20 }}>
+          <div className="blog-list-grid">
             {posts.map(p => (
-              <article key={p.slug} style={{ background: '#fff', borderRadius: 14, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', border: '1px solid #e2e8f0' }}>
+              <article key={p.slug} className="blog-list-card">
                 <a href={`/blog/${encodeURIComponent(p.slug)}`}
                   onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
-                  style={{ display: 'block', padding: 24, textDecoration: 'none', color: 'inherit' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  className="blog-list-card-link">
+                  <div className="blog-list-card-tags">
                     {(p.tags || []).slice(0, 3).map(t => (
-                      <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+                      <span key={t} className="blog-tag-chip">#{t}</span>
                     ))}
-                    <span style={{ fontSize: 12, color: '#94a3b8', marginLeft: 'auto' }}>{formatDate(p.publishedAt || p.updatedAt)}</span>
+                    <span className="blog-list-card-date">{formatDate(p.publishedAt || p.updatedAt)}</span>
                   </div>
-                  <h2 style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginBottom: 8, lineHeight: 1.4 }}>{p.title}</h2>
-                  <p style={{ color: '#475569', fontSize: 14.5, lineHeight: 1.7 }}>{p.summary || summarize(p.content, 140)}</p>
+                  <h2 className="blog-list-card-h2">{p.title}</h2>
+                  <p className="blog-list-card-summary">{p.summary || summarize(p.content, 140)}</p>
                 </a>
               </article>
             ))}
@@ -1705,7 +2253,260 @@ function BlogListView({ onAdminAccess }) {
 }
 
 // ── 블로그 상세 화면 (/blog/{slug}) ──────────────────────────
-function BlogPostView({ slug, onAdminAccess }) {
+function BlogReactions({ slug, initialLikeCount = 0, currentUserType, currentStudent, currentTeacher }) {
+  const [likeCount, setLikeCount] = useState(initialLikeCount);
+  const [liked, setLiked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [comments, setComments] = useState([]);
+  const [loadingComments, setLoadingComments] = useState(true);
+  const [authorName, setAuthorName] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const autoAuthor = (() => {
+    if (currentUserType === 'parent' && currentStudent?.name) return currentStudent.name + ' 학부모';
+    if (currentUserType === 'student' && currentStudent?.name) return currentStudent.name;
+    if ((currentUserType === 'teacher' || currentUserType === 'director' || currentUserType === 'superadmin') && currentTeacher?.name) return currentTeacher.name + ' 선생님';
+    return '';
+  })();
+  const isAdmin = currentUserType === 'director' || currentUserType === 'superadmin';
+
+  useEffect(() => {
+    try { setLiked(localStorage.getItem('paran:blog:liked:' + slug) === '1'); } catch (e) {}
+    if (autoAuthor && !authorName) setAuthorName(autoAuthor);
+  }, [slug]); // eslint-disable-line
+
+  useEffect(() => { setLikeCount(initialLikeCount); }, [initialLikeCount]);
+
+  const refreshComments = async () => {
+    setLoadingComments(true);
+    try { setComments(await loadBlogComments(slug)); }
+    finally { setLoadingComments(false); }
+  };
+  useEffect(() => { refreshComments(); }, [slug]); // eslint-disable-line
+
+  const toggleLike = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (!liked) {
+        setLiked(true); setLikeCount(c => c + 1);
+        try { localStorage.setItem('paran:blog:liked:' + slug, '1'); } catch (e) {}
+        const ok = await likeBlogPost(slug);
+        if (!ok) { setLiked(false); setLikeCount(c => Math.max(0, c - 1)); try { localStorage.removeItem('paran:blog:liked:' + slug); } catch (e) {} }
+      } else {
+        setLiked(false); setLikeCount(c => Math.max(0, c - 1));
+        try { localStorage.removeItem('paran:blog:liked:' + slug); } catch (e) {}
+        const ok = await unlikeBlogPost(slug);
+        if (!ok) { setLiked(true); setLikeCount(c => c + 1); try { localStorage.setItem('paran:blog:liked:' + slug, '1'); } catch (e) {} }
+      }
+    } finally { setBusy(false); }
+  };
+
+  const submitComment = async (e) => {
+    e?.preventDefault();
+    const content = commentText.trim();
+    if (!content) { alert('댓글 내용을 입력해 주세요.'); return; }
+    if (content.length > 1000) { alert('댓글은 1000자 이내로 작성해 주세요.'); return; }
+    setSubmitting(true);
+    try {
+      const author = (authorName.trim() || autoAuthor || '익명').slice(0, 30);
+      const role = currentUserType === 'parent' ? 'parent' : currentUserType === 'student' ? 'student' : (currentUserType === 'teacher' || currentUserType === 'director' || currentUserType === 'superadmin') ? 'staff' : 'guest';
+      const ok = await addBlogComment(slug, { author, content, role });
+      if (ok) { setCommentText(''); await refreshComments(); }
+      else alert('댓글 등록 중 오류가 발생했습니다.');
+    } finally { setSubmitting(false); }
+  };
+
+  const removeComment = async (id, author) => {
+    if (!isAdmin) return;
+    if (!confirm(`'${author}'의 댓글을 삭제할까요?`)) return;
+    const ok = await deleteBlogComment(slug, id);
+    if (ok) await refreshComments();
+  };
+
+  const formatTime = (iso) => {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso); const now = new Date(); const diff = (now - d) / 1000;
+      if (diff < 60) return '방금 전';
+      if (diff < 3600) return Math.floor(diff/60) + '분 전';
+      if (diff < 86400) return Math.floor(diff/3600) + '시간 전';
+      if (diff < 86400*7) return Math.floor(diff/86400) + '일 전';
+      return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}`;
+    } catch (e) { return ''; }
+  };
+
+  const roleBadge = (role) => {
+    if (role === 'staff') return <span style={{ fontSize: 10, color: '#1e40af', background: '#dbeafe', padding: '2px 6px', borderRadius: 6, fontWeight: 700 }}>학원</span>;
+    if (role === 'parent') return <span style={{ fontSize: 10, color: '#047857', background: '#d1fae5', padding: '2px 6px', borderRadius: 6, fontWeight: 700 }}>학부모</span>;
+    if (role === 'student') return <span style={{ fontSize: 10, color: '#0e7490', background: '#cffafe', padding: '2px 6px', borderRadius: 6, fontWeight: 700 }}>학생</span>;
+    return null;
+  };
+
+  // 📤 공유 기능 — Web Share API + 폴백 (링크 복사 / Facebook / X / Naver / Email)
+  const [shareToast, setShareToast] = useState(''); // 임시 안내 메시지
+  const [showShareOptions, setShowShareOptions] = useState(false);
+  const flashToast = (msg) => { setShareToast(msg); setTimeout(() => setShareToast(''), 2200); };
+  const currentUrl = (typeof window !== 'undefined' ? window.location.href : '');
+  const pageTitle = (typeof document !== 'undefined' ? document.title : '파란수학학원 몰입관 블로그');
+  const cleanTitle = pageTitle.replace(/\s*\|.*$/, '');
+
+  const tryNativeShare = async () => {
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({
+          title: cleanTitle,
+          text: cleanTitle,
+          url: currentUrl,
+        });
+      } catch (e) { /* 사용자가 취소하면 조용히 무시 */ }
+    } else {
+      setShowShareOptions(v => !v);
+    }
+  };
+
+  const copyLink = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(currentUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = currentUrl; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta);
+      }
+      flashToast('✅ 링크가 복사되었습니다');
+    } catch (e) { flashToast('❌ 복사 실패 — 직접 주소를 복사해 주세요'); }
+  };
+
+  const shareFacebook = () => window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(currentUrl)}`, '_blank', 'noopener,noreferrer,width=600,height=540');
+  const shareTwitter = () => window.open(`https://twitter.com/intent/tweet?url=${encodeURIComponent(currentUrl)}&text=${encodeURIComponent(cleanTitle)}`, '_blank', 'noopener,noreferrer,width=600,height=540');
+  const shareNaver = () => window.open(`https://share.naver.com/web/shareView?url=${encodeURIComponent(currentUrl)}&title=${encodeURIComponent(cleanTitle)}`, '_blank', 'noopener,noreferrer,width=600,height=540');
+  const shareBand = () => window.open(`https://band.us/plugin/share?body=${encodeURIComponent(cleanTitle + '\n' + currentUrl)}`, '_blank', 'noopener,noreferrer,width=600,height=600');
+  const shareEmail = () => {
+    const subject = encodeURIComponent(cleanTitle);
+    const body = encodeURIComponent(`${cleanTitle}\n\n${currentUrl}\n\n— 파란수학학원 몰입관 교육 블로그`);
+    window.location.href = `mailto:?subject=${subject}&body=${body}`;
+  };
+
+  const sharePillStyle = {
+    display: 'inline-flex', alignItems: 'center', gap: 6,
+    padding: '8px 14px', borderRadius: 999, border: '1px solid #e2e8f0',
+    background: '#fff', color: '#475569', fontWeight: 600, fontSize: 13,
+    cursor: 'pointer', transition: 'all 0.2s',
+  };
+
+  return (
+    <section style={{ marginTop: 48, borderTop: '1px solid #e2e8f0', paddingTop: 32 }}>
+      {/* 📤 공유 (Native Share API + 폴백 옵션) */}
+      <div style={{ marginBottom: 32, textAlign: 'center', position: 'relative' }}>
+        <p style={{ fontSize: 12, color: '#94a3b8', marginBottom: 10, letterSpacing: 1, fontWeight: 700 }}>SHARE THIS POST</p>
+        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+          <button onClick={tryNativeShare} style={{ ...sharePillStyle, background: 'linear-gradient(135deg, #1e40af, #3730a3)', color: '#fff', border: 'none', boxShadow: '0 2px 8px rgba(30,64,175,0.25)' }}>
+            📤 공유하기
+          </button>
+          <button onClick={copyLink} style={sharePillStyle} title="링크 복사">📋 링크 복사</button>
+          <button onClick={shareNaver} style={{ ...sharePillStyle, color: '#03c75a', borderColor: '#a7f3d0' }} title="네이버 공유">🟢 네이버</button>
+          <button onClick={shareBand} style={{ ...sharePillStyle, color: '#22c35e', borderColor: '#bbf7d0' }} title="네이버 밴드 공유">👥 밴드</button>
+          <button onClick={shareFacebook} style={{ ...sharePillStyle, color: '#1877f2', borderColor: '#bfdbfe' }} title="Facebook 공유">📘 Facebook</button>
+          <button onClick={shareTwitter} style={{ ...sharePillStyle, color: '#0f172a', borderColor: '#e2e8f0' }} title="X 공유">𝕏 X</button>
+          <button onClick={shareEmail} style={sharePillStyle} title="이메일 공유">📧 이메일</button>
+        </div>
+        {showShareOptions && (
+          <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 10 }}>💡 휴대폰에서는 "공유하기"를 누르면 카카오톡·메시지로 바로 보낼 수 있어요.</p>
+        )}
+        {shareToast && (
+          <div style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', top: -8, background: '#0e1b3d', color: '#fff', padding: '8px 16px', borderRadius: 8, fontSize: 13, fontWeight: 600, boxShadow: '0 4px 14px rgba(0,0,0,0.2)', whiteSpace: 'nowrap', zIndex: 10 }}>
+            {shareToast}
+          </div>
+        )}
+      </div>
+
+      {/* 좋아요 */}
+      <div style={{ textAlign: 'center', marginBottom: 40 }}>
+        <button onClick={toggleLike} disabled={busy}
+          style={{
+            padding: '14px 32px', borderRadius: 999,
+            border: liked ? '2px solid #ef4444' : '2px solid #e2e8f0',
+            background: liked ? '#fef2f2' : '#fff',
+            cursor: busy ? 'wait' : 'pointer',
+            fontSize: 17, fontWeight: 700,
+            color: liked ? '#dc2626' : '#475569',
+            display: 'inline-flex', alignItems: 'center', gap: 10,
+            transition: 'all 0.2s',
+            boxShadow: liked ? '0 4px 14px rgba(239, 68, 68, 0.2)' : '0 1px 4px rgba(0,0,0,0.05)',
+          }}>
+          <span style={{ fontSize: 20 }}>{liked ? '❤️' : '🤍'}</span>
+          <span>좋아요 {likeCount}</span>
+        </button>
+        <p style={{ color: '#94a3b8', fontSize: 13, marginTop: 12 }}>
+          {liked ? '좋아요를 눌러주셔서 감사합니다!' : '도움이 되셨다면 좋아요를 눌러주세요.'}
+        </p>
+      </div>
+
+      {/* 댓글 */}
+      <div>
+        <h3 style={{ fontSize: 18, fontWeight: 900, color: '#0e1b3d', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+          💬 댓글
+          <span style={{ fontSize: 14, color: '#64748b', fontWeight: 700 }}>{comments.length}개</span>
+        </h3>
+
+        <form onSubmit={submitComment} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 16, marginBottom: 20 }}>
+          <div style={{ marginBottom: 10 }}>
+            <input type="text" value={authorName} onChange={e => setAuthorName(e.target.value)}
+              placeholder={autoAuthor || '이름 (선택 — 비우면 익명)'}
+              maxLength={30}
+              style={{ width: '100%', padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 14, background: '#fff', boxSizing: 'border-box' }} />
+          </div>
+          <textarea value={commentText} onChange={e => setCommentText(e.target.value)}
+            placeholder="댓글을 남겨주세요. 학원에 궁금한 점·자녀 학습 이야기·격려 모두 환영합니다."
+            rows={3} maxLength={1000}
+            style={{ width: '100%', padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 14, fontFamily: 'inherit', resize: 'vertical', background: '#fff', boxSizing: 'border-box' }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+            <span style={{ fontSize: 12, color: '#94a3b8' }}>{commentText.length}/1000자</span>
+            <button type="submit" disabled={submitting || !commentText.trim()}
+              style={{
+                padding: '10px 22px', borderRadius: 8, fontWeight: 700, fontSize: 14, border: 'none',
+                background: submitting || !commentText.trim() ? '#cbd5e1' : 'linear-gradient(135deg, #1e40af, #3730a3)',
+                color: '#fff', cursor: submitting || !commentText.trim() ? 'not-allowed' : 'pointer',
+              }}>
+              {submitting ? '등록 중…' : '💬 댓글 등록'}
+            </button>
+          </div>
+        </form>
+
+        {loadingComments ? (
+          <p style={{ color: '#94a3b8', textAlign: 'center', padding: 24 }}>댓글 불러오는 중…</p>
+        ) : comments.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 40, color: '#94a3b8', background: '#f8fafc', borderRadius: 12, border: '1px dashed #cbd5e1' }}>
+            <p style={{ fontSize: 32, marginBottom: 8 }}>💭</p>
+            <p style={{ fontSize: 14 }}>첫 댓글을 남겨보세요!</p>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {comments.map(c => (
+              <div key={c.id} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: '14px 16px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 800, color: '#0e1b3d', fontSize: 14 }}>{c.author || '익명'}</span>
+                  {roleBadge(c.role)}
+                  <span style={{ fontSize: 11, color: '#94a3b8', marginLeft: 'auto' }}>{formatTime(c.createdAt)}</span>
+                  {isAdmin && (
+                    <button onClick={() => removeComment(c.id, c.author || '익명')}
+                      style={{ background: 'transparent', border: 'none', color: '#ef4444', fontSize: 11, cursor: 'pointer', padding: '2px 6px' }}
+                      title="원장 권한으로 삭제">삭제</button>
+                  )}
+                </div>
+                <p style={{ color: '#1e293b', fontSize: 14, lineHeight: 1.7, whiteSpace: 'pre-wrap', margin: 0 }}>{c.content}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function BlogPostView({ slug, onAdminAccess, currentUserType, currentStudent, currentTeacher }) {
   const [post, setPost] = useState(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -1767,21 +2568,22 @@ function BlogPostView({ slug, onAdminAccess }) {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f8fafc', fontFamily: "'Noto Sans KR', sans-serif" }}>
-      <header style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff', borderBottom: '1px solid #e2e8f0' }}>
-        <div style={{ maxWidth: 760, margin: '0 auto', padding: '14px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: '#0f172a' }}>
-            <img src="/logo-icon.png" alt="" style={{ width: 28, height: 28 }} />
-            <span style={{ fontWeight: 900, fontSize: 15 }}>파란수학학원 몰입관</span>
+    <div className="blog-root">
+      <BlogResponsiveStyle />
+      <header className="blog-header">
+        <div className="blog-header-inner">
+          <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} className="blog-header-brand">
+            <img src="/logo-icon.png" alt="" />
+            <span className="blog-header-brand-name">파란수학학원 몰입관</span>
           </a>
-          <nav style={{ display: 'flex', gap: 14 }}>
-            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#475569', textDecoration: 'none', fontSize: 13 }}>홈</a>
-            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ color: '#0f172a', fontWeight: 700, fontSize: 13 }}>블로그</a>
+          <nav className="blog-nav">
+            <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} className="is-home">홈</a>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} className="is-blog">블로그</a>
           </nav>
         </div>
       </header>
 
-      <main style={{ maxWidth: 760, margin: '0 auto', padding: '40px 20px 80px' }}>
+      <main className="blog-main">
         {loading ? (
           <p style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>불러오는 중…</p>
         ) : notFound ? (
@@ -1792,24 +2594,42 @@ function BlogPostView({ slug, onAdminAccess }) {
           </div>
         ) : post ? (
           <article>
-            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} style={{ display: 'inline-block', color: '#2563eb', textDecoration: 'none', fontSize: 13, fontWeight: 600, marginBottom: 24 }}>← 블로그 목록</a>
-            <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }} className="blog-back-link">← 블로그 목록</a>
+            <div className="blog-tag-row">
               {(post.tags || []).map(t => (
-                <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '3px 10px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+                <span key={t} className="blog-tag-chip">#{t}</span>
               ))}
             </div>
-            <h1 style={{ fontSize: 32, fontWeight: 900, color: '#0f172a', lineHeight: 1.3, marginBottom: 12 }}>{post.title}</h1>
-            <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 28 }}>
+            <h1 className="blog-title">{post.title}</h1>
+            <p className="blog-meta">
               {post.author || '파란수학학원 몰입관'} · <time dateTime={post.publishedAt}>{formatDate(post.publishedAt || post.updatedAt)}</time>
             </p>
-            {post.coverImage && (
-              <img src={post.coverImage} alt={post.title} style={{ width: '100%', borderRadius: 12, marginBottom: 24, maxHeight: 420, objectFit: 'cover' }} />
-            )}
-            <div style={{ background: '#fff', padding: '32px 28px', borderRadius: 14, border: '1px solid #e2e8f0', fontSize: 16 }}
+            {post.coverImage && (() => {
+              // 📱 모바일 표지 자동 매핑 — /blog/foo.svg → /blog/mobile/foo-m.svg
+              const mobileCover = post.coverImage.replace(/^\/blog\/([^/]+)\.svg$/, '/blog/mobile/$1-m.svg');
+              const hasMobile = mobileCover !== post.coverImage && /\.svg$/.test(post.coverImage);
+              return hasMobile ? (
+                <picture>
+                  <source media="(max-width: 640px)" srcSet={mobileCover} />
+                  <img src={post.coverImage} alt={post.title} className="blog-cover" />
+                </picture>
+              ) : (
+                <img src={post.coverImage} alt={post.title} className="blog-cover" />
+              );
+            })()}
+            <div className="blog-content"
               dangerouslySetInnerHTML={{ __html: mdToHtml(post.content || '') }} />
-            <div style={{ marginTop: 40, padding: 20, background: '#eff6ff', borderRadius: 12, border: '1px solid #bfdbfe' }}>
-              <p style={{ fontSize: 13, color: '#1e40af', marginBottom: 4, fontWeight: 700 }}>📚 파란수학학원 몰입관</p>
-              <p style={{ fontSize: 13, color: '#475569' }}>학원 시스템에 접속하시려면 <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#2563eb', fontWeight: 600 }}>여기를 누르세요</a>.</p>
+
+            {/* ❤️ 좋아요 + 💬 댓글 */}
+            <BlogReactions slug={post.slug}
+              initialLikeCount={post.likeCount || 0}
+              currentUserType={currentUserType}
+              currentStudent={currentStudent}
+              currentTeacher={currentTeacher} />
+
+            <div className="blog-footer-card">
+              <p className="blog-footer-card-title">📚 파란수학학원 몰입관</p>
+              <p className="blog-footer-card-body">학원 시스템에 접속하시려면 <a href="/" onClick={(e) => { e.preventDefault(); navigateTo('/'); }} style={{ color: '#2563eb', fontWeight: 600 }}>여기를 누르세요</a>.</p>
             </div>
           </article>
         ) : null}
@@ -1818,6 +2638,54 @@ function BlogPostView({ slug, onAdminAccess }) {
           <button onClick={onAdminAccess} style={{ fontSize: 12, color: '#94a3b8', background: 'transparent', border: 'none', cursor: 'pointer' }}>관리자 로그인</button>
         </div>
       </main>
+    </div>
+  );
+}
+
+// ── 대시보드용 블로그 카드 (학부모·학생 화면 공용) ─────────
+function BlogDashboardCard({ theme = 'emerald', max = 2 }) {
+  const [posts, setPosts] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try { const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true }); setPosts(list.slice(0, max)); }
+      catch (e) { console.log('블로그 카드 로드 오류:', e); }
+      finally { setLoaded(true); }
+    })();
+  }, [max]);
+  if (loaded && posts.length === 0) return null;
+  const themeMap = {
+    emerald: { border: 'border-emerald-200', bg: 'bg-emerald-50', accent: 'text-emerald-700', accentBg: 'bg-emerald-100', tagBg: 'bg-emerald-100 text-emerald-700', linkColor: 'text-emerald-700' },
+    cyan: { border: 'border-cyan-200', bg: 'bg-cyan-50', accent: 'text-cyan-700', accentBg: 'bg-cyan-100', tagBg: 'bg-cyan-100 text-cyan-700', linkColor: 'text-cyan-700' },
+  };
+  const t = themeMap[theme] || themeMap.emerald;
+  const fmt = (iso) => { try { const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}`; } catch (e) { return ''; } };
+  return (
+    <div className={`bg-white rounded-xl shadow border-2 ${t.border} overflow-hidden`}>
+      <div className={`${t.bg} px-4 py-3 flex items-center justify-between`}>
+        <div>
+          <p className={`text-xs font-bold ${t.accent}`}>📚 학원이 학부모님께 보내는 글</p>
+          <p className="text-base font-bold text-gray-800">교육 블로그</p>
+        </div>
+        <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
+          className={`text-xs font-bold ${t.linkColor} hover:underline`}>전체 보기 →</a>
+      </div>
+      <div className="divide-y divide-gray-100">
+        {posts.map(p => (
+          <a key={p.slug} href={`/blog/${encodeURIComponent(p.slug)}`}
+            onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
+            className="block p-4 hover:bg-gray-50 transition-colors">
+            <div className="flex items-center gap-1.5 mb-1.5 flex-wrap">
+              {(p.tags || []).slice(0, 2).map(tag => (
+                <span key={tag} className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${t.tagBg}`}>#{tag}</span>
+              ))}
+              <span className="text-[11px] text-gray-400 ml-auto">{fmt(p.publishedAt || p.updatedAt)}</span>
+            </div>
+            <p className="font-bold text-gray-800 text-sm leading-tight mb-1" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.title}</p>
+            <p className="text-xs text-gray-500 leading-relaxed" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.summary || summarize(p.content, 90)}</p>
+          </a>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2119,9 +2987,18 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
       let shared = null, personal = null;
       try { const r = await window.storage.get('paran:students', true);  if (r?.value) shared   = JSON.parse(r.value); } catch(e) {}
       try { const r = await window.storage.get('paran:students', false); if (r?.value) personal = JSON.parse(r.value); } catch(e) {}
+      // 🆕 id뿐 아니라 이름으로도 dedup — 중복 정리로 id가 바뀐 학생의 옛 레코드가
+      //    개인/공유 캐시에서 되살아나 같은 이름이 2명 생기는 것 차단 (우선순위: 메모리 > 개인 > 공유)
       const map = new Map();
+      const seenNames = new Set();
       for (const list of [window.__paranStudents, personal, shared].filter(Boolean))
-        for (const s of list) if (!map.has(s.id)) map.set(s.id, s);
+        for (const s of list) {
+          if (!s || map.has(s.id)) continue;
+          const nm = (s.name || '').trim();
+          if (nm && seenNames.has(nm)) continue; // 같은 이름 이미 존재 → 옛 id 레코드 스킵
+          if (nm) seenNames.add(nm);
+          map.set(s.id, s);
+        }
       if (map.size > 0) window.__paranStudents = Array.from(map.values());
     };
     loadFromStorage();
@@ -2643,37 +3520,40 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
         borderBottom: scrolled ? '1px solid rgba(0,0,0,0.08)' : 'none',
         transition: 'all 0.3s ease'
       }}>
-        <div style={{ maxWidth: 1200, margin: '0 auto', padding: '0 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 64 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <img src="/logo-icon.png?v=3" alt="" style={{
-              width: 38, height: 38, objectFit: 'contain',
+        <div className="landing-nav-inner" style={{ maxWidth: 1200, margin: '0 auto', padding: '0 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 64, gap: 8 }}>
+          <div className="landing-nav-brand" style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '0 1 auto', overflow: 'hidden' }}>
+            <img src="/logo-icon.png?v=3" alt="" className="landing-nav-logo" style={{
+              width: 38, height: 38, objectFit: 'contain', flexShrink: 0,
               // 스크롤 전(어두운 파랑 hero): 밝게 + 글로우 / 스크롤 후(흰색): 약간 어둡게 + 대비
               filter: scrolled
                 ? 'brightness(0.92) contrast(1.15) saturate(1.08)'
                 : 'brightness(1.3) saturate(1.2) drop-shadow(0 0 8px rgba(255,255,255,0.55))'
             }} />
-            <div>
-              <span style={{ fontSize: 17, fontWeight: 900, color: scrolled ? '#1e3a5f' : '#fff', fontFamily: "'Noto Serif KR', serif", letterSpacing: '-0.5px' }}>{lc.nav_name}</span>
-              <span style={{ fontSize: 13, color: scrolled ? '#60a5fa' : '#93c5fd', fontWeight: 600, marginLeft: 6 }}>{lc.nav_sub}</span>
+            <div className="landing-nav-brand-text" style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', wordBreak: 'keep-all', lineHeight: 1.2 }}>
+              <span className="landing-nav-name" style={{ fontSize: 17, fontWeight: 900, color: scrolled ? '#1e3a5f' : '#fff', fontFamily: "'Noto Serif KR', serif", letterSpacing: '-0.5px', whiteSpace: 'nowrap', wordBreak: 'keep-all' }}>{lc.nav_name}</span>
+              <span className="landing-nav-sub" style={{ fontSize: 13, color: scrolled ? '#60a5fa' : '#93c5fd', fontWeight: 600, marginLeft: 6, whiteSpace: 'nowrap', wordBreak: 'keep-all' }}>{lc.nav_sub}</span>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="landing-nav-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <a href="#features" style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 500, textDecoration: 'none', padding: '6px 12px', display: 'none' }}
               className="nav-link">특장점</a>
             <a href="#programs" style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 500, textDecoration: 'none', padding: '6px 12px', display: 'none' }}
               className="nav-link">프로그램</a>
             <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
-              style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 600, textDecoration: 'none', padding: '6px 12px' }}>
-              📝 블로그
+              className="landing-nav-blog"
+              style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 600, textDecoration: 'none', padding: '6px 12px', whiteSpace: 'nowrap', wordBreak: 'keep-all', display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <span className="landing-nav-blog-emoji" aria-hidden="true">📝</span>
+              <span className="landing-nav-blog-label" style={{ whiteSpace: 'nowrap', wordBreak: 'keep-all' }}>블로그</span>
             </a>
             <button
               onClick={() => goMode('select')}
+              className="landing-nav-login"
               style={{
                 padding: '9px 22px', borderRadius: 10, fontWeight: 700, fontSize: 14,
                 background: scrolled ? 'linear-gradient(135deg, #1e40af, #3730a3)' : 'rgba(255,255,255,0.18)',
                 backdropFilter: 'blur(8px)',
                 color: '#fff', border: scrolled ? 'none' : '1.5px solid rgba(255,255,255,0.4)',
-                cursor: 'pointer', transition: 'all 0.2s'
+                cursor: 'pointer', transition: 'all 0.2s', whiteSpace: 'nowrap', wordBreak: 'keep-all', flexShrink: 0, lineHeight: 1
               }}>
               로그인
             </button>
@@ -2936,7 +3816,55 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
       </footer>
 
       {/* ===== CSS 애니메이션 ===== */}
-      <style>{` @keyframes float0 { 0%,100%{transform:translateY(0) rotate(0deg)} 50%{transform:translateY(-14px) rotate(3deg)} } @keyframes float1 { 0%,100%{transform:translateY(0) rotate(0deg)} 50%{transform:translateY(-10px) rotate(-2deg)} } @keyframes float2 { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-18px)} } @keyframes bounce  { 0%,100%{transform:translateX(-50%) translateY(0)} 50%{transform:translateX(-50%) translateY(8px)} } @keyframes pulse   { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.6;transform:scale(0.9)} } @keyframes shimmer { 0%{background-position:0% 50%} 100%{background-position:200% 50%} } @media(min-width:768px){.nav-link{display:block !important}} `}</style>
+      <style>{`
+        @keyframes float0 { 0%,100%{transform:translateY(0) rotate(0deg)} 50%{transform:translateY(-14px) rotate(3deg)} }
+        @keyframes float1 { 0%,100%{transform:translateY(0) rotate(0deg)} 50%{transform:translateY(-10px) rotate(-2deg)} }
+        @keyframes float2 { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-18px)} }
+        @keyframes bounce  { 0%,100%{transform:translateX(-50%) translateY(0)} 50%{transform:translateX(-50%) translateY(8px)} }
+        @keyframes pulse   { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.6;transform:scale(0.9)} }
+        @keyframes shimmer { 0%{background-position:0% 50%} 100%{background-position:200% 50%} }
+        @media(min-width:768px){.nav-link{display:block !important}}
+
+        /* 📱 모바일 랜딩 네비 — 블로그·로그인이 한 줄에 안정적으로 표시되도록 */
+        /* 한글 줄바꿈 완전 차단 — line-break/word-break/white-space 다중 방어 */
+        .landing-nav-blog,
+        .landing-nav-blog *,
+        .landing-nav-blog-label,
+        .landing-nav-login,
+        .landing-nav-name,
+        .landing-nav-sub {
+          white-space: nowrap !important;
+          word-break: keep-all !important;
+          line-break: strict !important;
+          overflow-wrap: normal !important;
+        }
+        .landing-nav-blog, .landing-nav-login { flex-shrink: 0 !important; }
+        .landing-nav-actions { flex-wrap: nowrap !important; flex-shrink: 0 !important; }
+
+        @media (max-width: 640px) {
+          .landing-nav-inner { padding: 0 12px !important; gap: 6px !important; }
+          .landing-nav-logo { width: 30px !important; height: 30px !important; }
+          .landing-nav-name { font-size: 13px !important; letter-spacing: -0.8px !important; }
+          .landing-nav-sub { display: none !important; }
+          .landing-nav-actions { gap: 4px !important; }
+          .landing-nav-blog { padding: 6px 8px !important; font-size: 12.5px !important; }
+          .landing-nav-blog .landing-nav-blog-emoji { font-size: 14px !important; }
+          .landing-nav-login { padding: 7px 13px !important; font-size: 12.5px !important; border-radius: 8px !important; }
+        }
+        /* 아주 좁은 화면 — '블로그' 텍스트 유지(아이콘만 표시 X) + 패딩만 추가 축소 */
+        @media (max-width: 400px) {
+          .landing-nav-name { font-size: 12.5px !important; }
+          .landing-nav-blog { padding: 6px 7px !important; font-size: 12px !important; gap: 3px !important; }
+          .landing-nav-blog .landing-nav-blog-emoji { font-size: 13px !important; }
+          .landing-nav-login { padding: 7px 11px !important; font-size: 12px !important; }
+        }
+        @media (max-width: 360px) {
+          .landing-nav-inner { padding: 0 10px !important; gap: 4px !important; }
+          .landing-nav-actions { gap: 3px !important; }
+          .landing-nav-blog { padding: 5px 6px !important; font-size: 11.5px !important; }
+          .landing-nav-login { padding: 6px 9px !important; font-size: 11.5px !important; }
+        }
+      `}</style>
     </div>
   );
 }
@@ -3139,10 +4067,10 @@ function PVTeacherAlerts({ reportData }) {
                 </div>
                 <p className="text-xs text-orange-700 font-medium mb-1">
                   {alert.sourceType === 'test'
-                    ? `❌ 틀린 문제: ${alert.problemNumbers.join(', ')}번`
+                    ? `❌ 틀린 문제: ${(alert.problemNumbers || []).join(', ')}번`
                     : alert.problemDetails && alert.problemDetails.some(pd => pd.sessionDate)
                       ? formatAlertProblems(alert)
-                      : `❌ 교재 p.${alert.page} ${alert.problemNumbers.join(', ')}번`}
+                      : `❌ 교재 p.${alert.page} ${(alert.problemNumbers || []).join(', ')}번`}
                 </p>
                 {alert.alertMessage && (
                   <p className="text-xs text-gray-600 bg-white rounded p-2 border border-orange-200 mt-1">{alert.alertMessage}</p>
@@ -4081,6 +5009,9 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
 
   // ✋ 자녀 학생 데이터(특히 wrongNotes의 pendingParentApproval) 자동 새로고침
   //   학생이 "풀이 완료 보고"를 누르면 Firebase에 반영되는데, 이 폴링으로 학부모 화면에 바로 보이게 함
+  //   🔔 동시에 변화를 감지해 PWA 알림도 발송
+  const prevPendingCountRef = React.useRef(null);
+  const prevTowerFloorRef = React.useRef(null);
   useEffect(() => {
     if (!student?.name || !setLoggedInStudent) return;
     let stopped = false;
@@ -4094,9 +5025,32 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         const newPending  = JSON.stringify((fresh.wrongNotes||[]).filter(n=>n.pendingParentApproval).map(n=>n.id).sort());
         const prevWNCount = (student.wrongNotes||[]).length;
         const newWNCount  = (fresh.wrongNotes||[]).length;
-        if (prevPending !== newPending || prevWNCount !== newWNCount) {
+        // 🆕 tower 변화(층수·보상·페널티·면제권)도 감지 → 학부모 화면 stale 방지
+        const towerSig = (t) => JSON.stringify({
+          f: t?.currentFloor, h: t?.highestFloor,
+          r: (t?.rewards || []).map(r => `${r.id}:${r.status}`).sort(),
+          p: (t?.pendingPenalties || []).map(p => `${p.type}-${p.sessionDate}:${p.status}`).sort(),
+          q: (t?.ticketRequests || []).map(r => `${r.id}:${r.status}`).sort(),
+        });
+        const towerChanged = towerSig(student.tower) !== towerSig(fresh.tower);
+        if (prevPending !== newPending || prevWNCount !== newWNCount || towerChanged) {
           setLoggedInStudent({ ...student, ...fresh });
         }
+        // 🔔 몰입의 탑 마일스톤 알림 (10·20·30·40·50층 첫 달성)
+        const newFloor = Math.floor(fresh.tower?.currentFloor || 0);
+        const prevFloor = prevTowerFloorRef.current;
+        if (prevFloor !== null) {
+          [10, 20, 30, 40, 50, 100].forEach(m => {
+            if (prevFloor < m && newFloor >= m) {
+              showNotif(`🏰 몰입의 탑 ${m}층 달성!`, {
+                body: `${student.name} 학생이 몰입의 탑 ${m}층에 도달했습니다! 보상을 확인하세요.`,
+                tag: 'tower-milestone-' + m,
+                url: '/',
+              });
+            }
+          });
+        }
+        prevTowerFloorRef.current = newFloor;
       } catch(e) { /* 무음 처리: 폴링 실패 시 다음 주기에 재시도 */ }
     };
     refreshChild(); // 즉시 1회
@@ -4105,6 +5059,42 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
     document.addEventListener('visibilitychange', onVis);
     return () => { stopped = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
   }, [student?.name, setLoggedInStudent]);
+
+  // 🔔 자녀 출결 변화 알림 — 30초마다 오늘의 출결 상태 확인
+  const prevAttendanceRef = React.useRef(null);
+  useEffect(() => {
+    if (!student?.id || !student?.name) return;
+    let stopped = false;
+    const checkAttendance = async () => {
+      try {
+        if (typeof window === 'undefined' || !window.storage) return;
+        const r = await window.storage.get('paran:attendance');
+        if (stopped || !r?.value) return;
+        const data = JSON.parse(r.value);
+        const today = new Date().toISOString().split('T')[0];
+        const key = `${today}_${student.id}`;
+        const rec = data[key];
+        const newStatus = rec?.status || null;
+        const prevStatus = prevAttendanceRef.current;
+        // 초기 로드 시(prevStatus === null): 알림 없이 기록만
+        // 새 상태가 잡혔거나 상태가 변했을 때 알림
+        const labels = { present: '✅ 출석', late: '⏰ 지각', absent: '❌ 결석', early: '🚪 조퇴', excused: '📋 사유 결석' };
+        if (prevStatus !== null && newStatus && newStatus !== prevStatus) {
+          showNotif(`자녀 출결 — ${labels[newStatus] || newStatus}`, {
+            body: `${student.name} 학생의 오늘 출결: ${labels[newStatus] || newStatus}${rec.checkInTime ? ' · ' + rec.checkInTime : ''}`,
+            tag: 'attendance-' + today,
+            url: '/',
+          });
+        }
+        prevAttendanceRef.current = newStatus;
+      } catch (e) { console.log('출결 알림 폴링 오류:', e); }
+    };
+    checkAttendance();
+    const iv = setInterval(checkAttendance, 30000);
+    const onVis = () => { if (document.visibilityState === 'visible') checkAttendance(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { stopped = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
+  }, [student?.id, student?.name]);
 
   // 메시지 로드 - Firebase 포함
   useEffect(() => {
@@ -4364,13 +5354,16 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
   
   // 숙제 현황 - reportData에서 수집
   const recentHomework = (() => {
+    // 🆕 과제 완료 상태 판정 헬퍼 — 선생님 드롭다운 5단계(completed/partial/incomplete/no-textbook/absent)를
+    //    boolean으로 정확히 매핑. 오직 true 또는 'completed'만 완료로 인정.
+    const isCompletedStatus = (v) => v === true || v === 'completed';
     const homeworkList = [];
-    
+
     // student.homework에서 (기존 방식)
     (student.homework || []).forEach(hw => {
-      homeworkList.push(hw);
+      homeworkList.push({ ...hw, completed: isCompletedStatus(hw.completed) });
     });
-    
+
     // reportData.sessions에서 과제 수집
     if (reportData?.sessions) {
       reportData.sessions.forEach(session => {
@@ -4381,7 +5374,9 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
               title: `${textbookName} ${assignment.pages || ''}`.trim(),
               dueDate: assignment.dueDate || session.date,
               assignedDate: session.date,
-              completed: assignment.completed || false,
+              completed: isCompletedStatus(assignment.completed),
+              completedAt: assignment.completedAt || null,
+              rawStatus: assignment.completed, // 참고용
               fromReport: true
             });
           }
@@ -4394,18 +5389,36 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
               title: `${textbookName} ${content.pages || ''}`.trim(),
               dueDate: content.dueDate || session.date,
               assignedDate: session.date,
-              completed: content.completed || false,
+              completed: isCompletedStatus(content.completed),
+              completedAt: content.completedAt || null,
+              rawStatus: content.completed,
               fromReport: true
             });
           }
         });
       });
     }
-    
-    // 중복 제거 및 최근 5개
-    const unique = homeworkList.filter((hw, idx, arr) => 
-      arr.findIndex(h => h.title === hw.title && h.dueDate === hw.dueDate) === idx
-    );
+
+    // 🆕 스마트 중복 제거 — 어느 한 쪽이라도 완료면 완료로 병합
+    //    제목의 공백·대시(-)·물결(~)·점(.) 등 표기 차이를 정규화해 매칭
+    //    (선생님이 직접 숙제든 보고서 과제든 어디서든 완료로 바꾸면 즉시 반영)
+    const normalizeTitle = (t) => (t || '').toString().toLowerCase().replace(/[\s\-~\.\:_,]+/g, '');
+    const map = new Map();
+    homeworkList.forEach(hw => {
+      const key = `${normalizeTitle(hw.title)}__${hw.dueDate || ''}`;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, { ...hw });
+      } else {
+        const merged = { ...existing };
+        if (hw.completed) merged.completed = true;
+        if (hw.completedAt && (!merged.completedAt || hw.completedAt > merged.completedAt)) {
+          merged.completedAt = hw.completedAt;
+        }
+        map.set(key, merged);
+      }
+    });
+    const unique = Array.from(map.values());
     return unique.slice(-10).reverse();
   })();
   
@@ -4886,22 +5899,149 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
             {[...directorNotices]
               .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
               .slice(0, 3)
-              .map(notice => (
-                <div key={notice.id} className={`rounded-xl p-4 border-l-4 ${notice.important ? 'bg-red-50 border-red-500' : 'bg-blue-50 border-blue-400'}`}>
+              .map(notice => {
+                // 🆕 학부모 RSVP 응답 핸들러
+                const myResponse = notice.rsvpResponses?.[String(student.id)];
+                const saveRsvp = async (answer, reason = '') => {
+                  if (!window.storage) return;
+                  try {
+                    // 최신 공지 목록 로드
+                    const r = await window.storage.get('paran:notices:director', true);
+                    const list = r?.value ? (typeof r.value === 'string' ? JSON.parse(r.value) : r.value) : [];
+                    const updated = list.map(n => {
+                      if (n.id !== notice.id) return n;
+                      const responses = { ...(n.rsvpResponses || {}) };
+                      responses[String(student.id)] = {
+                        answer,
+                        reason: reason || '',
+                        studentName: student.name,
+                        parentName: student.parentName || '',
+                        respondedAt: new Date().toISOString(),
+                      };
+                      return { ...n, rsvpResponses: responses };
+                    });
+                    await window.storage.set('paran:notices:director', JSON.stringify(updated), true);
+                    setDirectorNotices(updated.filter(n => n.enabled !== false));
+                  } catch (e) { console.error('RSVP 저장 실패:', e); }
+                };
+                return (
+                <div key={notice.id} className={`rounded-xl p-4 border-l-4 ${notice.important ? 'bg-red-50 border-red-500' : notice.rsvpEnabled ? 'bg-purple-50 border-purple-500' : 'bg-blue-50 border-blue-400'}`}>
                   <div className="flex items-start gap-2">
-                    <span className="text-xl flex-shrink-0">{notice.important ? '📢' : '🏫'}</span>
+                    <span className="text-xl flex-shrink-0">{notice.important ? '📢' : notice.rsvpEnabled ? '📅' : '🏫'}</span>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
                         <span className="text-xs font-bold text-gray-500">학원 공지</span>
                         {notice.important && <span className="text-xs bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full font-bold">중요</span>}
+                        {notice.rsvpEnabled && <span className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded-full font-bold">학부모 설명회</span>}
                         <span className="text-xs text-gray-400">{new Date(notice.createdAt).toLocaleDateString('ko-KR')}</span>
                       </div>
                       <p className="font-bold text-gray-800">{notice.title}</p>
                       <p className="text-sm text-gray-600 mt-0.5 whitespace-pre-wrap">{notice.content}</p>
+
+                      {/* 🆕 첨부 파일 (학부모용) */}
+                      {notice.attachments?.length > 0 && (
+                        <div className="mt-2 space-y-1.5">
+                          {notice.attachments.filter(a => a.isImage).length > 0 && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {notice.attachments.filter(a => a.isImage).map((att, i) => (
+                                <a key={i} href={att.data} target="_blank" rel="noopener noreferrer">
+                                  <img src={att.data} alt={att.name} className="w-full h-20 object-cover rounded border border-gray-200" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          {notice.attachments.filter(a => !a.isImage).map((att, i) => (
+                            <div key={i} className="flex items-center gap-2 bg-white rounded px-2 py-2 border border-gray-200">
+                              <span className="text-xl flex-shrink-0">📄</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-[12px] font-bold text-gray-800 truncate">{att.name}</p>
+                                <p className="text-[10px] text-gray-500">{(att.size/1024).toFixed(1)}KB</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => downloadAttachment(att)}
+                                className="flex-shrink-0 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-bold rounded shadow-sm whitespace-nowrap"
+                              >📥 다운로드</button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 🆕 학부모 설명회 RSVP 응답 영역 */}
+                      {notice.rsvpEnabled && (
+                        <div className="mt-3 bg-white border border-purple-200 rounded-lg p-3">
+                          {notice.eventDate && (
+                            <p className="text-xs text-purple-700 mb-1">
+                              📅 일시: <strong>{new Date(notice.eventDate).toLocaleString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', hour: '2-digit', minute: '2-digit' })}</strong>
+                            </p>
+                          )}
+                          {notice.eventLocation && (
+                            <p className="text-xs text-purple-700 mb-2">📍 장소: <strong>{notice.eventLocation}</strong></p>
+                          )}
+                          {myResponse ? (
+                            <div>
+                              <div className={`p-2 rounded-lg text-center ${myResponse.answer === '참석' ? 'bg-emerald-100 border border-emerald-300' : 'bg-rose-100 border border-rose-300'}`}>
+                                <p className={`text-sm font-bold ${myResponse.answer === '참석' ? 'text-emerald-800' : 'text-rose-800'}`}>
+                                  {myResponse.answer === '참석' ? '✅ 참석으로 응답하셨습니다' : '❌ 불참석으로 응답하셨습니다'}
+                                </p>
+                                <p className="text-[10px] text-gray-600 mt-0.5">
+                                  응답일: {new Date(myResponse.respondedAt).toLocaleString('ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                </p>
+                                {myResponse.reason && <p className="text-[10px] text-gray-600 mt-0.5">사유: {myResponse.reason}</p>}
+                              </div>
+                              <div className="flex gap-2 mt-2">
+                                <button
+                                  onClick={() => {
+                                    if (myResponse.answer === '참석') return;
+                                    if (window.confirm('참석으로 변경하시겠습니까?')) saveRsvp('참석');
+                                  }}
+                                  disabled={myResponse.answer === '참석'}
+                                  className={`flex-1 py-1.5 text-xs font-bold rounded ${myResponse.answer === '참석' ? 'bg-emerald-200 text-emerald-500 cursor-not-allowed' : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-700'}`}
+                                >
+                                  ✅ 참석으로 변경
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    if (myResponse.answer === '불참석') return;
+                                    const reason = window.prompt('불참석 사유 (선택, 빈칸 가능):') || '';
+                                    saveRsvp('불참석', reason);
+                                  }}
+                                  disabled={myResponse.answer === '불참석'}
+                                  className={`flex-1 py-1.5 text-xs font-bold rounded ${myResponse.answer === '불참석' ? 'bg-rose-200 text-rose-500 cursor-not-allowed' : 'bg-rose-100 hover:bg-rose-200 text-rose-700'}`}
+                                >
+                                  ❌ 불참석으로 변경
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="text-xs text-purple-800 font-bold mb-2">⏳ 참석 여부를 응답해 주세요</p>
+                              <div className="flex gap-2">
+                                <button
+                                  onClick={() => saveRsvp('참석')}
+                                  className="flex-1 py-2.5 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white text-sm font-bold rounded-lg shadow"
+                                >
+                                  ✅ 참석합니다
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    const reason = window.prompt('불참석 사유 (선택, 빈칸 가능):') || '';
+                                    saveRsvp('불참석', reason);
+                                  }}
+                                  className="flex-1 py-2.5 bg-gradient-to-r from-rose-500 to-rose-600 hover:from-rose-600 hover:to-rose-700 text-white text-sm font-bold rounded-lg shadow"
+                                >
+                                  ❌ 불참석합니다
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
-              ))}
+              );
+              })}
           </div>
         )}
         
@@ -5009,6 +6149,18 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
             <p className="text-xs text-blue-700">💬 선생님: {reviewControl.customMessage}</p>
           </div>
         )}
+
+        {/* 🔔 실시간 알림 ON/OFF — 첫 권한 허용 시 새 글·승인·출결 등 푸시 수신 */}
+        <div className="flex items-center justify-between flex-wrap gap-2 bg-white rounded-xl shadow px-4 py-3 border border-gray-100">
+          <div>
+            <p className="text-xs text-gray-500">📲 실시간 알림</p>
+            <p className="text-sm font-bold text-gray-800">새 글·자녀 출결·승인 요청·탑 마일스톤</p>
+          </div>
+          <NotificationBell />
+        </div>
+
+        {/* 📚 교육 블로그 — 학원이 학부모님께 주기적으로 보내는 교육 콘텐츠 */}
+        <BlogDashboardCard theme="emerald" max={2} />
 
         {/* 📚 반복학습 승인 진행 — 대기 중 + 누적 승인 기록 (정복 5회까지 카드 유지) */}
         {approvalProgressNotes.length > 0 && (
@@ -5247,6 +6399,47 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
           </div>
         </div>
 
+        {/* 🆕 ⚠️ 자녀 페널티·보충 안내 (학부모용) */}
+        {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').length > 0 && (
+          <div className="space-y-2">
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').slice(-5).map((p, idx) => (
+              <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
+                <div className="flex items-start gap-2">
+                  <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                      <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${p.type === 'remedial' ? 'bg-amber-200 text-amber-800' : 'bg-rose-200 text-rose-800'}`}>
+                        {p.type === 'remedial' ? '보충 안내' : '벌칙 30문제'}
+                      </span>
+                      {p.status === 'pending' && <span className="text-[10px] bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded-full">대기 중</span>}
+                      {p.status === 'given' && <span className="text-[10px] bg-emerald-200 text-emerald-800 px-1.5 py-0.5 rounded-full">✓ 부여됨</span>}
+                    </div>
+                    <p className={`text-sm font-bold mb-1 ${p.type === 'remedial' ? 'text-amber-900' : 'text-rose-900'}`}>
+                      {p.type === 'remedial'
+                        ? `자녀가 ${p.consecutiveCount}회 연속 시험에 미통과했어요 — 보충 수업이 필요합니다.`
+                        : `자녀가 ${p.consecutiveCount}회 연속 시험에 미통과 — 벌칙으로 30문제가 추가됩니다.`}
+                    </p>
+                    <p className="text-xs text-gray-600">
+                      📅 {p.sessionDate} · {p.testType}
+                      {p.approvedDate && ` · 부여일: ${new Date(p.approvedDate).toLocaleDateString('ko-KR')}`}
+                    </p>
+                    {p.type === 'remedial' && (
+                      <p className="text-[11px] text-amber-700 mt-1 bg-amber-100 p-2 rounded">
+                        💡 학원과 상의하여 보충 일정을 잡아주세요. 학습 격차가 더 벌어지기 전에 도움이 필요합니다.
+                      </p>
+                    )}
+                    {p.type === '30problems' && (
+                      <p className="text-[11px] text-rose-700 mt-1 bg-rose-100 p-2 rounded">
+                        💡 자녀의 학습 부담이 늘어날 수 있으니, 집에서도 응원해 주세요.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* 🏰 몰입의 탑 (학부모용) */}
         {(() => {
           const tower = calculateTowerFloor(reportData, student);
@@ -5480,12 +6673,12 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
               {recentHomework.map((hw, idx) => {
                 const isOverdue = !hw.completed && hw.dueDate && new Date(hw.dueDate) < new Date(new Date().toISOString().split('T')[0]);
                 return (
-                  <div key={idx} className={`flex justify-between items-center p-3 rounded-lg ${ hw.completed ? 'bg-green-50' : isOverdue ? 'bg-red-50' : 'bg-gray-50' }`}>
+                  <div key={idx} className={`flex justify-between items-center p-3 rounded-lg ${ hw.completed ? 'bg-green-50' : isOverdue ? 'bg-gray-100' : 'bg-gray-50' }`}>
                     <div>
                       <p className="font-medium text-sm">{hw.title}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         {hw.assignedDate && <p className="text-xs text-gray-400">배정: {hw.assignedDate}</p>}
-                        {hw.dueDate && <p className={`text-xs font-medium ${isOverdue && !hw.completed ? 'text-red-500' : 'text-blue-500'}`}>마감: {hw.dueDate}</p>}
+                        {hw.dueDate && <p className={`text-xs font-medium ${isOverdue && !hw.completed ? 'text-gray-500' : 'text-blue-500'}`}>마감: {hw.dueDate}</p>}
                         {!hw.dueDate && <p className="text-xs text-gray-400">마감일 미지정</p>}
                       </div>
                     </div>
@@ -5494,8 +6687,8 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
                         ✅ 완료
                       </span>
                     ) : isOverdue ? (
-                      <span className="px-3 py-1 bg-red-100 text-red-700 rounded-full text-sm font-medium">
-                        ⚠️ 기한 초과
+                      <span className="px-3 py-1 bg-gray-200 text-gray-700 rounded-full text-sm font-medium">
+                        ❌ 미완료
                       </span>
                     ) : (
                       <span className="px-3 py-1 bg-orange-100 text-orange-700 rounded-full text-sm font-medium">
@@ -6208,6 +7401,14 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   const [stHistMonth, setStHistMonth] = useState(() => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}`; });
   const [stHistData, setStHistData] = useState(null);
   const [territories, setTerritories] = useState({}); // 영토 점령 배틀
+  // 🆕 보상 보관함 모달
+  const [showRewardModal, setShowRewardModal] = useState(false);
+  const [pickModalMilestone, setPickModalMilestone] = useState(null); // 70/80/90/100 → 선택 모달 열기
+  // 🆕 미스터리 박스 결과 모달
+  const [mysteryResult, setMysteryResult] = useState(null); // { reward, detail, celebrateLevel }
+  const [boxAnimating, setBoxAnimating] = useState(false);
+  const boxOpeningRef = React.useRef(false); // 🆕 동기 잠금 (연타 방지 — state는 비동기라 race 발생)
+  const [pickSelection, setPickSelection] = useState([]); // 선택한 보상 타입들
   const [selectedSessionIdx, setSelectedSessionIdx] = useState(null);
   const [journalSaveStatus, setJournalSaveStatus] = useState('');
   // 면제권 사용 신청 모달 상태
@@ -6217,10 +7418,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   // ★ 10층 보상 수령 중복 클릭 방지 (비동기 state 업데이트 사이의 race 차단)
   const claimingMilestonesRef = React.useRef(new Set());
   const [claimingTick, setClaimingTick] = useState(0); // re-render 트리거용
+  // 🔔 학생 본인의 탑 마일스톤 알림
+  const stuPrevFloorRef = React.useRef(null);
 
   // ★ student 객체: 로그인 스냅샷(rawStudent)이 아니라 부모 students 배열의 최신 본을 우선
   // (saveStudents 호출 후 students 배열은 업데이트되지만 rawStudent는 그대로라 stale 발생)
-  const freshStudentFromList = (students || []).find(s => s.id === rawStudent?.id);
+  // 🆕 id 매칭 실패 시 이름으로 재매칭 — 중복 정리로 id가 바뀐 경우 옛 id 캐시로 로그인해도
+  //    정본 레코드에 연결됨 (id 불일치 시 모든 저장이 허공에 가는 버그의 근본 수정)
+  const freshStudentFromList = (students || []).find(s => s.id === rawStudent?.id)
+    || (rawStudent?.name ? (students || []).find(s => s.name === rawStudent.name) : null);
   const baseStudent = freshStudentFromList || rawStudent || {};
   const student = {
     ...baseStudent,
@@ -6233,26 +7439,144 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     tower: baseStudent.tower || {},
   };
 
+  // 🔔 탑 마일스톤 알림 — 본인 화면에서 첫 달성 시 1회 알림
+  useEffect(() => {
+    const newFloor = Math.floor(student.tower?.currentFloor || 0);
+    const prev = stuPrevFloorRef.current;
+    if (prev !== null) {
+      [10, 20, 30, 40, 50, 100].forEach(m => {
+        if (prev < m && newFloor >= m) {
+          showNotif(`🏰 ${m}층 달성! 정말 멋져요`, {
+            body: '몰입의 탑 ' + m + '층에 도달했어요. 보상을 확인하세요!',
+            tag: 'stu-tower-' + m,
+            url: '/',
+          });
+        }
+      });
+    }
+    stuPrevFloorRef.current = newFloor;
+  }, [student.tower?.currentFloor]);
+
+  // 👑 몰입영주 등극 보너스 (Option C: 한 번 등극할 때마다 일회성 면제권 +1씩 지급)
+  // - isConqueror 상태가 false → true 로 바뀌고 아직 보상 미수령이면 자동 지급
+  // - isConqueror 가 false 가 되면 conquerorBonusClaimed 리셋 (다음 등극 시 다시 받을 수 있음)
+  useEffect(() => {
+    if (!student.id || !reportData) return;
+    try {
+      const myTower = calculateTowerFloor(reportData, student);
+      const myFloor = Math.max(myTower.floor, student.tower?.highestFloor || 0);
+      // 다른 학생 중 가장 높은 floor (저장된 highestFloor 기준)
+      const othersMaxFloor = Math.max(0, ...((students || []).filter(s => s.id !== student.id).map(s => s.tower?.highestFloor || 0)));
+      const isConq = myFloor > 0 && myFloor >= othersMaxFloor;
+      const claimed = !!student.tower?.conquerorBonusClaimed;
+
+      if (isConq && !claimed) {
+        // 일회성 등극 보너스: 숙제·재시험 면제권 각 +1
+        const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
+        const newTickets = {
+          homework: (curTickets.homework || 0) + 1,
+          retest: (curTickets.retest || 0) + 1,
+        };
+        const newHistory = [...(student.tower?.rewardHistory || []), {
+          reward: '👑 몰입영주 등극 보너스 (숙제·재시험 면제권 +1씩)',
+          cost: 0,
+          date: new Date().toISOString(),
+          floor: myFloor,
+        }];
+        const updated = (students || []).map(s => s.id === student.id ? {
+          ...s,
+          tower: {
+            ...(s.tower || {}),
+            tickets: newTickets,
+            rewardHistory: newHistory,
+            conquerorBonusClaimed: true,
+            lastConqueredAt: new Date().toISOString(),
+            lastConqueredFloor: myFloor,
+          },
+        } : s);
+        saveStudents(updated);
+        try {
+          showNotif('👑 몰입영주 등극! 보상 도착', {
+            body: '숙제·재시험 면제권을 각각 1장씩 받았어요! 🎁',
+            tag: 'stu-conqueror-' + myFloor,
+            url: '/',
+          });
+        } catch (e) {}
+      } else if (!isConq && claimed) {
+        // 영주 자리 잃음 → 다음 등극 보상을 위해 플래그 리셋 (보유 면제권은 그대로)
+        const updated = (students || []).map(s => s.id === student.id ? {
+          ...s,
+          tower: { ...(s.tower || {}), conquerorBonusClaimed: false },
+        } : s);
+        saveStudents(updated);
+      }
+    } catch (e) { console.log('몰입영주 보너스 체크 오류:', e); }
+    // eslint-disable-next-line
+  }, [reportData, student.id, (students || []).map(s => s.tower?.highestFloor || 0).join(',')]);
+
   // ★ 면제권 신청 마이그레이션: 학생의 로컬 데이터를 학생별 개인 문서 + 글로벌 신청함에 동기화
   // 학생별 문서(paran:tickets:{이름})는 학생이 자기 이름 키엔 항상 쓸 수 있어 가장 신뢰성 높음
+  // 🆕 merge 방식: 기존 문서를 먼저 읽어 승인/거절된 상태를 보존 (stale pending으로 덮어쓰는 부활 버그 차단)
+  //    + 거절 감지 시 잔액 자동 환원 + students state 갱신 → 학생이 재로그인 없이 승인/거절 결과 확인
   useEffect(() => {
     const syncToServerChannels = async () => {
       try {
         const localReqs = student.tower?.ticketRequests || [];
         const localTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-        // 학생별 개인 문서에 항상 최신 상태 백업 (가장 신뢰성 있는 채널)
+        // 학생별 개인 문서 — 기존 문서와 merge 후 백업
         if (typeof window !== 'undefined' && window.storage && student.name) {
           try {
             const PS_KEY = 'paran:tickets:' + student.name;
+            // 1) 기존 문서 읽기 (선생님이 승인/거절 처리한 최신 상태 포함 가능)
+            let existingDoc = null;
+            try {
+              const r = await window.storage.get(PS_KEY);
+              if (r?.value) existingDoc = JSON.parse(r.value);
+            } catch (e) {}
+            const docReqs = Array.isArray(existingDoc?.ticketRequests) ? existingDoc.ticketRequests : [];
+            const docById = new Map(docReqs.map(r => [r.id, r]));
+            const isResolved = (s) => s === 'approved' || s === 'denied' || s === 'cancelled';
+
+            // 2) merge: 같은 id는 "처리 완료(resolved)" 상태가 pending을 이김
+            let statusChanged = false;
+            let deniedRefund = { homework: 0, retest: 0 };
+            const mergedReqs = localReqs.map(lr => {
+              const dr = docById.get(lr.id);
+              if (dr && isResolved(dr.status) && !isResolved(lr.status)) {
+                statusChanged = true;
+                if (dr.status === 'denied' && (dr.type === 'homework' || dr.type === 'retest')) {
+                  deniedRefund[dr.type] += 1; // 거절 → 잔액 환원 반영
+                }
+                return { ...lr, ...dr }; // 선생님 처리 결과 우선
+              }
+              return lr;
+            });
+            // doc에만 있는 요청(다른 기기에서 신청)도 보존
+            const localIds = new Set(localReqs.map(r => r.id));
+            docReqs.forEach(dr => { if (dr.id && !localIds.has(dr.id)) mergedReqs.push(dr); });
+
+            const mergedTickets = {
+              homework: (Number(localTickets.homework) || 0) + deniedRefund.homework,
+              retest: (Number(localTickets.retest) || 0) + deniedRefund.retest,
+            };
+
             const payload = {
               studentId: student.id,
               studentName: student.name,
-              tickets: localTickets,
-              ticketRequests: localReqs,
+              tickets: mergedTickets,
+              ticketRequests: mergedReqs,
               updatedAt: new Date().toISOString(),
             };
             await window.storage.set(PS_KEY, JSON.stringify(payload));
-            console.log('🎫 면제권 학생 문서 백업 완료:', student.name, '신청 ' + localReqs.length + '건');
+            console.log('🎫 면제권 학생 문서 merge 백업:', student.name, '신청 ' + mergedReqs.length + '건' + (statusChanged ? ' (처리 결과 반영됨)' : ''));
+
+            // 3) 🆕 선생님 처리 결과가 감지되면 students state에도 반영 → UI 즉시 갱신 (재로그인 불필요)
+            if (statusChanged && typeof saveStudents === 'function') {
+              const updated = (students || []).map(s => s.id === student.id
+                ? { ...s, tower: { ...(s.tower || {}), ticketRequests: mergedReqs, tickets: mergedTickets } }
+                : s);
+              saveStudents(updated);
+            }
           } catch (e) { console.log('학생 면제권 문서 백업 실패:', e); }
         }
         // 추가로 글로벌 신청함도 시도
@@ -6286,7 +7610,47 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         }
       } catch (e) { console.log('면제권 동기화 오류:', e); }
     };
+    // 🆕 선생님 처리 결과 흡수 — 페널티 승인/삭제, 물방울 선물, 포인트 지급을 재로그인 없이 수신
+    const absorbTeacherChanges = async () => {
+      try {
+        const freshList = await loadStudentsFromFirebase();
+        const freshMe = freshList?.find(s => s.name === student.name);
+        if (!freshMe?.tower) return;
+        const lt = student.tower || {};
+        const ft = freshMe.tower;
+        let changed = false;
+        const absorbed = { ...lt };
+        // 1) 페널티: 선생님이 승인(given)·삭제한 결과 반영 (시그니처 다르면 fresh 채택)
+        const penSig = (arr) => JSON.stringify((arr || []).map(p => `${p.type}-${p.sessionDate}:${p.status}`).sort());
+        if (penSig(lt.pendingPenalties) !== penSig(ft.pendingPenalties)) {
+          absorbed.pendingPenalties = ft.pendingPenalties || [];
+          changed = true;
+        }
+        // 2) 물방울 선물/타기기 물주기: fresh가 더 최근이면 tree 채택
+        if (ft.tree?.lastWateredAt && (!lt.tree?.lastWateredAt || ft.tree.lastWateredAt > lt.tree.lastWateredAt)) {
+          absorbed.tree = ft.tree;
+          changed = true;
+        }
+        // 3) 선생님 포인트 지급: pointHistory가 늘었으면 포인트 3종 채택 (지급은 append-only라 안전)
+        if ((ft.pointHistory?.length || 0) > (lt.pointHistory?.length || 0)) {
+          absorbed.manualPoints = ft.manualPoints;
+          absorbed.pointBalance = ft.pointBalance;
+          absorbed.pointHistory = ft.pointHistory;
+          changed = true;
+        }
+        if (changed && typeof saveStudents === 'function') {
+          const updated = (students || []).map(s => s.id === student.id ? { ...s, tower: absorbed } : s);
+          saveStudents(updated);
+          console.log('🔄 선생님 처리 결과 흡수 완료:', student.name);
+        }
+      } catch (e) { /* 폴링 실패 시 다음 주기에 재시도 */ }
+    };
+
     syncToServerChannels();
+    absorbTeacherChanges();
+    // 🆕 60초 주기 폴링 — 선생님 승인/거절·선물·포인트를 재로그인 없이 자동 수신
+    const ticketPollInterval = setInterval(() => { syncToServerChannels(); absorbTeacherChanges(); }, 60000);
+    return () => clearInterval(ticketPollInterval);
     // eslint-disable-next-line
   }, [student.id, student.tower?.ticketRequests?.length, student.tower?.tickets?.homework, student.tower?.tickets?.retest]);
 
@@ -6425,28 +7789,293 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     if (!student.id || !reportData) return;
     const tower = calculateTowerFloor(reportData, student);
     const currentSaved = student.tower?.currentFloor;
-    // 층수가 변경되었거나 아직 저장된 적 없으면 저장
-    if (tower.floor !== currentSaved || !student.tower?.lastUpdated) {
+    // 🆕 페널티 이벤트 자동 등록 (중복 방지)
+    const existingPenalties = student.tower?.pendingPenalties || [];
+    const existingKeys = new Set(existingPenalties.map(p => `${p.type}-${p.sessionDate}`));
+    const newPenalties = (tower.penaltyEvents || []).filter(p => !existingKeys.has(`${p.type}-${p.sessionDate}`));
+    const updatedPenalties = newPenalties.length > 0
+      ? [...existingPenalties, ...newPenalties.map(p => ({ ...p, status: 'pending', createdAt: new Date().toISOString() }))]
+      : existingPenalties;
+
+    // 🆕 마일스톤 도달 시 자동 보상 부여 — highestFloor 기준 (한 번 도달하면 잃지 않음)
+    const lifetimeHighest = Math.max(tower.floor, student.tower?.highestFloor || 0);
+    const existingRewards = student.tower?.rewards || [];
+    const existingPicks = student.tower?.pendingMilestonePicks || [];
+    const claimedMilestones = student.tower?.claimedMilestones || [];
+    const newRewards = [...existingRewards];
+    const newPendingPicks = [...existingPicks];
+    const newClaimed = [...claimedMilestones];
+
+    const allMilestones = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    allMilestones.forEach(m => {
+      if (lifetimeHighest < m) {
+        // 🆕 미도달 마일스톤이 claimed·pendingPicks에 남아있으면 정리 (highestFloor 하향 조정 대비)
+        //    단, 이미 보상(rewards)을 실제로 보유·사용한 경우는 유지 (정당하게 받은 것)
+        const hasReward = newRewards.some(r => r.earnedFromMilestone === m);
+        if (!hasReward) {
+          const ci = newClaimed.indexOf(m);
+          if (ci >= 0) newClaimed.splice(ci, 1);
+          const pi = newPendingPicks.indexOf(m);
+          if (pi >= 0) newPendingPicks.splice(pi, 1);
+        }
+        return;
+      }
+      // 🆕 rewards 배열을 기준으로 판단 (claimedMilestones 단독 신뢰 X — 데이터 불일치 자동 복구)
+      const hasRewardForMilestone = newRewards.some(r => r.earnedFromMilestone === m);
+      if (hasRewardForMilestone) return; // 이미 부여됨 (사용 여부 무관)
+
+      if (m <= 60) {
+        // 자동 부여 — 마일스톤별 고정 보상 (claimed에 있어도 rewards에 없으면 복구)
+        const cfg = MILESTONE_REWARDS[m];
+        if (cfg) {
+          newRewards.push({
+            id: `r-${m}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            earnedFromMilestone: m,
+            type: cfg.type,
+            typeName: cfg.name,
+            icon: cfg.icon,
+            floorCost: cfg.cost,
+            earnedAt: new Date().toISOString(),
+            status: 'available',
+          });
+          if (!newClaimed.includes(m)) newClaimed.push(m);
+        }
+      } else {
+        // 70+: rewards에도 없고 pendingPicks에도 없으면 선택 대기 추가
+        // (claimed에는 있는데 rewards에 없는 케이스 — 데이터 손실 복구)
+        if (newClaimed.includes(m)) {
+          // claimed에서 빼서 다시 선택할 수 있도록
+          const idx = newClaimed.indexOf(m);
+          if (idx >= 0) newClaimed.splice(idx, 1);
+        }
+        // 선택 대기 (학생이 직접 선택)
+        if (!newPendingPicks.includes(m)) newPendingPicks.push(m);
+      }
+    });
+    const hasNewRewards = newRewards.length !== existingRewards.length;
+    const hasNewPicks = newPendingPicks.length !== existingPicks.length;
+    const hasClaimedChange = newClaimed.length !== claimedMilestones.length; // 🆕 미도달 정리 감지
+
+    // 층수 변경, 새 페널티, 새 보상, claimed 정리 발생 시 저장
+    if (tower.floor !== currentSaved || !student.tower?.lastUpdated || newPenalties.length > 0 || hasNewRewards || hasNewPicks || hasClaimedChange) {
+      const prevHighest = student.tower?.highestFloor || 0;
       const updatedTower = {
         ...(student.tower || {}),
-        highestFloor: tower.floor, // ★ 항상 현재 계산된 값으로 덮어쓰기 (4월 이전 데이터 방지)
+        highestFloor: Math.max(tower.floor, prevHighest), // ★ 최고 기록은 절대 떨어지지 않음
         currentFloor: tower.floor,
         lastUpdated: new Date().toISOString(),
         breakdown: tower.breakdown,
         defenseStatus: tower.defenseStatus,
         milestones: tower.milestones,
+        pendingPenalties: updatedPenalties,
+        consecutiveTestFails: tower.consecutiveTestFails,
+        rewards: newRewards,
+        pendingMilestonePicks: newPendingPicks,
+        claimedMilestones: newClaimed,
       };
       const updatedStudents = students.map(s =>
         s.id === student.id ? { ...s, tower: { ...s.tower, ...updatedTower } } : s
       );
       saveStudents(updatedStudents);
+
+      // 🆕 새 페널티 알림
+      newPenalties.forEach(p => {
+        try {
+          if (p.type === '30problems') {
+            showNotif('⚠️ 벌칙 30문제 예정', { body: `${p.consecutiveCount}회 연속 미통과 — 선생님이 30문제 부여 예정입니다.`, tag: 'penalty-30-' + p.sessionDate, url: '/' });
+          } else if (p.type === 'remedial') {
+            showNotif('📢 보충 안내', { body: `${p.consecutiveCount}회 연속 미통과 — 보충 수업이 필요합니다.`, tag: 'penalty-remedial-' + p.sessionDate, url: '/' });
+          }
+        } catch (e) {}
+      });
+
+      // 🆕 새 보상 부여 알림 (60층 이하 자동 부여)
+      const newlyAdded = newRewards.slice(existingRewards.length);
+      newlyAdded.forEach(r => {
+        try {
+          showNotif(`🎁 ${r.earnedFromMilestone}층 보상 획득!`, {
+            body: `${r.icon} ${r.typeName} 받았어요! (사용 시 -${r.floorCost}층)`,
+            tag: 'reward-' + r.id, url: '/',
+          });
+        } catch (e) {}
+      });
+
+      // 🆕 70+/100층 보상 선택 알림
+      const newPicks = newPendingPicks.filter(m => !existingPicks.includes(m));
+      newPicks.forEach(m => {
+        const count = m >= 100 ? 3 : 2;
+        try {
+          showNotif(`🎁 ${m}층 마일스톤 보상`, {
+            body: `${count}개의 보상을 선택할 수 있어요! 보상 보관함에서 선택해 주세요.`,
+            tag: 'reward-pick-' + m, url: '/',
+          });
+        } catch (e) {}
+      });
     }
+  }, [reportData, student.id]); // eslint-disable-line
+
+  // 🆕 몰입의 나무 자동 물주기 — 오늘 활동(세션/숙제 완료)이 있으면 하루 1회 자동 물주기
+  //    물방울 양은 최근 세션의 학습 태도 평균에 따라 결정:
+  //    ≥4.5→3, ≥4.0→2, ≥3.5→1, ≥3.0→0.5, ≥2.5→0, <2.5→0+즉시 시듦
+  useEffect(() => {
+    if (!student.id) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const tree = student.tower?.tree || {};
+    const lastWaterDate = tree.lastWateredAt ? tree.lastWateredAt.slice(0, 10) : null;
+    if (lastWaterDate === today) return; // 이미 오늘 물 줌
+
+    // 오늘 활동 감지
+    const hasSessionToday = reportData?.sessions?.some(s => (s.date || '').slice(0, 10) === today);
+    const hasHwCompletedToday = (student.homework || []).some(h => (h.completedAt || '').slice(0, 10) === today);
+    if (!hasSessionToday && !hasHwCompletedToday) return; // 활동 없음
+
+    // 🆕 최근 세션 태도 평균 계산 (최근 3세션 평균)
+    let attitudeAvg = null;
+    const sortedSessions = [...(reportData?.sessions || [])]
+      .filter(s => s?.date)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const recentSessions = sortedSessions.slice(0, 3);
+    const allScores = [];
+    recentSessions.forEach(sess => {
+      const scores = [sess.understanding, sess.participation, sess.concentration, sess.attitude, sess.persistence]
+        .filter(v => v && Number(v) > 0);
+      if (scores.length >= 3) {
+        allScores.push(scores.reduce((s, v) => s + Number(v), 0) / scores.length);
+      }
+    });
+    if (allScores.length > 0) {
+      attitudeAvg = allScores.reduce((s, v) => s + v, 0) / allScores.length;
+    }
+
+    // 🆕 태도 기반 물방울 양
+    let waterAmount = 1; // 기본 (태도 데이터 없을 때)
+    let attitudeLabel = null;
+    if (attitudeAvg !== null) {
+      if (attitudeAvg >= 4.5)      { waterAmount = 3;   attitudeLabel = '🌈 환상적'; }
+      else if (attitudeAvg >= 4.0) { waterAmount = 2;   attitudeLabel = '🌟 훌륭함'; }
+      else if (attitudeAvg >= 3.5) { waterAmount = 1;   attitudeLabel = '💚 양호'; }
+      else if (attitudeAvg >= 3.0) { waterAmount = 0.5; attitudeLabel = '💧 보통'; }
+      else if (attitudeAvg >= 2.5) { waterAmount = 0;   attitudeLabel = '⚠️ 미흡'; }
+      else                          { waterAmount = 0;   attitudeLabel = '💀 심각'; }
+    }
+
+    const newTree = {
+      ...(tree || {}),
+      plantedAt: tree.plantedAt || new Date().toISOString(),
+      lastWateredAt: new Date().toISOString(),
+      waterCount: Math.round(((tree.waterCount || 0) + waterAmount) * 10) / 10,
+      lastAttitudeAvg: attitudeAvg,
+      lastAttitudeLabel: attitudeLabel,
+      lastWaterAmount: waterAmount,
+    };
+
+    // 열매 나무(100회) 도달 시 정원 완성 축하 + 새 나무 시작
+    const completed = newTree.waterCount >= 100 && (tree.waterCount || 0) < 100;
+    if (completed) {
+      const garden = [...(tree.garden || []), { plantedAt: tree.plantedAt, completedAt: new Date().toISOString(), waters: 100 }];
+      // 새 씨앗 심기 + 정원 저장
+      const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), tree: { plantedAt: new Date().toISOString(), waterCount: 0, lastWateredAt: null, garden, gardenCount: (tree.gardenCount || 0) + 1 } } } : s);
+      saveStudents(updated);
+      try {
+        showNotif('🏆 몰입의 나무 완성!', { body: '열매 나무 완성! 정원에 저장되고 새 나무를 심었어요.', tag: 'tree-complete-' + Date.now(), url: '/' });
+      } catch (e) {}
+      return;
+    }
+
+    const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), tree: newTree } } : s);
+    saveStudents(updated);
   }, [reportData, student.id]); // eslint-disable-line
 
   // ★ 영토 점령 배틀: 데이터 로드
   useEffect(() => {
     loadTerritories().then(t => { if (t && Object.keys(t).length > 0) setTerritories(t); });
   }, []);
+
+  // 🆕 영토 변동 감지 → 푸시 알림 + 정복 일지 자동 기록
+  const prevTerritoriesRef = React.useRef(null);
+  useEffect(() => {
+    if (!territories || Object.keys(territories).length === 0) return;
+    const prev = prevTerritoriesRef.current;
+    if (prev === null) {
+      prevTerritoriesRef.current = territories;
+      return; // 첫 로드 — 알림 없이 ref만 저장
+    }
+
+    const events = [];
+    Object.entries(territories).forEach(([unit, t]) => {
+      const prevT = prev[unit] || { lordId: null, lordName: null, lordScore: 0, challengers: [] };
+      // 1) 내가 새 영주 (점령)
+      if (t.lordId === student.id && prevT.lordId !== student.id) {
+        events.push({ type: 'conquered', unit, prevLord: prevT.lordName, myScore: t.lordScore });
+      }
+      // 2) 영주였는데 빼앗김
+      else if (prevT.lordId === student.id && t.lordId !== student.id) {
+        events.push({ type: 'lost', unit, newLord: t.lordName, newScore: t.lordScore });
+      }
+      // 3) 내가 영주인데 도전자 접근 (5점 이내)
+      else if (t.lordId === student.id) {
+        const myChallenger = (t.challengers || []).find(c => c.id !== student.id);
+        const prevChallenger = (prevT.challengers || []).find(c => c.id !== student.id);
+        if (myChallenger && (!prevChallenger || myChallenger.score > prevChallenger.score)) {
+          const gap = t.lordScore - myChallenger.score;
+          if (gap <= 5 && gap >= 0) events.push({ type: 'challenged', unit, challenger: myChallenger.name, gap });
+        }
+      }
+
+      // 🆕 4) 첫 도전자 등록 (약점 학생 격려용 — 시험 첫 응시)
+      const myCurC = (t.challengers || []).find(c => c.id === student.id);
+      const myPrevC = (prevT.challengers || []).find(c => c.id === student.id);
+      if (myCurC && !myPrevC && t.lordId !== student.id) {
+        events.push({ type: 'firstChallenger', unit, lordName: t.lordName, myScore: myCurC.score });
+      }
+
+      // 🆕 5) 점수 향상 (같은 영토에서 +10점 이상 향상)
+      if (myCurC && myPrevC && (myCurC.score - myPrevC.score) >= 10) {
+        events.push({ type: 'improvement', unit, prevScore: myPrevC.score, newScore: myCurC.score });
+      }
+    });
+
+    // 푸시 알림 (이벤트 종류별)
+    events.forEach(e => {
+      try {
+        if (e.type === 'conquered') {
+          showNotif(`👑 [${e.unit}] 영토를 점령했어요!`, {
+            body: e.prevLord ? `${e.prevLord}를 제치고 영주가 되었어요. (${e.myScore}점)` : `첫 점령! ${e.myScore}점`,
+            tag: 'territory-conq-' + e.unit, url: '/',
+          });
+        } else if (e.type === 'lost') {
+          showNotif(`⚔️ [${e.unit}] 영토를 빼앗겼어요`, {
+            body: `${e.newLord}에게 ${e.newScore}점으로 빼앗겼어요. 도전해 보세요!`,
+            tag: 'territory-lost-' + e.unit, url: '/',
+          });
+        } else if (e.type === 'challenged') {
+          showNotif(`🔥 [${e.unit}] 영토 위기!`, {
+            body: `${e.challenger}가 ${e.gap}점 차로 추격 중. 방어 준비!`,
+            tag: 'territory-warn-' + e.unit, url: '/',
+          });
+        } else if (e.type === 'firstChallenger') {
+          showNotif(`🌱 [${e.unit}] 첫 도전 등록!`, {
+            body: `영주 ${e.lordName}에게 도전장을 던졌어요! (${e.myScore}점)`,
+            tag: 'territory-first-' + e.unit, url: '/',
+          });
+        } else if (e.type === 'improvement') {
+          showNotif(`📈 [${e.unit}] 점수 향상!`, {
+            body: `${e.prevScore}점 → ${e.newScore}점, +${e.newScore - e.prevScore}점 성장!`,
+            tag: 'territory-grow-' + e.unit, url: '/',
+          });
+        }
+      } catch (err) {}
+    });
+
+    // 정복 일지 누적 저장 (최근 50건 유지)
+    if (events.length > 0 && students && saveStudents) {
+      const newLog = [...((student.tower?.conquestLog) || []), ...events.map(e => ({ ...e, date: new Date().toISOString() }))].slice(-50);
+      const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), conquestLog: newLog } } : s);
+      try { saveStudents(updated); } catch (err) {}
+    }
+
+    prevTerritoriesRef.current = territories;
+  }, [territories, student.id]); // eslint-disable-line
 
   // 학생 일지 필드 업데이트 (로컬 상태만)
   const updateStudentJournal = (sessionIdx, field, value) => {
@@ -6772,43 +8401,273 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   // ★ 핵심 수정: student.wrongNotes(prop)를 사용 — 선생님이 saveStudents()로 저장한 공식 데이터
   // wrongNotes state는 paran:wrongbank(거의 빈 저장소)에서 읽으므로 교재 오답이 없었음
   const allReviewProblems = React.useMemo(() => {
-    const fromBank = [...reviewProblems];
     // ★ student.wrongNotes(prop) + wrongNotes(state) 합치기 (중복 제거)
     const noteSource = student.wrongNotes || wrongNotes || [];
-    const fromNotes = noteSource.filter(n => !n.conquered).map(n => ({
-      id: n.id, studentId: student.id, studentName: student.name,
-      textbook: n.textbook || '', customTextbook: n.customTextbook || '',
-      testName: n.textbook === '시험' ? (n.customTextbook || '시험') : '',
-      page: n.page || '', problemNumber: n.problemNumber || '', unit: n.unit || '',
-      memo: n.textbook === '시험'
-        ? `${n.customTextbook || '시험'} ${n.problemNumber}번`
-        : `${n.textbook === '기타' ? (n.customTextbook || '교재') : (n.textbook || '교재')} p.${n.page} ${n.problemNumber}번`,
-      date: n.sessionDate || n.createdAt?.split('T')[0] || today,
-      sessionDate: n.sessionDate || '',
-      reviewStatus: n.conquered ? 'completed' : 'pending',
-      reviewHistory: n.reviewHistory || [],
-      createdAt: n.createdAt || new Date().toISOString(),
-      nextReviewDate: n.nextReviewDate || n.sessionDate || today,
-      fromWrongNotes: true,
-      source: n.source || (n.textbook === '시험' ? 'test' : 'textbook'),
-      pendingParentApproval: !!n.pendingParentApproval,
-      pendingApprovalSubmittedAt: n.pendingApprovalSubmittedAt || null,
-    }));
-    // 중복 제거: fromBank에 이미 있으면 fromNotes에서 제외
-    const bankIds = new Set(fromBank.map(p => `${p.textbook}|${p.page}|${p.problemNumber}|${p.date}`));
-    const uniqueNotes = fromNotes.filter(n => !bankIds.has(`${n.textbook}|${n.page}|${n.problemNumber}|${n.date}`));
-    return [...fromBank, ...uniqueNotes];
-  }, [reviewProblems, wrongNotes, student.wrongNotes, student.id]);
+    // 📚 세션별 학년·학기 인덱스 — 세션 안 lessonContents/problemSets에서 같은 교재를 찾아 학년·학기 보충
+    const sessionGradeIndex = (() => {
+      const idx = {}; // key: `${date}|${textbook}|${customTextbook}` → {grade, semester}
+      (reportData?.sessions || []).forEach(sess => {
+        const date = sess?.date || '';
+        const stamp = (item) => {
+          if (!item) return;
+          const key = `${date}|${item.textbook || ''}|${item.customTextbook || ''}`;
+          if (item.grade || item.semester) idx[key] = { grade: item.grade || '', semester: item.semester || '' };
+          const keyT = `${item.textbook || ''}|${item.customTextbook || ''}`;
+          if (!idx[keyT] && (item.grade || item.semester)) idx[keyT] = { grade: item.grade || '', semester: item.semester || '' };
+        };
+        (sess?.lessonContents || []).forEach(stamp);
+        (sess?.problemSets || []).forEach(stamp);
+        (sess?.assignments || []).forEach(stamp);
+      });
+      // wrongNotes 자체에서 이미 grade/semester가 있는 항목으로도 인덱스 보강
+      (noteSource || []).forEach(n => {
+        if (!n) return;
+        if (!n.grade && !n.semester) return;
+        const keyT = `${n.textbook || ''}|${n.customTextbook || ''}`;
+        if (!idx[keyT]) idx[keyT] = { grade: n.grade || '', semester: n.semester || '' };
+      });
+      return idx;
+    })();
+    // 학년·학기 룩업 (날짜 매칭 우선, 없으면 교재명만으로 매칭)
+    const lookupGradeSem = (n) => {
+      const date = n.sessionDate || n.date || (n.createdAt?.split('T')[0]) || '';
+      const tb = n.textbook || '';
+      const cb = n.customTextbook || '';
+      return sessionGradeIndex[`${date}|${tb}|${cb}`] || sessionGradeIndex[`${tb}|${cb}`] || null;
+    };
+    // ⬇️ 폴백: studentInfo 안에도 있을 수 있음
+    const studentInfoGrade = reportData?.studentInfo?.schoolGrade || '';
+    const studentInfoSemester = reportData?.studentInfo?.schoolSemester || '';
+    // 학년·학기 최종 결정 (wrongNote → 세션 인덱스 → reportData → studentInfo → student)
+    const resolveGradeSem = (n) => {
+      const looked = (!n.grade || !n.semester) ? lookupGradeSem(n) : null;
+      return {
+        grade: n.grade || looked?.grade || reportData?.schoolGrade || studentInfoGrade || student.schoolGrade || student.grade || '',
+        semester: n.semester || looked?.semester || reportData?.schoolSemester || studentInfoSemester || student.schoolSemester || '',
+      };
+    };
+    // ✨ fromBank도 grade/semester 보강 (기존 은행 데이터는 grade 필드가 없음)
+    const fromBank = reviewProblems.map(p => {
+      const gs = resolveGradeSem(p);
+      return { ...p, grade: gs.grade, semester: gs.semester };
+    });
+    // 🆕 reportData.sessions에서 직접 wrongProblemsList 추출 — 은행 동기화 실패 대비 안전망
+    //    선생님이 보고서 저장 시 paran:wrongProblems 은행에 추가가 누락된 케이스를 보완
+    const fromReport = (reportData?.sessions || []).flatMap(sess => {
+      const sessionDate = sess?.date || '';
+      if (!sessionDate) return [];
+      const buildFromItems = (items, kind) => (items || []).flatMap(it => {
+        const list = Array.isArray(it?.wrongProblemsList) ? it.wrongProblemsList : [];
+        return list.filter(w => w && (w.number || w.page)).map(w => {
+          const tb = it.textbook || '';
+          const cb = it.customTextbook || '';
+          return {
+            id: `repx_${sessionDate}_${kind}_${it.id || ''}_${w.id || w.number || Math.random().toString(36).slice(2, 6)}`,
+            studentId: student.id,
+            studentName: student.name,
+            textbook: tb,
+            customTextbook: cb,
+            page: w.page || '',
+            problemNumber: w.number || '',
+            unit: w.unit || '',
+            grade: it.grade || '',
+            semester: it.semester || '',
+            memo: tb === '시험'
+              ? `${cb || '시험'} ${w.number}번`
+              : `${tb === '기타' ? (cb || '교재') : (tb || '교재')} p.${w.page || ''} ${w.number || ''}번`,
+            date: sessionDate,
+            sessionDate,
+            // 🆕 입력일 = 세션 날짜 (보고서 저장 시점 기준 — 6/11 세션 = 6/11 입력으로 처리)
+            createdAt: sessionDate + 'T12:00:00.000Z',
+            reviewStatus: 'pending',
+            reviewHistory: [],
+            nextReviewDate: sessionDate,
+            fromReportSession: true,
+            source: tb === '시험' ? 'test' : 'textbook',
+          };
+        });
+      });
+      return [
+        ...buildFromItems(sess.problemSets, 'ps'),
+        ...buildFromItems(sess.assignments, 'asg'),
+      ];
+    });
+    const fromNotes = noteSource.filter(n => !n.conquered).map(n => {
+      const gs = resolveGradeSem(n);
+      return ({
+        id: n.id, studentId: student.id, studentName: student.name,
+        textbook: n.textbook || '', customTextbook: n.customTextbook || '',
+        testName: n.textbook === '시험' ? (n.customTextbook || '시험') : '',
+        page: n.page || '', problemNumber: n.problemNumber || '', unit: n.unit || '',
+        grade: gs.grade,
+        semester: gs.semester,
+        memo: n.textbook === '시험'
+          ? `${n.customTextbook || '시험'} ${n.problemNumber}번`
+          : `${n.textbook === '기타' ? (n.customTextbook || '교재') : (n.textbook || '교재')} p.${n.page} ${n.problemNumber}번`,
+        date: n.sessionDate || n.createdAt?.split('T')[0] || today,
+        sessionDate: n.sessionDate || '',
+        reviewStatus: n.conquered ? 'completed' : 'pending',
+        reviewHistory: n.reviewHistory || [],
+        createdAt: n.createdAt || new Date().toISOString(),
+        nextReviewDate: n.nextReviewDate || n.sessionDate || today,
+        fromWrongNotes: true,
+        source: n.source || (n.textbook === '시험' ? 'test' : 'textbook'),
+        pendingParentApproval: !!n.pendingParentApproval,
+        pendingApprovalSubmittedAt: n.pendingApprovalSubmittedAt || null,
+      });
+    });
+    // 중복 제거: fromBank에 이미 있으면 fromNotes/fromReport에서 제외
+    const idKey = (p) => `${p.textbook || ''}|${p.page || ''}|${p.problemNumber || ''}|${p.sessionDate || p.date || ''}`;
+    const bankIds = new Set(fromBank.map(idKey));
+    const uniqueNotes = fromNotes.filter(n => !bankIds.has(idKey(n)));
+    // 🆕 fromReport도 동일 키로 중복 제거 — fromBank/fromNotes에 없는 보고서 세션 오답만 추가
+    const accumulatedIds = new Set([...bankIds, ...uniqueNotes.map(idKey)]);
+    const uniqueFromReport = fromReport.filter(r => !accumulatedIds.has(idKey(r)));
+    return [...fromBank, ...uniqueNotes, ...uniqueFromReport];
+  }, [reviewProblems, wrongNotes, student.wrongNotes, student.id, student.grade, student.schoolGrade, student.schoolSemester, reportData?.schoolGrade, reportData?.schoolSemester, reportData?.studentInfo?.schoolGrade, reportData?.studentInfo?.schoolSemester, reportData?.sessions]);
+
+  // 📚 정렬 우선순위 — 쎈 → 바이블 → 기타 교재 → 주간 → 일일 → 기타 시험
+  //   (기존 코드 호환을 위해 1~6 범위의 거친 우선순위 함수도 유지)
+  //   ⚠️ 모든 필드 String() 강제 변환으로 throw 방지
+  const reviewSourcePriority = (p) => {
+    try {
+      const safe = (v) => String(v == null ? '' : v);
+      const text = (safe(p && p.textbook) + ' ' + safe(p && p.customTextbook) + ' ' + safe(p && p.title)).toLowerCase();
+      if (text.includes('쎈')) return 1;
+      if (text.includes('바이블')) return 2;
+      const tb = safe(p && p.textbook);
+      const isTest = tb === '시험' || (p && p.source === 'test') || /테스트|일일|주간|시험|정기|체킹/.test(text);
+      if (isTest) {
+        if (/주간/.test(text)) return 4;
+        if (/일일/.test(text)) return 5;
+        return 6;
+      }
+      return 3;
+    } catch (e) {
+      return 99;
+    }
+  };
+  // 📚 세부 그룹 키 — '쎈'·'바이블'·'주간테스트'·'일일테스트'는 고정 그룹,
+  //   기타 교재는 교재명별로 별도 그룹(같은 교재끼리 묶임) — 각 그룹 안에서 최근 날짜 우선
+  //   ⚠️ 모든 필드는 String()으로 강제 변환 — textbook이 숫자/객체여도 throw 안 함
+  const reviewGroupKey = (p) => {
+    try {
+      const safe = (v) => String(v == null ? '' : v).trim();
+      const tb = safe(p && p.textbook);
+      const cb = safe(p && p.customTextbook);
+      const title = safe(p && p.title);
+      const blob = (tb + ' ' + cb + ' ' + title).toLowerCase();
+      if (blob.includes('쎈')) return 'A_쎈';
+      if (blob.includes('바이블')) return 'B_바이블';
+      const isTest = tb === '시험' || (p && p.source === 'test') || /테스트|일일|주간|시험|정기|체킹/.test(blob);
+      if (isTest) {
+        if (/주간/.test(blob)) return 'D_주간테스트';
+        if (/일일/.test(blob)) return 'E_일일테스트';
+        return 'F_기타시험';
+      }
+      const label = tb === '기타' ? (cb || '기타교재') : (tb || cb || '기타교재');
+      return 'C_' + label;
+    } catch (e) {
+      return 'Z_정렬오류'; // 어떤 경우에도 sort throw 막기
+    }
+  };
+  // 📅 날짜 내림차순 정렬키 — 같은 그룹 내에서 최근 오답이 위에 오도록 (String() 강제로 안전)
+  const reviewDateKey = (p) => {
+    try { return String((p && (p.sessionDate || p.date || p.alertDate || p.createdAt)) || ''); }
+    catch (e) { return ''; }
+  };
+  // 🆕 같은 그룹 내 3단 정렬: ① 세션 날짜 desc → ② 생성시각 desc → ③ 문제번호 desc
+  //    같은 날짜·시험의 오답이 여러 개일 때도 최신순으로 안정 정렬되도록
+  const reviewSortDescDate = (a, b) => {
+    try {
+      // ① 세션 날짜 desc — '2026-06-13' > '2026-06-08'
+      const cmp1 = reviewDateKey(b).localeCompare(reviewDateKey(a));
+      if (cmp1 !== 0) return cmp1;
+      // ② createdAt desc — 같은 날짜라도 더 늦게 추가된 오답이 위로
+      const ca = String((a && a.createdAt) || '');
+      const cb = String((b && b.createdAt) || '');
+      const cmp2 = cb.localeCompare(ca);
+      if (cmp2 !== 0) return cmp2;
+      // ③ 문제번호 desc — 같은 회차 안에서 뒷번호(보통 어려운 문제)가 위로
+      const pna = parseFloat((a && a.problemNumber) || 0) || 0;
+      const pnb = parseFloat((b && b.problemNumber) || 0) || 0;
+      return pnb - pna;
+    } catch (e) { return 0; }
+  };
+  // 📚 정렬 우선순위 — ① 입력일(createdAt 날짜 부분) desc 먼저 → ② 교재/테스트 그룹 → ③ 세션 날짜 desc → ④ 페이지/문제번호 desc
+  //    예) 6/12에 입력된 오답이 6/8에 입력된 오답보다 먼저, 같은 입력일 안에서는 쎈 → 바이블 → 시험 순으로 묶임
+  //    카드에는 입력일이 함께 표시되어 학생이 언제 받은 문제인지 한눈에 확인 가능
+  const reviewInputDateKey = (p) => {
+    try {
+      const c = String((p && p.createdAt) || '');
+      return c ? c.slice(0, 10) : ''; // YYYY-MM-DD 부분만 (시간 무시)
+    } catch (e) { return ''; }
+  };
+  const reviewCompareWithRecency = (a, b) => {
+    try {
+      // ① 입력일(YYYY-MM-DD) desc — 최근 입력된 오답이 무조건 최상단
+      const ia = reviewInputDateKey(a);
+      const ib = reviewInputDateKey(b);
+      const cmpInput = ib.localeCompare(ia);
+      if (cmpInput !== 0) return cmpInput;
+      // ② 같은 입력일 — 교재/테스트 그룹으로 분류 (A_쎈 → B_바이블 → C_기타교재 → D_주간 → E_일일 → F_기타시험)
+      const ka = reviewGroupKey(a);
+      const kb = reviewGroupKey(b);
+      if (ka !== kb) return ka.localeCompare(kb);
+      // ③ 같은 그룹 — 세션 날짜 desc
+      const da = reviewDateKey(a);
+      const db = reviewDateKey(b);
+      const cmpDate = db.localeCompare(da);
+      if (cmpDate !== 0) return cmpDate;
+      // ④ 같은 세션 — createdAt 전체 desc (시·분·초까지 비교)
+      const ca = String((a && a.createdAt) || '');
+      const cb = String((b && b.createdAt) || '');
+      const cmpCa = cb.localeCompare(ca);
+      if (cmpCa !== 0) return cmpCa;
+      // ⑤ 같은 입력시각 — 페이지 desc (책 뒷부분 = 최근 학습 진도)
+      const pgA = parseInt(String((a && a.page) || ''), 10);
+      const pgB = parseInt(String((b && b.page) || ''), 10);
+      const pa = isNaN(pgA) ? 0 : pgA;
+      const pb = isNaN(pgB) ? 0 : pgB;
+      if (pa !== pb) return pb - pa;
+      // ⑥ 같은 페이지 — 문제번호 desc
+      const pnA = parseFloat(String((a && a.problemNumber) || '0'));
+      const pnB = parseFloat(String((b && b.problemNumber) || '0'));
+      const pna = isNaN(pnA) ? 0 : pnA;
+      const pnb = isNaN(pnB) ? 0 : pnB;
+      return pnb - pna;
+    } catch (e) { return 0; }
+  };
+  // 📅 입력일 짧은 표시용 (예: "06-12 입력")
+  const formatInputDate = (createdAt) => {
+    if (!createdAt) return '';
+    const s = String(createdAt).slice(5, 10); // MM-DD
+    return s ? `🆕 ${s} 입력` : '';
+  };
+  // 학년·학기 한 줄 표시 도우미 (예: "중1·1학기")
+  const formatGradeSem = (g, s) => {
+    const gv = String(g || '').trim();
+    const sv = String(s || '').trim();
+    if (!gv && !sv) return '';
+    if (gv && sv) {
+      const m = sv.match(/[12]/);
+      return m ? `${gv}·${m[0]}학기` : `${gv}·${sv}`;
+    }
+    return gv || sv;
+  };
   
   // 오늘 복습해야 할 문제
-  const todayReviewProblemsAll = allReviewProblems.filter(p => 
+  const todayReviewProblemsAll = allReviewProblems.filter(p =>
     p.nextReviewDate <= today && p.reviewStatus !== 'completed'
   );
   // 선생님이 설정한 일일 복습 문제 수 제한 적용
   const dailyReviewLimit = student.reviewControl?.dailyReviewLimit || 0;
-  const todayReviewProblems = dailyReviewLimit > 0 
-    ? todayReviewProblemsAll.slice(0, dailyReviewLimit) 
-    : todayReviewProblemsAll;
+  // ★ 정렬 후 슬라이스 — 가장 최근/우선순위 문제 N개를 정확히 가져오기 위함
+  //   (이전 버그: slice → sort 순서면 무작위 N개를 가져온 뒤 정렬하므로 최신 문제가 누락될 수 있음)
+  const todayReviewProblemsSorted = todayReviewProblemsAll.slice().sort(reviewCompareWithRecency);
+  const todayReviewProblems = dailyReviewLimit > 0
+    ? todayReviewProblemsSorted.slice(0, dailyReviewLimit)
+    : todayReviewProblemsSorted;
   const todayReviewCount = todayReviewProblems.length;
   const todayReviewTotalDue = todayReviewProblemsAll.length;
   
@@ -7158,6 +9017,547 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         {/* ========== 오늘의 미션 탭 ========== */}
         {activeTab === 'mission' && (
           <>
+            {/* 🆕 🌱 몰입의 나무 + 🎁 미스터리 박스 (2단 그리드) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* 🌱 몰입의 나무 */}
+              {(() => {
+                const treeState = getTreeState(student);
+                const stage = treeState.stage;
+                const showTreeHelp = () => {
+                  alert(`🌱 몰입의 나무란?\n\n여러분이 열심히 공부하면 자라나는 특별한 나무예요!\n\n📌 어떻게 자라나요?\n  • 시험을 보거나 숙제를 완료하면\n    → 나무에 물 1회 자동으로 줌\n  • 하루에 최대 1번 자동 물주기\n  • 미스터리 박스에서 씨앗 뽑으면 추가 물\n\n📌 성장 단계 (총 7단계)\n  🌰 씨앗 (0회) → 🌱 새싹 (5회) → 🌿 어린 잎 (15회)\n  → 🪴 작은 나무 (30회) → 🌳 큰 나무 (50회)\n  → 🌸 꽃 (75회) → 🍎 열매 (100회 완성!)\n\n⚠️ 조심하세요!\n  • 2일 이상 안 오면 목말라 해요 💧\n  • 4일 이상 안 오면 시들어요 😢\n  • 7일 이상 안 오면 죽어가요 💀\n\n🏆 100회 물주기 완성 시\n  → 정원에 저장 + 새 씨앗 자동 심기\n  → 정원 완성 횟수 자랑할 수 있어요!`);
+                };
+                const wiltEmoji = { seed: stage.emoji, healthy: stage.emoji, thirsty: '💧', wilting: '😢', dying: '💀' }[treeState.wiltState];
+                const wiltText = { seed: '이제 심었어요', healthy: '건강해요! 🌿', thirsty: '목말라요...', wilting: '시들고 있어요', dying: '거의 죽어가요!' }[treeState.wiltState];
+                const wiltColor = { seed: 'text-emerald-600', healthy: 'text-green-600', thirsty: 'text-yellow-600', wilting: 'text-orange-600', dying: 'text-red-600' }[treeState.wiltState];
+                const bgGradient = treeState.wiltState === 'dying' || treeState.wiltState === 'wilting'
+                  ? 'from-orange-100 via-yellow-50 to-white'
+                  : 'from-sky-100 via-emerald-100 to-emerald-50';
+                const isWilting = treeState.wiltState === 'dying' || treeState.wiltState === 'wilting';
+                return (
+                  <div className={`bg-gradient-to-b ${bgGradient} rounded-2xl p-4 shadow-lg border-2 border-emerald-300`}>
+                    <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
+                      <button onClick={showTreeHelp} className="font-black text-emerald-900 flex items-center gap-1.5 text-sm hover:text-emerald-700 active:scale-95 transition-all" title="탭하면 자세한 설명">
+                        🌱 몰입의 나무 <span className="text-xs opacity-70">ⓘ</span>
+                      </button>
+                      <span className={`text-[10px] font-bold ${wiltColor}`}>{wiltText}</span>
+                    </div>
+                    <p className="text-[10px] text-emerald-700 mb-2 text-center bg-white/50 py-1 rounded">✨ 공부하면 자라나는 <b>나만의 나무</b>! (탭해서 자세히 보기)</p>
+                    <div className="text-center py-3">
+                      <div className={`text-6xl mb-1 ${isWilting ? 'grayscale opacity-70' : ''}`}>{isWilting && treeState.wiltState === 'dying' ? '💀' : stage.emoji}</div>
+                      <p className="font-bold text-emerald-800 text-sm">{stage.name}</p>
+                      <p className="text-[10px] text-emerald-600 mt-0.5">💧 {treeState.waters}회 물 줌</p>
+                      {(treeState.gardenCount || 0) > 0 && (
+                        <p className="text-[9px] text-amber-600 mt-0.5">🏆 정원 완성 {treeState.gardenCount}회</p>
+                      )}
+                    </div>
+                    {treeState.nextStage && (
+                      <div className="mt-2">
+                        <div className="flex justify-between text-[9px] text-emerald-700 mb-1">
+                          <span>{stage.name}</span>
+                          <span>{treeState.nextStage.emoji} {treeState.nextStage.name}</span>
+                        </div>
+                        <div className="h-2 bg-emerald-100 rounded-full overflow-hidden">
+                          <div className="h-full bg-gradient-to-r from-emerald-400 to-emerald-600 transition-all"
+                            style={{ width: `${Math.round(treeState.progressToNext * 100)}%` }} />
+                        </div>
+                        <p className="text-[9px] text-emerald-600 text-center mt-1">
+                          다음까지 {treeState.nextStage.waters - treeState.waters}회 더
+                        </p>
+                      </div>
+                    )}
+                    {isWilting && (
+                      <div className="mt-2 bg-red-100 border border-red-200 rounded p-1.5 text-[10px] text-red-800">
+                        ⚠️ {treeState.daysSinceWater}일째 안 왔어요! 오늘 활동하면 회복돼요.
+                      </div>
+                    )}
+                    {treeState.wiltState === 'healthy' && (
+                      <p className="text-[9px] text-emerald-700 text-center mt-2">
+                        💡 오늘 시험·숙제 완료하면 자동 물주기!
+                      </p>
+                    )}
+                    {/* 🆕 태도 기반 물방울 양 표시 */}
+                    {treeState.lastAttitudeAvg && (
+                      <div className="mt-2 bg-white/70 rounded p-1.5 border border-emerald-200 text-center">
+                        <p className="text-[10px] text-emerald-900 font-bold">
+                          🎯 최근 태도 평균: {treeState.lastAttitudeAvg.toFixed(1)} · {treeState.lastAttitudeLabel || ''}
+                        </p>
+                        <p className="text-[9px] text-emerald-700 mt-0.5">
+                          {treeState.lastAttitudeAvg >= 4.5 ? '💧💧💧 물 3방울씩 획득!' :
+                           treeState.lastAttitudeAvg >= 4.0 ? '💧💧 물 2방울씩 획득!' :
+                           treeState.lastAttitudeAvg >= 3.5 ? '💧 물 1방울씩 획득' :
+                           treeState.lastAttitudeAvg >= 3.0 ? '💧 물 0.5방울씩 획득' :
+                           treeState.lastAttitudeAvg >= 2.5 ? '⚠️ 물 없음 (태도 개선 필요)' :
+                           '💀 물 없음 + 즉시 시듦!'}
+                        </p>
+                      </div>
+                    )}
+                    {treeState.attitudeForcedWilt && (
+                      <div className="mt-1.5 bg-red-100 border border-red-300 rounded p-1.5 text-[10px] text-red-800 text-center">
+                        😢 태도가 낮아 나뭇잎이 시들고 있어요. 다음 수업 때 태도를 개선하면 다시 살아나요!
+                      </div>
+                    )}
+                    {/* 🆕 선생님 물방울 선물 알림 */}
+                    {(() => {
+                      const gifts = (student.tower?.tree?.giftHistory || []).slice(-1);
+                      if (gifts.length === 0) return null;
+                      const g = gifts[0];
+                      const gDate = new Date(g.date);
+                      const daysAgo = Math.floor((Date.now() - gDate.getTime()) / 86400000);
+                      if (daysAgo > 3) return null;
+                      return (
+                        <div className="mt-2 bg-gradient-to-r from-amber-100 to-yellow-100 border border-amber-300 rounded p-1.5 text-center">
+                          <p className="text-[10px] font-bold text-amber-900">🎁 선생님이 물 {g.amount}방울 선물!</p>
+                          <p className="text-[9px] text-amber-700">"{g.reason || '수고했어요!'}"</p>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                );
+              })()}
+
+              {/* 🎁 미스터리 박스 */}
+              {(() => {
+                const today = new Date().toISOString().slice(0, 10);
+                const box = student.tower?.mysteryBox || {};
+                // 🆕 기기 잠금 (최종 안전망) — state/저장 어느 쪽이 어긋나도 같은 기기에서 하루 1회만
+                const DEVICE_LOCK_KEY = `paran:mbox:${(student.name || '').trim()}:${today}`;
+                let deviceLocked = false;
+                try { deviceLocked = localStorage.getItem(DEVICE_LOCK_KEY) === '1'; } catch (e) {}
+                const alreadyOpened = box.lastOpenedDate === today || deviceLocked;
+                const cards = box.collection?.cards || [];
+                const uniqueCards = new Set(cards.map(c => c.id));
+                const showBoxHelp = () => {
+                  alert(`🎁 미스터리 박스란?\n\n매일 1번씩 열 수 있는 랜덤 보상 상자예요!\n하루에 딱 한 번만 열 수 있어요.\n\n📌 나올 수 있는 보상 (총 5가지)\n\n  🌱 씨앗 물방울 3개 (60% 확률)\n      → 몰입의 나무에 물 3회 자동 부여\n\n  ⭐ 몰입의 탑 +1층 (25% 확률)\n      → 층수 즉시 상승\n\n  🃏 수학자 카드 1장 (10% 확률)\n      → 10명 수학자 중 랜덤 획득 (수집!)\n\n  💎 특별 보상 +3층 (4% 확률)\n      → 층수 크게 상승\n\n  🌟 레전더리 +10층 (1% 확률!)\n      → 대박! 아주 희귀함\n\n📌 수학자 카드 수집\n  • 피타고라스, 유클리드, 뉴턴, 오일러, 라마누잔 등 10명\n  • 모두 모으면 → 🏆 세트 완성! 몰입의 탑 +20층 보너스!\n\n💡 매일 방문해서 열어야 유리해요.\n   놓치면 하루치 보상을 잃어요!`);
+                };
+
+                const openBox = () => {
+                  // 🆕 동기 잠금 — ref는 즉시 반영되므로 연타에도 단 1회만 통과
+                  if (boxOpeningRef.current) return;
+                  // 🆕 기기 잠금 재확인 (state가 어긋나도 같은 기기 하루 1회 보장)
+                  try { if (localStorage.getItem(DEVICE_LOCK_KEY) === '1') return; } catch (e) {}
+                  // 🆕 최신 데이터 재확인 (클로저 stale 방지) — id 실패 시 이름으로도 매칭
+                  const latestStudent = (students || []).find(s => s.id === student.id)
+                    || (students || []).find(s => s.name === student.name)
+                    || student;
+                  const latestBox = latestStudent.tower?.mysteryBox || {};
+                  if (latestBox.lastOpenedDate === today) { boxOpeningRef.current = false; return; }
+                  if (alreadyOpened || boxAnimating) return;
+
+                  boxOpeningRef.current = true; // 즉시 잠금
+                  try { localStorage.setItem(DEVICE_LOCK_KEY, '1'); } catch (e) {} // 🆕 기기 잠금 즉시 확정
+                  setBoxAnimating(true);
+
+                  // 🆕 오픈 시점에 즉시 lastOpenedDate 선점 저장 (애니메이션 전에 잠금 확정)
+                  //    → 800ms 지연 동안 다른 클릭·다른 탭에서 열 수 없게 함
+                  const tower = latestStudent.tower || {};
+                  const lockedBox = { ...(tower.mysteryBox || {}), lastOpenedDate: today, totalOpens: (latestBox.totalOpens || 0) + 1, collection: tower.mysteryBox?.collection || { cards: [] } };
+
+                  // 가중 랜덤 (즉시 결정)
+                  const totalWeight = MYSTERY_REWARDS.reduce((s, r) => s + r.weight, 0);
+                  let rnd = Math.random() * totalWeight;
+                  let selected = MYSTERY_REWARDS[0];
+                  for (const r of MYSTERY_REWARDS) {
+                    rnd -= r.weight;
+                    if (rnd <= 0) { selected = r; break; }
+                  }
+
+                  const newBox = { ...lockedBox };
+                  let newTree = tower.tree || {};
+                  let newMysteryBonus = Number(tower.mysteryBonus) || 0;
+                  let rewardDetail = '';
+
+                  if (selected.effect.startsWith('water:')) {
+                    const amount = parseInt(selected.effect.split(':')[1]);
+                    newTree = { ...(newTree || {}), plantedAt: newTree.plantedAt || new Date().toISOString(), waterCount: (newTree.waterCount || 0) + amount, lastWateredAt: new Date().toISOString() };
+                    rewardDetail = `몰입의 나무에 물 ${amount}회`;
+                  } else if (selected.effect.startsWith('floor:')) {
+                    const amount = parseInt(selected.effect.split(':')[1]);
+                    newMysteryBonus += amount;
+                    rewardDetail = `몰입의 탑 +${amount}층`;
+                  } else if (selected.effect === 'card') {
+                    const cardIdx = Math.floor(Math.random() * MATH_CARDS.length);
+                    const cardObj = MATH_CARDS[cardIdx];
+                    const newCards = [...(newBox.collection?.cards || []), { ...cardObj, gotAt: new Date().toISOString() }];
+                    newBox.collection = { cards: newCards };
+                    const isNew = !uniqueCards.has(cardObj.id);
+                    rewardDetail = `🃏 ${cardObj.name} 카드${isNew ? ' (NEW!)' : ' (중복)'}`;
+                  }
+
+                  // 전체 카드 세트 완성 보너스
+                  const setCards = new Set((newBox.collection?.cards || []).map(c => c.id));
+                  if (setCards.size >= MATH_CARDS.length && !tower.mysteryBox?.setCompleteBonusGiven) {
+                    newMysteryBonus += 20;
+                    newBox.setCompleteBonusGiven = true;
+                    rewardDetail += ' + 🏆 세트 완성! +20층 보너스!';
+                  }
+
+                  // 🆕 즉시 저장 (잠금 확정) — id 실패 시 이름 매칭으로도 저장 보장
+                  const matchesMe = (s) => s.id === latestStudent.id || s.id === student.id || (s.name && s.name === student.name);
+                  const updated = students.map(s => matchesMe(s) ? { ...s, tower: { ...(s.tower || {}), mysteryBox: newBox, tree: newTree, mysteryBonus: newMysteryBonus } } : s);
+                  saveStudents(updated);
+
+                  // 애니메이션 후 결과 모달 표시
+                  setTimeout(() => {
+                    setMysteryResult({ reward: selected, detail: rewardDetail });
+                    setBoxAnimating(false);
+                    boxOpeningRef.current = false; // 잠금 해제 (오늘은 이미 저장돼 재오픈 불가)
+                    try { showNotif(`🎁 미스터리 박스 오픈!`, { body: `${selected.label} · ${rewardDetail}`, tag: 'mystery-' + today, url: '/' }); } catch (e) {}
+                  }, 800);
+                };
+
+                return (
+                  <div className={`rounded-2xl p-4 shadow-lg border-2 ${alreadyOpened ? 'bg-gradient-to-br from-gray-100 to-gray-200 border-gray-300' : 'bg-gradient-to-br from-purple-100 via-pink-100 to-rose-100 border-purple-400'}`}>
+                    <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
+                      <button onClick={showBoxHelp} className="font-black text-purple-900 flex items-center gap-1.5 text-sm hover:text-purple-700 active:scale-95 transition-all" title="탭하면 자세한 설명">
+                        🎁 미스터리 박스 <span className="text-xs opacity-70">ⓘ</span>
+                      </button>
+                      <span className="text-[10px] text-purple-700">매일 1회 · 랜덤</span>
+                    </div>
+                    <p className="text-[10px] text-purple-700 mb-2 text-center bg-white/50 py-1 rounded">🎲 매일 열면 <b>랜덤 보상</b>! (탭해서 자세히 보기)</p>
+                    {alreadyOpened ? (
+                      <div className="text-center py-3">
+                        <div className="text-5xl mb-1 opacity-50">📦</div>
+                        <p className="text-xs text-gray-600 font-bold">오늘 이미 열었어요</p>
+                        <p className="text-[10px] text-gray-500 mt-1">내일 다시 도전!</p>
+                      </div>
+                    ) : (
+                      <div className="text-center py-3">
+                        <div className={`text-6xl mb-2 ${boxAnimating ? 'animate-spin' : 'animate-bounce'}`}>{boxAnimating ? '🎁' : '📦'}</div>
+                        <button onClick={openBox} disabled={boxAnimating}
+                          className={`bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold px-5 py-2 rounded-xl shadow-md active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed`}>
+                          {boxAnimating ? '⏳ 열는 중…' : '🎁 박스 열기!'}
+                        </button>
+                      </div>
+                    )}
+                    {/* 카드 콜렉션 */}
+                    <details className="mt-2">
+                      <summary className="text-[10px] text-purple-800 cursor-pointer font-bold">📚 수학자 카드 ({uniqueCards.size}/{MATH_CARDS.length})</summary>
+                      <div className="grid grid-cols-5 gap-1 mt-2">
+                        {MATH_CARDS.map(c => {
+                          const has = uniqueCards.has(c.id);
+                          return (
+                            <div key={c.id} className={`aspect-square rounded p-1 text-center ${has ? 'bg-yellow-100 border border-yellow-400' : 'bg-gray-100 border border-gray-200 opacity-30'}`}
+                              title={has ? `${c.name}: ${c.quote}` : '???'}>
+                              <div className="text-base">{c.emoji}</div>
+                              <p className="text-[7px] font-bold text-gray-700 truncate">{has ? c.name : '???'}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {uniqueCards.size === MATH_CARDS.length && (
+                        <p className="text-[10px] text-amber-700 font-bold text-center mt-2">🏆 전체 세트 완성! +20층 보너스 획득!</p>
+                      )}
+                    </details>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 🆕 미스터리 박스 결과 모달 */}
+            {mysteryResult && (
+              <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4" onClick={() => setMysteryResult(null)}>
+                <div className={`bg-gradient-to-br from-${mysteryResult.reward.color}-100 to-${mysteryResult.reward.color}-200 rounded-3xl p-6 max-w-sm w-full shadow-2xl border-4 border-${mysteryResult.reward.color}-400 animate-bounce`} onClick={e => e.stopPropagation()}>
+                  <div className="text-center">
+                    <div className="text-8xl mb-4 animate-pulse">🎉</div>
+                    <h2 className="text-2xl font-black text-gray-800 mb-2">{mysteryResult.reward.label}</h2>
+                    <p className="text-sm text-gray-700 mb-4">획득: {mysteryResult.detail}</p>
+                    <button onClick={() => setMysteryResult(null)}
+                      className="bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold px-6 py-2 rounded-xl shadow-md active:scale-95">
+                      확인
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 🆕 🎁 마일스톤 보상 보관함 — 자동 부여 + 70+/100층 선택 */}
+            {((student.tower?.rewards || []).length > 0 || (student.tower?.pendingMilestonePicks || []).length > 0) && (() => {
+              const rewards = student.tower?.rewards || [];
+              const available = rewards.filter(r => r.status === 'available');
+              const used = rewards.filter(r => r.status === 'used');
+              const pendingPicks = student.tower?.pendingMilestonePicks || [];
+
+              const useReward = async (rewardId) => {
+                const targetR = (student.tower?.rewards || []).find(r => r.id === rewardId);
+                if (!targetR) return;
+                // 🆕 밸런스 규칙: 현재 몰입의 탑 층수까지만 사용 가능 — 차감액이 현재 층수보다 크면 사용 불가
+                //    (한 번 고층 도달로 받은 보상이라도, 실제로 그 층수를 쌓아둔 상태에서만 사용 → 실질 대가 보장)
+                const curFloor = Number(student.tower?.currentFloor) || 0;
+                const cost = Number(targetR.floorCost) || 0;
+                if (cost > curFloor + 0.001) {
+                  alert(`⚠️ 아직 사용할 수 없어요!\n\n이 보상은 사용 시 몰입의 탑이 -${cost}층 차감되는데,\n현재 탑이 ${curFloor}층이라 차감할 층수가 부족해요.\n\n💡 탑을 ${cost}층 이상 쌓은 뒤에 사용할 수 있어요.\n   (차감이 더 적은 낮은 층수 보상부터 사용해 보세요!)`);
+                  return;
+                }
+                // 🆕 면제형 보상(숙제/재시험)은 적용할 날짜를 먼저 물어봄 — 승인 시 그 날짜 세션에 면제 적용
+                const isExemptType = targetR.type === 'homework-exempt' || targetR.type === 'retest-exempt';
+                let sessionDate = new Date().toISOString().slice(0, 10);
+                if (isExemptType) {
+                  const input = window.prompt(`${targetR.typeName}을 적용할 날짜를 입력하세요 (YYYY-MM-DD):`, sessionDate);
+                  if (input === null) return; // 취소
+                  if (/^\d{4}-\d{2}-\d{2}$/.test(input.trim())) sessionDate = input.trim();
+                }
+                if (!window.confirm(`이 보상을 지금 사용하시겠어요?\n사용 시 몰입의 탑이 -${targetR.floorCost}층 차감되며,\n선생님 승인 메뉴에 자동으로 전달됩니다.`)) return;
+
+                const usedAt = new Date().toISOString();
+                const newRewards = (student.tower?.rewards || []).map(r =>
+                  r.id === rewardId ? { ...r, status: 'used', usedAt, usedSessionDate: sessionDate } : r
+                );
+                const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards } } : s);
+                saveStudents(updated);
+
+                // 🆕 선생님 승인 큐(글로벌 신청함)에 자동 등록 — 마일스톤 보상 사용이 승인 메뉴에 표시되도록
+                (async () => {
+                  try {
+                    if (typeof window === 'undefined' || !window.storage) return;
+                    const TR_KEY = 'paran:ticket-requests';
+                    let globalList = [];
+                    try { const r = await window.storage.get(TR_KEY); if (r?.value) globalList = JSON.parse(r.value); } catch (e) {}
+                    const queueType = targetR.type === 'homework-exempt' ? 'homework'
+                      : targetR.type === 'retest-exempt' ? 'retest'
+                      : 'milestone'; // 휴식·오답노트·보충·CT — 선생님 확인용
+                    const entry = {
+                      id: 'MR-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+                      studentId: student.id,
+                      studentName: student.name,
+                      type: queueType,
+                      source: 'milestone',            // 🏰 마일스톤 보상 사용 표시
+                      rewardId: targetR.id,
+                      rewardName: targetR.typeName,
+                      rewardIcon: targetR.icon,
+                      floorCost: targetR.floorCost,
+                      sessionDate,
+                      reason: `몰입의 탑 ${targetR.earnedFromMilestone}층 보상 사용 (${targetR.typeName})`,
+                      status: 'pending',
+                      requestedAt: usedAt,
+                    };
+                    const merged = [...globalList.filter(g => g.id !== entry.id), entry];
+                    const json = JSON.stringify(merged);
+                    try { localStorage.setItem(TR_KEY, json); } catch (e) {}
+                    await window.storage.set(TR_KEY, json);
+                    console.log('🏰 마일스톤 보상 사용 → 승인 큐 등록:', entry.rewardName);
+                  } catch (e) { console.log('마일스톤 보상 큐 등록 실패:', e); }
+                })();
+
+                try { showNotif(`✅ ${targetR.typeName} 사용 완료`, { body: `${targetR.icon} -${targetR.floorCost}층 차감 · 선생님께 전달되었어요.`, tag: 'reward-used-' + rewardId, url: '/' }); } catch (e) {}
+              };
+
+              const completePick = () => {
+                const m = pickModalMilestone;
+                const needed = m >= 100 ? 3 : 2;
+                if (pickSelection.length !== needed) {
+                  alert(`${needed}개를 선택해 주세요. (현재 ${pickSelection.length}개)`);
+                  return;
+                }
+                const newRewards = [...(student.tower?.rewards || [])];
+                pickSelection.forEach(type => {
+                  const cfg = ALL_REWARD_OPTIONS.find(o => o.type === type);
+                  if (cfg) {
+                    newRewards.push({
+                      id: `r-${m}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                      earnedFromMilestone: m,
+                      type: cfg.type, typeName: cfg.name, icon: cfg.icon,
+                      floorCost: cfg.cost,
+                      earnedAt: new Date().toISOString(),
+                      status: 'available',
+                    });
+                  }
+                });
+                const newPicks = (student.tower?.pendingMilestonePicks || []).filter(p => p !== m);
+                const newClaimed = [...(student.tower?.claimedMilestones || []), m];
+                const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards, pendingMilestonePicks: newPicks, claimedMilestones: newClaimed } } : s);
+                saveStudents(updated);
+                setPickModalMilestone(null);
+                setPickSelection([]);
+              };
+
+              return (
+                <div className="bg-gradient-to-br from-amber-50 via-yellow-50 to-orange-50 rounded-2xl p-4 border-2 border-amber-300 shadow">
+                  <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                    <h3 className="font-black text-amber-900 text-sm flex items-center gap-2">🎁 보상 보관함</h3>
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">사용 가능 {available.length}</span>
+                      <span className="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">사용 {used.length}</span>
+                    </div>
+                  </div>
+
+                  {/* 선택 대기 마일스톤 알림 */}
+                  {pendingPicks.length > 0 && (
+                    <div className="bg-gradient-to-r from-purple-500 to-pink-500 rounded-lg p-3 mb-3 text-white">
+                      <p className="text-sm font-bold mb-1">🎉 새 마일스톤 보상 선택 대기!</p>
+                      {pendingPicks.map(m => (
+                        <button key={m}
+                          onClick={() => { setPickModalMilestone(m); setPickSelection([]); }}
+                          className="block w-full mt-1 bg-white/20 hover:bg-white/30 rounded px-3 py-1.5 text-left text-xs font-bold">
+                          🏆 {m}층 보상 — {m >= 100 ? '3개' : '2개'} 선택하기 ▶
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 사용 가능 보상 */}
+                  {available.length > 0 && (
+                    <div className="space-y-1.5 mb-2">
+                      <p className="text-xs font-bold text-amber-800">✨ 사용 가능</p>
+                      {available.map(r => {
+                        // 🆕 밸런스 규칙: 현재 층수보다 차감(floorCost)이 크면 잠금
+                        const curFloor = Number(student.tower?.currentFloor) || 0;
+                        const locked = (Number(r.floorCost) || 0) > curFloor + 0.001;
+                        return (
+                        <div key={r.id} className={`rounded-lg p-2.5 border flex items-center justify-between gap-2 ${locked ? 'bg-gray-50 border-gray-200' : 'bg-white border-amber-200'}`}>
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className={`text-xl flex-shrink-0 ${locked ? 'grayscale opacity-60' : ''}`}>{r.icon}</span>
+                            <div className="min-w-0 flex-1">
+                              <p className={`font-bold text-sm truncate ${locked ? 'text-gray-400' : 'text-gray-800'}`}>{r.typeName}</p>
+                              <p className="text-[10px] text-gray-500">{r.earnedFromMilestone}층 보상 · 사용 시 -{r.floorCost}층</p>
+                              {locked && <p className="text-[10px] text-rose-500 font-semibold">🔒 탑 {r.floorCost}층 이상 필요 (현재 {curFloor}층)</p>}
+                            </div>
+                          </div>
+                          {locked ? (
+                            <span className="bg-gray-200 text-gray-500 text-xs font-bold px-3 py-1.5 rounded-lg flex-shrink-0 flex items-center gap-1">🔒 잠금</span>
+                          ) : (
+                            <button onClick={() => useReward(r.id)}
+                              className="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow-sm flex-shrink-0">
+                              사용
+                            </button>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 사용 기록 (최근 10건) */}
+                  {used.length > 0 && (
+                    <details className="mt-2">
+                      <summary className="text-xs font-bold text-gray-600 cursor-pointer hover:text-amber-700 py-1">📋 사용 기록 ({used.length}건) — 클릭하여 펼치기</summary>
+                      <div className="space-y-1 mt-2">
+                        {used.slice().reverse().slice(0, 10).map(r => (
+                          <div key={r.id} className="bg-gray-50 rounded px-2 py-1.5 flex items-center justify-between text-[11px] gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              <span>{r.icon}</span>
+                              <span className="text-gray-700 truncate">{r.typeName}</span>
+                              <span className="text-rose-500 font-bold">-{r.floorCost}층</span>
+                            </div>
+                            <span className="text-gray-400 text-[10px] flex-shrink-0">{r.usedAt ? new Date(r.usedAt).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' }) : ''}</span>
+                          </div>
+                        ))}
+                        {used.length > 10 && <p className="text-[10px] text-gray-400 text-center">+{used.length - 10}건 더</p>}
+                      </div>
+                    </details>
+                  )}
+
+                  {available.length === 0 && used.length === 0 && pendingPicks.length === 0 && (
+                    <p className="text-xs text-gray-500 text-center py-2">아직 보상이 없어요. 탑을 10층 올려보세요!</p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 🆕 마일스톤 보상 선택 모달 (70+/100층) */}
+            {pickModalMilestone && (
+              <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => { setPickModalMilestone(null); setPickSelection([]); }}>
+                <div className="bg-white rounded-2xl p-5 max-w-md w-full shadow-2xl" onClick={e => e.stopPropagation()}>
+                  <h3 className="text-lg font-black text-purple-900 mb-1">🎁 {pickModalMilestone}층 마일스톤 보상</h3>
+                  <p className="text-xs text-gray-600 mb-3">아래 6가지 중 <strong>{pickModalMilestone >= 100 ? 3 : 2}개</strong>를 선택하세요. (현재 {pickSelection.length}개)</p>
+                  <div className="grid grid-cols-2 gap-2 mb-3">
+                    {ALL_REWARD_OPTIONS.map(opt => {
+                      const selected = pickSelection.includes(opt.type);
+                      const needed = pickModalMilestone >= 100 ? 3 : 2;
+                      return (
+                        <button key={opt.type}
+                          onClick={() => {
+                            if (selected) setPickSelection(pickSelection.filter(t => t !== opt.type));
+                            else if (pickSelection.length < needed) setPickSelection([...pickSelection, opt.type]);
+                          }}
+                          className={`text-left p-2 rounded-lg border-2 transition-all ${selected ? 'bg-purple-50 border-purple-400 ring-2 ring-purple-200' : 'bg-gray-50 border-gray-200 hover:border-gray-300'}`}>
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span className="text-lg">{opt.icon}</span>
+                            <span className="text-xs font-bold text-gray-800">{opt.name}</span>
+                          </div>
+                          <p className="text-[10px] text-gray-500">사용 시 -{opt.cost}층</p>
+                          {selected && <p className="text-[10px] text-purple-700 font-bold mt-1">✓ 선택됨</p>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => { setPickModalMilestone(null); setPickSelection([]); }}
+                      className="flex-1 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 text-sm font-bold rounded-lg">취소</button>
+                    <button onClick={() => {
+                        const needed = pickModalMilestone >= 100 ? 3 : 2;
+                        if (pickSelection.length !== needed) { alert(`${needed}개를 선택해 주세요.`); return; }
+                        const newRewards = [...(student.tower?.rewards || [])];
+                        pickSelection.forEach(type => {
+                          const cfg = ALL_REWARD_OPTIONS.find(o => o.type === type);
+                          if (cfg) newRewards.push({
+                            id: `r-${pickModalMilestone}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                            earnedFromMilestone: pickModalMilestone,
+                            type: cfg.type, typeName: cfg.name, icon: cfg.icon, floorCost: cfg.cost,
+                            earnedAt: new Date().toISOString(), status: 'available',
+                          });
+                        });
+                        const newPicks = (student.tower?.pendingMilestonePicks || []).filter(p => p !== pickModalMilestone);
+                        const newClaimed = [...(student.tower?.claimedMilestones || []), pickModalMilestone];
+                        const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards, pendingMilestonePicks: newPicks, claimedMilestones: newClaimed } } : s);
+                        saveStudents(updated);
+                        setPickModalMilestone(null);
+                        setPickSelection([]);
+                      }}
+                      disabled={pickSelection.length !== (pickModalMilestone >= 100 ? 3 : 2)}
+                      className="flex-1 py-2 bg-gradient-to-r from-purple-600 to-pink-600 disabled:from-gray-400 disabled:to-gray-400 hover:from-purple-700 hover:to-pink-700 text-white text-sm font-bold rounded-lg">
+                      확정 ({pickSelection.length}/{pickModalMilestone >= 100 ? 3 : 2})
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 🆕 ⚠️ 벌칙·보충 안내 (3회+ 미통과 → 30문제 / 5회+ → 보충) */}
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').length > 0 && (
+              <div className="space-y-2">
+                {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').slice(-5).map((p, idx) => (
+                  <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
+                    <div className="flex items-start gap-2">
+                      <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1 flex-wrap">
+                          <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${p.type === 'remedial' ? 'bg-amber-200 text-amber-800' : 'bg-rose-200 text-rose-800'}`}>
+                            {p.type === 'remedial' ? '보충 안내' : '벌칙 30문제'}
+                          </span>
+                          {p.status === 'pending' && <span className="text-[10px] bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded-full">대기 중</span>}
+                          {p.status === 'given' && <span className="text-[10px] bg-emerald-200 text-emerald-800 px-1.5 py-0.5 rounded-full">✓ 부여됨</span>}
+                        </div>
+                        <p className={`text-sm font-bold mb-1 ${p.type === 'remedial' ? 'text-amber-900' : 'text-rose-900'}`}>
+                          {p.type === 'remedial'
+                            ? `${p.consecutiveCount}회 연속 미통과 — 보충 수업이 필요합니다.`
+                            : `${p.consecutiveCount}회 연속 미통과 — 벌칙으로 30문제가 추가됩니다.`}
+                        </p>
+                        <p className="text-xs text-gray-600">
+                          📅 {p.sessionDate} · {p.testType}
+                          {p.approvedDate && ` · 부여일: ${new Date(p.approvedDate).toLocaleDateString('ko-KR')}`}
+                        </p>
+                        {p.type === 'remedial' && (
+                          <p className="text-[11px] text-amber-700 mt-1 bg-amber-100 p-2 rounded">
+                            💡 선생님과 보충 시간을 정해주세요. 학부모님께도 알림이 전달됩니다.
+                          </p>
+                        )}
+                        {p.type === '30problems' && p.status === 'pending' && (
+                          <p className="text-[11px] text-rose-700 mt-1 bg-rose-100 p-2 rounded">
+                            ⏳ 선생님이 곧 30문제를 부여하실 예정입니다.
+                          </p>
+                        )}
+                        {p.type === '30problems' && p.status === 'given' && (
+                          <p className="text-[11px] text-emerald-700 mt-1 bg-emerald-100 p-2 rounded">
+                            ✅ 30문제가 부여되었습니다. 풀어서 제출해 주세요!
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* 🏫 원장 공지사항 배너 */}
             {directorNotices.length > 0 && (
               <div className="space-y-2">
@@ -7175,6 +9575,34 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           </div>
                           <p className="font-bold text-gray-800 text-sm">{notice.title}</p>
                           <p className="text-xs text-gray-600 mt-0.5 whitespace-pre-wrap">{notice.content}</p>
+                          {/* 🆕 첨부 파일 (학생용) */}
+                          {notice.attachments?.length > 0 && (
+                            <div className="mt-2 space-y-1.5">
+                              {notice.attachments.filter(a => a.isImage).length > 0 && (
+                                <div className="grid grid-cols-3 gap-1">
+                                  {notice.attachments.filter(a => a.isImage).map((att, i) => (
+                                    <a key={i} href={att.data} target="_blank" rel="noopener noreferrer">
+                                      <img src={att.data} alt={att.name} className="w-full h-16 object-cover rounded border border-gray-200" />
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                              {notice.attachments.filter(a => !a.isImage).map((att, i) => (
+                                <div key={i} className="flex items-center gap-1.5 bg-white rounded px-2 py-1.5 border border-gray-200">
+                                  <span className="text-base flex-shrink-0">📄</span>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-[11px] font-bold text-gray-800 truncate">{att.name}</p>
+                                    <p className="text-[9px] text-gray-500">{(att.size/1024).toFixed(1)}KB</p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadAttachment(att)}
+                                    className="flex-shrink-0 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-[10px] font-bold rounded shadow-sm whitespace-nowrap"
+                                  >📥 다운로드</button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -7202,8 +9630,8 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             {/* 🏰 몰입의 탑 */}
             {(() => {
               const tower = calculateTowerFloor(reportData, student);
-              // ★ 현재 계산값이 저장값보다 크거나, 저장값이 없을 때만 최고 기록 갱신 (실시간 값 우선 표시)
-              const highestFloor = tower.floor;
+              // ★ 최고 기록 = 저장된 highestFloor와 현재 floor 중 더 큰 값 (한번 도달한 최고치는 떨어지지 않음)
+              const highestFloor = Math.max(tower.floor, student.tower?.highestFloor || 0);
               const isConqueror = students.every(s => s.id === student.id || (s.tower?.highestFloor || 0) <= highestFloor) && highestFloor > 0;
               const defenseText = tower.defenseStatus === 'safe' ? '🛡️ 방어 성공' : tower.defenseStatus === 'failed' ? '⚠️ 방어 실패' : '🔔 방어전 대기 중';
               const milestone = Math.ceil(tower.floor / 10) * 10 || 10;
@@ -7294,9 +9722,49 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
                   {/* 수동 포인트 + 마일스톤 + 10층 보상 */}
                   <div className="flex items-center gap-2 mt-2 flex-wrap">
-                    {tower.breakdown.manualPoints > 0 && (
-                      <span className="text-[10px] bg-yellow-500/30 text-yellow-200 px-2 py-0.5 rounded-full">⭐ 포인트 +{tower.breakdown.manualPoints}</span>
-                    )}
+                    {/* ⭐ 선생님 수동 포인트 — manualPoints는 이제 순수 선생님 지급값 (baseline은 별도) */}
+                    {(() => {
+                      const mp = tower.breakdown.manualPoints || 0;
+                      const isPositive = mp > 0;
+                      const isZero = mp === 0;
+                      const showManualPointsInfo = () => {
+                        let detail = '⭐ 선생님 포인트란?\n\n';
+                        detail += '시험·숙제·태도 자동 점수 외에\n선생님이 직접 부여한 격려 포인트입니다.\n\n';
+                        detail += '━━━━━━━━━━━━━━━━━━\n📊 현재 나의 누적 포인트\n━━━━━━━━━━━━━━━━━━\n';
+                        if (isPositive) {
+                          detail += `⭐ +${mp}점\n\n`;
+                          detail += '📌 이런 이유로 받았어요:\n';
+                          detail += '  • 발표·태도 우수\n';
+                          detail += '  • 스스로 학습 노력\n';
+                          detail += '  • 친구 도와줌\n';
+                          detail += '  • 특별 활동 참여\n';
+                          detail += '  • 문제 풀이 성실\n\n';
+                          detail += '💡 이 포인트는 몰입의 탑 층수에 100% 반영됩니다!';
+                        } else {
+                          detail += '➖ 0점 (아직 없음)\n\n';
+                          detail += '💡 이런 활동을 하면 포인트를 받을 수 있어요:\n';
+                          detail += '  • 발표·태도 우수\n';
+                          detail += '  • 스스로 학습 노력\n';
+                          detail += '  • 친구 도와줌\n';
+                          detail += '  • 특별 활동 참여\n';
+                          detail += '  • 문제 풀이 성실 완료\n\n';
+                          detail += '선생님이 인정해 주시면 즉시 반영됩니다.';
+                        }
+                        alert(detail);
+                      };
+                      const badgeClass = isPositive
+                        ? 'bg-yellow-500/30 text-yellow-200'
+                        : 'bg-white/10 text-white/70 border border-white/20';
+                      const label = isPositive ? `⭐ 선생님 포인트 +${mp}` : '⭐ 선생님 포인트 0';
+                      return (
+                        <button onClick={showManualPointsInfo}
+                          className={`text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 hover:opacity-90 active:scale-95 transition-all ${badgeClass}`}
+                          title="선생님 포인트란? (탭)">
+                          {label}
+                          <span className="opacity-70">ℹ️</span>
+                        </button>
+                      );
+                    })()}
                     {tower.milestones.length > 0 && (
                       <span className="text-[10px] bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full">🏆 {tower.milestones[tower.milestones.length - 1]}층 달성!</span>
                     )}
@@ -7375,14 +9843,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       </div>
                       <div className="pt-1 border-t border-indigo-600">
                         <p className="text-red-300">⚠️ <strong>방어 주의!</strong></p>
-                        <p>🛡️ 주간테스트 미통과 → <strong>-2층</strong></p>
-                        <p>📝 일일테스트 미통과 → <strong>-1.5층</strong></p>
+                        <p>🛡️ 주간테스트 미통과 → <strong>-1층</strong></p>
+                        <p>📝 일일테스트 미통과 → <strong>-0.7층</strong></p>
                         <p>📚 숙제 미완료 → <strong>-0.5층</strong>, 연속 미완료 → 추가 <strong>-1층</strong></p>
                         <p>💪 학습 태도 평균 3 이하 → <strong>-2.5층</strong> (2 이하 -3.5)</p>
+                        <p className="text-green-300">💡 면제권이 승인되면 해당 날짜의 패널티는 면제돼요!</p>
                       </div>
                       <div className="pt-1 border-t border-indigo-600">
                         <p className="text-amber-300">🏆 <strong>보상!</strong></p>
-                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호 + 면제권</p>
+                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호 + 등극 보너스 (숙제·재시험 면제권 +1장씩)</p>
                         <p>🔟 10층 달성마다 → 재시험 or 숙제 면제권 택1</p>
                         <p>📊 주간/월간 1위 → 명예의 전당 등극!</p>
                       </div>
@@ -7604,6 +10073,18 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               );
             })()}
 
+            {/* 🔔 실시간 알림 ON/OFF */}
+            <div className="flex items-center justify-between flex-wrap gap-2 bg-white rounded-xl shadow px-4 py-3 border border-gray-100">
+              <div>
+                <p className="text-xs text-gray-500">📲 실시간 알림</p>
+                <p className="text-sm font-bold text-gray-800">새 글·몰입의 탑 마일스톤</p>
+              </div>
+              <NotificationBell />
+            </div>
+
+            {/* 📚 교육 블로그 — 학원이 학부모님께 보내는 글 (학생도 참고) */}
+            <BlogDashboardCard theme="cyan" max={2} />
+
             {/* 오늘의 미션 */}
             <div className="bg-white rounded-xl shadow p-4">
               <h3 className="font-bold text-gray-800 mb-4">🎯 오늘의 학습 미션</h3>
@@ -7778,7 +10259,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               const teacherAlerts = (reportData?.repeatAlerts || []).filter(a =>
                 a.enabled && (a.visibleTo === 'student' || a.visibleTo === 'both') && a.alertDate <= todayStr
                 && a.type !== 'penalty30' && a.type !== 'inAcademy'
-              );
+              ).slice().sort((a, b) => {
+                const wrapA = { textbook: a.title, customTextbook: a.title, source: a.sourceType, sessionDate: a.sessionDate, alertDate: a.alertDate };
+                const wrapB = { textbook: b.title, customTextbook: b.title, source: b.sourceType, sessionDate: b.sessionDate, alertDate: b.alertDate };
+                const pa = reviewSourcePriority(wrapA);
+                const pb = reviewSourcePriority(wrapB);
+                if (pa !== pb) return pa - pb;
+                // 같은 카테고리(특히 시험)에서는 최근 날짜가 위로
+                return reviewSortDescDate(wrapA, wrapB);
+              });
               if (teacherAlerts.length === 0) return null;
               return (
                 <div className="bg-white rounded-xl shadow p-4">
@@ -7787,13 +10276,18 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     <span className="px-2 py-0.5 bg-red-500 text-white text-xs rounded-full animate-pulse">{teacherAlerts.length}건</span>
                   </h3>
                   <div className="space-y-3">
-                    {teacherAlerts.map((alert, idx) => (
+                    {teacherAlerts.map((alert, idx) => {
+                      const gsLabel = formatGradeSem(alert.grade || student.grade, alert.semester || student.schoolSemester);
+                      return (
                       <div key={alert.id || idx} className="p-4 bg-gradient-to-r from-orange-50 to-red-50 border-l-4 border-orange-400 rounded-lg">
                         <div className="flex items-start gap-3">
                           <span className="text-2xl flex-shrink-0">{alert.sourceType === 'test' ? '📝' : '📚'}</span>
                           <div className="flex-1">
                             <div className="flex items-center gap-2 flex-wrap mb-2">
                               <span className="font-bold text-gray-800">{alert.title}</span>
+                              {gsLabel && (
+                                <span className="text-[10px] px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-full font-bold">{gsLabel}</span>
+                              )}
                               <span className="text-xs text-gray-400">{alert.sessionDate}</span>
                             </div>
                             <div className="mb-2">
@@ -7805,7 +10299,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                                 </div>
                               ) : (
                                 <p className="text-sm font-medium text-gray-700">
-                                  📄 p.<span className="text-red-600 font-bold">{alert.page}</span> — {alert.problemNumbers.join(', ')}번
+                                  📄 p.<span className="text-red-600 font-bold">{alert.page}</span> — {(alert.problemNumbers || []).join(', ')}번
                                 </p>
                               )}
                             </div>
@@ -7817,7 +10311,8 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                   <p className="text-xs text-gray-400 mt-3 text-center">선생님이 직접 설정한 반복 학습 알림이에요. 위 문제를 꼭 복습하세요! 💪</p>
                 </div>
@@ -7904,6 +10399,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     const approvedCount = (problem.reviewHistory || []).filter(h => h.success).length;
                     const nextRound = Math.min(TARGET, approvedCount + 1);
                     const barColor = approvedCount >= 4 ? 'bg-rose-500' : approvedCount >= 2 ? 'bg-amber-500' : 'bg-emerald-500';
+                    // ✨ 학년·학기 (교재만 표시 — 시험은 시험명 자체에 회차/단원이 포함)
+                    const gsLabel = !isTest ? formatGradeSem(problem.grade, problem.semester) : '';
+                    // 🆕 입력일 (createdAt) — 세션 날짜와 다를 때만 별도 라벨로 표시
+                    const inputDateShort = problem.createdAt ? String(problem.createdAt).slice(5, 10) : '';
+                    const sessionDateShort = pDate ? pDate.slice(5) : '';
+                    const showInputDate = inputDateShort && inputDateShort !== sessionDateShort;
                     return (
                     <div key={problem.id || idx} className="p-3 bg-orange-50 border border-orange-200 rounded-lg flex flex-col">
                       <div className="flex-1 mb-2">
@@ -7911,7 +10412,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           <span className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${isTest ? 'bg-indigo-100 text-indigo-600' : 'bg-blue-100 text-blue-600'}`}>
                             {isTest ? '📝시험' : '📖교재'}
                           </span>
-                          {pDate && <span className="text-xs text-gray-400">{pDate.slice(5)}</span>}
+                          {gsLabel && (
+                            <span className="text-[10px] px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-full font-bold">{gsLabel}</span>
+                          )}
+                          {sessionDateShort && (
+                            <span className="text-[10px] text-gray-500" title="시험·학습 날짜">📅{sessionDateShort}</span>
+                          )}
+                          {showInputDate && (
+                            <span className="text-[10px] px-1 py-0.5 bg-pink-50 text-pink-600 rounded-full font-bold" title="오답 입력일">🆕{inputDateShort}</span>
+                          )}
                           <span className={`text-xs ml-auto px-1.5 py-0.5 rounded-full font-bold ${approvedCount >= 4 ? 'bg-rose-100 text-rose-700' : approvedCount >= 1 ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
                             ✅ {approvedCount}/{TARGET}회
                           </span>
@@ -7932,25 +10441,25 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           <p className="text-xs text-gray-400 mt-1 bg-white p-1.5 rounded truncate">💡 {problem.memo}</p>
                         )}
                       </div>
-                      <div className="flex gap-1.5">
+                      <div className="flex gap-1 w-full min-w-0">
                         {problem.pendingParentApproval ? (
-                          <div className="flex-1 px-2 py-1.5 bg-amber-100 text-amber-800 rounded-lg text-xs font-bold text-center whitespace-nowrap border border-amber-300">
-                            ✋ 승인 대기 중 ({nextRound}회차)
+                          <div className="flex-1 min-w-0 px-1.5 py-1.5 bg-amber-100 text-amber-800 rounded-lg text-[10px] font-bold text-center truncate border border-amber-300">
+                            ✋ 대기 {nextRound}회
                           </div>
                         ) : (
                           <>
                             <button
                               onClick={() => submitForParentApproval(problem.id)}
-                              className="flex-1 px-2 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 transition-colors whitespace-nowrap"
+                              className="flex-1 min-w-0 px-1.5 py-1.5 bg-green-500 text-white rounded-lg text-[10px] font-bold hover:bg-green-600 transition-colors truncate"
                               title={`${nextRound}회차 풀이를 학부모님께 보고합니다`}
                             >
-                              📤 {nextRound}회차 보고
+                              📤 {nextRound}회 보고
                             </button>
                             <button
                               onClick={() => markReviewComplete(problem.id, false)}
-                              className="flex-1 px-2 py-1.5 bg-orange-500 text-white rounded-lg text-xs font-medium hover:bg-orange-600 transition-colors whitespace-nowrap"
+                              className="flex-1 min-w-0 px-1.5 py-1.5 bg-orange-500 text-white rounded-lg text-[10px] font-bold hover:bg-orange-600 transition-colors truncate"
                             >
-                              🔄다시
+                              🔄 다시
                             </button>
                           </>
                         )}
@@ -7973,14 +10482,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               <h3 className="font-bold text-gray-800 mb-4">📚 전체 복습 문제</h3>
               {allReviewProblems.length > 0 ? (
                 <div className="space-y-2">
-                  {allReviewProblems.slice(0, 15).map((problem, idx) => {
+                  {allReviewProblems.slice().sort(reviewCompareWithRecency).slice(0, 15).map((problem, idx) => {
                     const pDate2 = problem.sessionDate || problem.date || '';
                     const isTest2 = problem.source === 'test' || problem.textbook === '시험';
                     const dName2 = isTest2
                       ? (problem.customTextbook || problem.testName || '시험')
                       : (problem.textbook === '기타' ? (problem.customTextbook || '교재') : (problem.textbook || '교재'));
+                    const gsLabel2 = !isTest2 ? formatGradeSem(problem.grade, problem.semester) : '';
                     return (
-                    <div 
+                    <div
                       key={problem.id || idx}
                       className={`p-3 rounded-lg border ${ problem.reviewStatus === 'completed' ? 'bg-green-50 border-green-200' : problem.nextReviewDate <= today ? 'bg-orange-50 border-orange-200' : 'bg-gray-50 border-gray-200' }`}
                     >
@@ -7990,6 +10500,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                             <span className={`text-xs px-1.5 py-0.5 rounded font-bold ${isTest2 ? 'bg-indigo-100 text-indigo-600' : 'bg-blue-100 text-blue-600'}`}>
                               {isTest2 ? '📝시험' : '📖교재'}
                             </span>
+                            {gsLabel2 && (
+                              <span className="text-[10px] px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-full font-bold">{gsLabel2}</span>
+                            )}
                             {pDate2 && <span className="text-xs text-gray-400">{pDate2}</span>}
                             <p className="font-medium text-sm text-gray-800">
                               {dName2}
@@ -8652,19 +11165,33 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               </div>
               {(() => {
                 const myTerritories = Object.entries(territories).filter(([, t]) => t.lordId === student.id);
+                const myChallengerCount = Object.values(territories).filter(t =>
+                  t.lordId !== student.id && (t.challengers || []).some(c => c.id === student.id)
+                ).length;
                 const totalT = Object.keys(territories).length;
-                const title = myTerritories.length >= 5 ? '👑 수학 제왕' : myTerritories.length >= 3 ? '🏰 대영주' : myTerritories.length >= 1 ? '⚔️ 정복자' : '🗡️ 도전자';
+                // 🆕 칭호 — 영주(점령) > 도전자(참여) 둘 다 인정
+                const title =
+                  myTerritories.length >= 5 ? '👑 수학 제왕' :
+                  myTerritories.length >= 3 ? '🏰 대영주' :
+                  myTerritories.length >= 1 ? '⚔️ 정복자' :
+                  myChallengerCount >= 5 ? '🌱 활약 도전자' :
+                  myChallengerCount >= 1 ? '🌱 새싹 도전자' :
+                  '🗡️ 탐험가';
                 return (
-                  <div className="flex gap-3 mt-3">
-                    <div className="bg-white/10 backdrop-blur rounded-xl px-4 py-2 text-center border border-yellow-500/20">
-                      <p className="text-3xl font-black text-yellow-300 g-fire">{myTerritories.length}</p>
-                      <p className="text-[10px] text-purple-300">내 영토</p>
+                  <div className="flex gap-2 mt-3 flex-wrap">
+                    <div className="bg-white/10 backdrop-blur rounded-xl px-3 py-2 text-center border border-yellow-500/20 flex-1 min-w-[68px]">
+                      <p className="text-2xl font-black text-yellow-300 g-fire">{myTerritories.length}</p>
+                      <p className="text-[10px] text-purple-300">👑 영토</p>
                     </div>
-                    <div className="bg-white/10 backdrop-blur rounded-xl px-4 py-2 text-center border border-purple-500/20 flex-1">
-                      <p className="text-lg font-bold text-amber-200 g-crown">{title}</p>
+                    <div className="bg-white/10 backdrop-blur rounded-xl px-3 py-2 text-center border border-emerald-500/30 flex-1 min-w-[68px]">
+                      <p className="text-2xl font-black text-emerald-300">{myChallengerCount}</p>
+                      <p className="text-[10px] text-emerald-300">🌱 도전중</p>
+                    </div>
+                    <div className="bg-white/10 backdrop-blur rounded-xl px-3 py-2 text-center border border-purple-500/20 flex-[2] min-w-[100px]">
+                      <p className="text-base font-bold text-amber-200 g-crown leading-tight">{title}</p>
                       <p className="text-[10px] text-purple-300">칭호</p>
                     </div>
-                    <div className="bg-white/10 backdrop-blur rounded-xl px-4 py-2 text-center border border-indigo-500/20">
+                    <div className="bg-white/10 backdrop-blur rounded-xl px-3 py-2 text-center border border-indigo-500/20 flex-1 min-w-[60px]">
                       <p className="text-xl font-black text-cyan-300">{totalT}</p>
                       <p className="text-[10px] text-purple-300">전체</p>
                     </div>
@@ -8673,6 +11200,61 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               })()}
               </div>
             </div>
+
+            {/* 🎯 라이벌 카드 — 점령 직전 영토 (격차 작은 순) */}
+            {(() => {
+              const opportunities = [];
+              Object.entries(territories || {}).forEach(([unit, t]) => {
+                if (!t || t.lordId === student.id) return; // 내 영토 제외
+                const myC = (t.challengers || []).find(c => c.id === student.id);
+                if (!myC) return;
+                const gap = (t.lordScore || 0) - (myC.score || 0);
+                if (gap < 0 || gap > 25) return;
+                opportunities.push({ unit, lordName: t.lordName, lordScore: t.lordScore, myScore: myC.score, gap });
+              });
+              opportunities.sort((a, b) => a.gap - b.gap);
+              const topRivals = opportunities.slice(0, 3);
+
+              return (
+                <div className="bg-gradient-to-br from-rose-900/40 via-orange-900/40 to-amber-900/40 rounded-2xl p-4 border border-rose-500/30">
+                  <h3 className="text-white font-bold text-sm mb-2 flex items-center gap-2">
+                    🎯 내 라이벌 영토 <span className="text-rose-300 text-[10px] font-normal">(가장 가까운 점령 기회)</span>
+                  </h3>
+                  {topRivals.length === 0 ? (
+                    <div className="bg-white/5 rounded-lg p-3 text-center">
+                      <p className="text-amber-200 text-xs font-bold mb-1">⚔️ 도전 영토가 아직 없어요</p>
+                      <p className="text-white/60 text-[11px]">시험에 단원이 포함되면 자동으로 라이벌이 생깁니다!</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {topRivals.map((r, i) => {
+                        const isClose = r.gap <= 5;
+                        const isMediumClose = r.gap <= 10;
+                        return (
+                          <div key={i} className={`rounded-lg p-3 border ${isClose ? 'bg-rose-500/15 border-rose-400/40' : isMediumClose ? 'bg-orange-500/10 border-orange-400/30' : 'bg-amber-500/5 border-amber-400/20'}`}>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="font-black text-white text-sm">📐 {r.unit}</span>
+                              {isClose && <span className="text-[10px] bg-rose-500 text-white px-2 py-0.5 rounded-full font-bold animate-pulse">🔥 한 번만 더!</span>}
+                            </div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-yellow-200">👑 영주 {r.lordName} <span className="font-bold">{r.lordScore}점</span></span>
+                              <span className="text-cyan-200">🥈 나 <span className="font-bold">{r.myScore}점</span></span>
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                              <div className="flex-1 bg-black/30 rounded-full h-1.5 overflow-hidden">
+                                <div className={`h-full rounded-full ${isClose ? 'bg-rose-400' : 'bg-orange-400'}`} style={{ width: `${Math.max(0, Math.min(100, (r.myScore / Math.max(r.lordScore, 1)) * 100))}%` }} />
+                              </div>
+                              <span className={`text-[10px] font-bold ${isClose ? 'text-rose-300' : 'text-amber-300'}`}>+{r.gap}점이면 점령!</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      <p className="text-white/40 text-[10px] text-center mt-1">💡 격차가 5점 이내면 다음 시험에서 만점만 받아도 점령 가능!</p>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 🗺️ 세계 지도 — 대륙별 */}
             <div className="rounded-2xl overflow-hidden" style={{ background:'linear-gradient(180deg, #0f172a 0%, #1e293b 50%, #0f172a 100%)' }}>
@@ -8695,11 +11277,37 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                         return (
                           <div key={ui}
                             onClick={() => {
-                              const det = t ? `👑 영주: ${t.lordName || '없음'} (${t.lordScore}점)\n📊 내 점수: ${myC?.score || '기록없음'}\n⚔️ 도전자: ${(t.challengers||[]).slice(0,3).map(c=>c.name+'('+c.score+')').join(', ')||'없음'}` : '🌫️ 미점령 영토\n시험을 보면 자동으로 점령됩니다!';
+                              if (!t) {
+                                alert(`📐 ${unit}\n\n🌫️ 미점령 영토 (영주 없음)\n시험에 이 단원이 포함되면 자동으로 점령됩니다!`);
+                                return;
+                              }
+                              // 라이벌 정보 — 내가 영주인지, 도전자인지에 따라 메시지 분기
+                              let det = '';
+                              if (isMine) {
+                                const topChal = (t.challengers || []).filter(c => c.id !== student.id).sort((a, b) => (b.score || 0) - (a.score || 0))[0];
+                                if (topChal) {
+                                  const gap = (t.lordScore || 0) - (topChal.score || 0);
+                                  det = `👑 영주: 나 (${t.lordScore}점) 🎉\n🎯 가장 가까운 추격자: ${topChal.name} (${topChal.score}점)\n📊 격차: ${gap}점 — ${gap <= 5 ? '🔥 방어 주의!' : '안전한 거리'}`;
+                                } else {
+                                  det = `👑 영주: 나 (${t.lordScore}점) 🎉\n✨ 아직 도전자 없음 — 안전한 영지!`;
+                                }
+                              } else {
+                                const top3 = (t.challengers || []).slice(0, 3).map(c => `${c.name}(${c.score}점)`).join(', ') || '없음';
+                                if (myC) {
+                                  const gap = (t.lordScore || 0) - (myC.score || 0);
+                                  det = `👑 영주: ${t.lordName} (${t.lordScore}점)\n🥈 내 점수: ${myC.score}점\n🎯 격차: ${gap}점\n${gap <= 5 ? '🔥 한 번만 더 만점이면 점령!' : gap <= 15 ? '💪 조금만 더 노력하면 점령 가능!' : '📚 더 공부해서 도전해 보세요!'}\n⚔️ 다른 도전자: ${top3}`;
+                                } else {
+                                  det = `👑 영주: ${t.lordName} (${t.lordScore}점)\n🌫️ 너는 아직 시험을 보지 않았어요\n💡 다음 시험에서 이 단원을 풀면 도전자가 됩니다!`;
+                                }
+                              }
                               alert(`📐 ${unit}\n\n${det}`);
                             }}
-                            className={`g-land p-2 text-center ${isMine ? 'g-mine' : isLord ? 'g-enemy' : 'g-empty'}`}
+                            className={`g-land p-2 text-center relative ${isMine ? 'g-mine' : isLord ? 'g-enemy' : 'g-empty'}`}
                             style={{ background: isMine ? 'linear-gradient(135deg, rgba(251,191,36,0.25), rgba(245,158,11,0.15))' : isLord ? 'linear-gradient(135deg, rgba(99,102,241,0.2), rgba(139,92,246,0.1))' : 'rgba(255,255,255,0.03)' }}>
+                            {/* 🆕 도전자 배지 — 영주는 아니지만 시험 응시한 영토 */}
+                            {!isMine && isLord && myC && (
+                              <span className="absolute -top-1 -right-1 text-[8px] bg-emerald-500 text-white px-1 py-0.5 rounded-full font-bold shadow-md z-10">🌱</span>
+                            )}
                             {isMine ? <span className="g-crown text-lg">👑</span> : isLord ? <span className="g-banner text-lg">🏴</span> : <span className="g-float text-lg opacity-20">🌫️</span>}
                             <p className={`text-[9px] font-bold leading-tight mt-0.5 ${isMine ? 'text-yellow-200' : isLord ? 'text-indigo-200' : 'text-white/20'}`}>
                               {unit.length > 6 ? unit.slice(0,6)+'..' : unit}
@@ -8757,6 +11365,162 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 ));
               })()}
             </div>
+
+            {/* 📜 나의 정복/성장 일지 — 자동 누적 */}
+            {(() => {
+              const fullLog = student.tower?.conquestLog || [];
+              const log = fullLog.slice().reverse().slice(0, 20);
+              const totalConq = fullLog.filter(e => e.type === 'conquered').length;
+              const totalLost = fullLog.filter(e => e.type === 'lost').length;
+              const totalChallenges = fullLog.filter(e => e.type === 'challenged').length;
+              const totalFirst = fullLog.filter(e => e.type === 'firstChallenger').length;
+              const totalGrowth = fullLog.filter(e => e.type === 'improvement').length;
+              // 🆕 점령 5건 미만이면 "성장 일지" 모드 (격려용)
+              const isGrowthMode = totalConq < 5;
+              return (
+                <div className={`rounded-2xl p-4 border-2 shadow ${isGrowthMode ? 'bg-gradient-to-br from-emerald-50 to-teal-50 border-emerald-300' : 'bg-gradient-to-br from-amber-50 to-yellow-50 border-amber-300'}`}>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className={`font-black text-sm flex items-center gap-2 ${isGrowthMode ? 'text-emerald-900' : 'text-amber-900'}`}>
+                      {isGrowthMode ? '🌱 나의 성장 일지' : '📜 나의 정복 일지'}
+                    </h3>
+                    <span className={`text-[10px] ${isGrowthMode ? 'text-emerald-700' : 'text-amber-700'}`}>최근 20건</span>
+                  </div>
+                  {/* 🆕 5개 통계 카드 */}
+                  <div className="grid grid-cols-5 gap-1 mb-3">
+                    <div className="bg-white rounded-lg p-1.5 text-center border border-yellow-200">
+                      <p className="text-lg font-black text-yellow-600">{totalConq}</p>
+                      <p className="text-[9px] text-gray-500">👑 점령</p>
+                    </div>
+                    <div className="bg-white rounded-lg p-1.5 text-center border border-emerald-200">
+                      <p className="text-lg font-black text-emerald-600">{totalFirst}</p>
+                      <p className="text-[9px] text-gray-500">🌱 첫도전</p>
+                    </div>
+                    <div className="bg-white rounded-lg p-1.5 text-center border border-blue-200">
+                      <p className="text-lg font-black text-blue-600">{totalGrowth}</p>
+                      <p className="text-[9px] text-gray-500">📈 성장</p>
+                    </div>
+                    <div className="bg-white rounded-lg p-1.5 text-center border border-rose-200">
+                      <p className="text-lg font-black text-rose-500">{totalLost}</p>
+                      <p className="text-[9px] text-gray-500">⚔️ 빼앗김</p>
+                    </div>
+                    <div className="bg-white rounded-lg p-1.5 text-center border border-orange-200">
+                      <p className="text-lg font-black text-orange-500">{totalChallenges}</p>
+                      <p className="text-[9px] text-gray-500">🔥 위기</p>
+                    </div>
+                  </div>
+                  {log.length === 0 ? (
+                    <div className="bg-white rounded-lg p-4 text-center">
+                      <p className="text-3xl mb-1">🌱</p>
+                      <p className={`text-xs font-bold ${isGrowthMode ? 'text-emerald-800' : 'text-amber-800'}`}>
+                        {isGrowthMode ? '이제 시작이에요!' : '아직 정복 기록이 없어요'}
+                      </p>
+                      <p className="text-[11px] text-gray-500 mt-1">
+                        {isGrowthMode ? '시험에 응시하면 첫 도전 등록부터 기록됩니다!' : '시험을 보면 자동으로 일지가 쌓여요!'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {log.map((e, i) => {
+                        const d = new Date(e.date);
+                        const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
+                        const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                        if (e.type === 'conquered') {
+                          return (
+                            <div key={i} className="bg-white rounded-lg px-3 py-2 border-l-4 border-yellow-400 flex items-center gap-2 text-xs">
+                              <span className="text-base">👑</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-gray-800 truncate">
+                                  <span className="text-yellow-600">[{e.unit}]</span> 영토 점령!
+                                </p>
+                                <p className="text-[10px] text-gray-500">
+                                  {e.prevLord ? `${e.prevLord}를 제치고 영주에 등극` : '첫 점령 — 영주 등극!'}
+                                  · {e.myScore}점
+                                </p>
+                              </div>
+                              <div className="text-right text-[10px] text-gray-400">
+                                <p>{dateStr}</p><p>{timeStr}</p>
+                              </div>
+                            </div>
+                          );
+                        } else if (e.type === 'lost') {
+                          return (
+                            <div key={i} className="bg-white rounded-lg px-3 py-2 border-l-4 border-rose-400 flex items-center gap-2 text-xs">
+                              <span className="text-base">⚔️</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-gray-800 truncate">
+                                  <span className="text-rose-600">[{e.unit}]</span> 영토 빼앗김
+                                </p>
+                                <p className="text-[10px] text-gray-500">
+                                  {e.newLord}에게 {e.newScore}점으로 — 탈환 도전!
+                                </p>
+                              </div>
+                              <div className="text-right text-[10px] text-gray-400">
+                                <p>{dateStr}</p><p>{timeStr}</p>
+                              </div>
+                            </div>
+                          );
+                        } else if (e.type === 'challenged') {
+                          return (
+                            <div key={i} className="bg-white rounded-lg px-3 py-2 border-l-4 border-orange-400 flex items-center gap-2 text-xs">
+                              <span className="text-base">🔥</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-gray-800 truncate">
+                                  <span className="text-orange-600">[{e.unit}]</span> 영토 위기 경보
+                                </p>
+                                <p className="text-[10px] text-gray-500">
+                                  {e.challenger} 추격 중 — {e.gap}점 차
+                                </p>
+                              </div>
+                              <div className="text-right text-[10px] text-gray-400">
+                                <p>{dateStr}</p><p>{timeStr}</p>
+                              </div>
+                            </div>
+                          );
+                        } else if (e.type === 'firstChallenger') {
+                          return (
+                            <div key={i} className="bg-white rounded-lg px-3 py-2 border-l-4 border-emerald-400 flex items-center gap-2 text-xs">
+                              <span className="text-base">🌱</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-gray-800 truncate">
+                                  <span className="text-emerald-600">[{e.unit}]</span> 첫 도전 등록!
+                                </p>
+                                <p className="text-[10px] text-gray-500">
+                                  영주 {e.lordName}에게 도전장 — {e.myScore}점
+                                </p>
+                              </div>
+                              <div className="text-right text-[10px] text-gray-400">
+                                <p>{dateStr}</p><p>{timeStr}</p>
+                              </div>
+                            </div>
+                          );
+                        } else if (e.type === 'improvement') {
+                          return (
+                            <div key={i} className="bg-white rounded-lg px-3 py-2 border-l-4 border-blue-400 flex items-center gap-2 text-xs">
+                              <span className="text-base">📈</span>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-gray-800 truncate">
+                                  <span className="text-blue-600">[{e.unit}]</span> 점수 향상!
+                                </p>
+                                <p className="text-[10px] text-gray-500">
+                                  {e.prevScore}점 → {e.newScore}점, +{e.newScore - e.prevScore}점 성장!
+                                </p>
+                              </div>
+                              <div className="text-right text-[10px] text-gray-400">
+                                <p>{dateStr}</p><p>{timeStr}</p>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return null;
+                      })}
+                    </div>
+                  )}
+                  {(student.tower?.conquestLog || []).length > 20 && (
+                    <p className="text-[10px] text-amber-700 text-center mt-2 font-bold">+{(student.tower?.conquestLog || []).length - 20}건 더 누적 중</p>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
 
@@ -8811,37 +11575,76 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
             {/* 🏰 몰입의 탑 랭킹 */}
             <div className="bg-white rounded-xl shadow p-4">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="font-bold text-gray-800">🏰 몰입의 탑 랭킹</h3>
-                <span className="px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full text-sm font-medium">
-                  내 층수: {calculateTowerFloor(reportData, student).floor}층
-                </span>
-              </div>
-              <div className="space-y-2">
-                {(() => {
-                  const towerList = students
-                    .map(s => ({ ...s, towerFloor: s.tower?.highestFloor || 0 }))
-                    .sort((a, b) => b.towerFloor - a.towerFloor)
-                    .slice(0, 10);
-                  const myFloor = calculateTowerFloor(reportData, student).floor;
-                  return towerList.map((s, idx) => (
-                    <div key={s.id}
-                      className={`flex items-center gap-3 p-3 rounded-lg ${s.id === student.id ? 'bg-indigo-50 border-2 border-indigo-300' : 'bg-gray-50'}`}>
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-white ${idx === 0 ? 'bg-yellow-500' : idx === 1 ? 'bg-gray-400' : idx === 2 ? 'bg-orange-400' : 'bg-gray-300'}`}>
-                        {idx + 1}
-                      </div>
-                      <div className="flex-1">
-                        <p className="font-medium">{s.name}</p>
-                        <p className="text-xs text-gray-500">{s.grade}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-bold text-indigo-600">{s.id === student.id ? myFloor : s.towerFloor}</p>
-                        <p className="text-xs text-gray-400">층</p>
-                      </div>
+              {(() => {
+                // 🆕 랭킹 기준 통일 — 모든 학생을 highestFloor(최고 기록)로 정렬·표시
+                //    본인만 실시간 계산값을 쓰면 정렬 기준과 표시값이 어긋나 순위가 틀어짐.
+                //    본인의 실시간 계산값이 저장된 highestFloor보다 크면 그 값으로 반영(방금 오른 경우 대비).
+                const myLiveFloor = calculateTowerFloor(reportData, student).floor;
+                const myStoredHighest = student.tower?.highestFloor || 0;
+                const myFloorForRank = Math.max(myLiveFloor, myStoredHighest);
+
+                const towerList = students
+                  .filter(s => s.status !== 'graduated')
+                  .map(s => ({
+                    ...s,
+                    // 본인은 실시간 반영값, 나머지는 저장된 최고 기록
+                    towerFloor: s.id === student.id ? myFloorForRank : (s.tower?.highestFloor || 0),
+                  }))
+                  .sort((a, b) => b.towerFloor - a.towerFloor);
+
+                const myRank = towerList.findIndex(s => s.id === student.id) + 1;
+                const top10 = towerList.slice(0, 10);
+                const iAmInTop10 = top10.some(s => s.id === student.id);
+                const myEntry = towerList.find(s => s.id === student.id);
+
+                return (
+                  <>
+                    <div className="flex justify-between items-center mb-4">
+                      <h3 className="font-bold text-gray-800">🏰 몰입의 탑 랭킹</h3>
+                      <span className="px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full text-sm font-medium">
+                        내 순위: {myRank}위 · {myFloorForRank}층
+                      </span>
                     </div>
-                  ));
-                })()}
-              </div>
+                    <div className="space-y-2">
+                      {top10.map((s, idx) => (
+                        <div key={s.id}
+                          className={`flex items-center gap-3 p-3 rounded-lg ${s.id === student.id ? 'bg-indigo-50 border-2 border-indigo-300' : 'bg-gray-50'}`}>
+                          <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-white ${idx === 0 ? 'bg-yellow-500' : idx === 1 ? 'bg-gray-400' : idx === 2 ? 'bg-orange-400' : 'bg-gray-300'}`}>
+                            {idx + 1}
+                          </div>
+                          <div className="flex-1">
+                            <p className="font-medium">{s.name}</p>
+                            <p className="text-xs text-gray-500">{s.grade}</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-bold text-indigo-600">{s.towerFloor}</p>
+                            <p className="text-xs text-gray-400">층</p>
+                          </div>
+                        </div>
+                      ))}
+                      {/* 🆕 본인이 TOP10 밖이면 별도 표시 */}
+                      {!iAmInTop10 && myEntry && (
+                        <>
+                          <p className="text-center text-gray-400 text-xs">⋯</p>
+                          <div className="flex items-center gap-3 p-3 rounded-lg bg-indigo-50 border-2 border-indigo-300">
+                            <div className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-white bg-indigo-400">
+                              {myRank}
+                            </div>
+                            <div className="flex-1">
+                              <p className="font-medium">{myEntry.name} (나)</p>
+                              <p className="text-xs text-gray-500">{myEntry.grade}</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-bold text-indigo-600">{myEntry.towerFloor}</p>
+                              <p className="text-xs text-gray-400">층</p>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             {/* 스트릭 랭킹 */}
@@ -8873,8 +11676,11 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         {/* ========== 📚 숙제 현황 탭 ========== */}
         {activeTab === 'homework' && (() => {
           const today = new Date().toISOString().split('T')[0];
+          // 🆕 과제 완료 상태 판정 — 선생님 드롭다운(completed/partial/incomplete/no-textbook/absent) 대응
+          //    true 또는 'completed'만 진짜 완료. 'incomplete'·'absent' 등은 미완료.
+          const isCompletedStatus = (v) => v === true || v === 'completed';
           // 일반 숙제 (student.homework)
-          const directHomework = (student.homework || []).map(hw => ({ ...hw, source: 'direct' }));
+          const directHomework = (student.homework || []).map(hw => ({ ...hw, completed: isCompletedStatus(hw.completed), source: 'direct' }));
           // 학습보고서 과제
           const reportHomework = [];
           if (reportData?.sessions) {
@@ -8887,7 +11693,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   description: a.description || '',
                   dueDate: a.dueDate || session.date,
                   assignedAt: session.date,
-                  completed: a.completed || false,
+                  completed: isCompletedStatus(a.completed),
+                  completedAt: a.completedAt || null,
+                  rawStatus: a.completed,
                   source: 'report'
                 });
               });
@@ -8899,15 +11707,34 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   description: '',
                   dueDate: c.dueDate || session.date,
                   assignedAt: session.date,
-                  completed: c.completed || false,
+                  completed: isCompletedStatus(c.completed),
+                  completedAt: c.completedAt || null,
+                  rawStatus: c.completed,
                   source: 'report'
                 });
               });
             });
           }
-          // 합치고 중복 제거
-          const allHomework = [...directHomework, ...reportHomework]
-            .filter((hw, idx, arr) => arr.findIndex(h => h.title === hw.title && h.dueDate === hw.dueDate) === idx)
+          // 🆕 스마트 중복 제거 — 어느 한 쪽이라도 완료면 완료로 병합
+          //    제목의 공백·대시(-)·물결(~)·점(.) 등 표기 차이를 정규화해 매칭
+          //    (선생님이 어디서든 완료로 바꾸면 즉시 반영, 기한 초과여도 완료 상태로 표시)
+          const _normalizeTitle = (t) => (t || '').toString().toLowerCase().replace(/[\s\-~\.\:_,]+/g, '');
+          const _hwMap = new Map();
+          [...directHomework, ...reportHomework].forEach(hw => {
+            const key = `${_normalizeTitle(hw.title)}__${hw.dueDate || ''}`;
+            const existing = _hwMap.get(key);
+            if (!existing) {
+              _hwMap.set(key, { ...hw });
+            } else {
+              const merged = { ...existing };
+              if (hw.completed) merged.completed = true;
+              if (hw.completedAt && (!merged.completedAt || hw.completedAt > merged.completedAt)) {
+                merged.completedAt = hw.completedAt;
+              }
+              _hwMap.set(key, merged);
+            }
+          });
+          const allHomework = Array.from(_hwMap.values())
             .sort((a, b) => {
               if (a.completed !== b.completed) return a.completed ? 1 : -1;
               return (b.dueDate || '').localeCompare(a.dueDate || '');
@@ -8933,12 +11760,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 <h3 className="font-bold mb-3">📚 숙제 현황</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-white/20 rounded-lg p-2 text-center">
-                    <p className="text-2xl font-bold">{pending.length}</p>
-                    <p className="text-xs text-orange-100">미완료</p>
+                    <p className="text-2xl font-bold">{pending.filter(h => !h.dueDate || h.dueDate >= today).length}</p>
+                    <p className="text-xs text-orange-100">진행중</p>
                   </div>
                   <div className="bg-white/20 rounded-lg p-2 text-center">
                     <p className="text-2xl font-bold">{overdue.length}</p>
-                    <p className="text-xs text-orange-100">기한초과</p>
+                    <p className="text-xs text-orange-100">미완료</p>
                   </div>
                   <div className="bg-white/20 rounded-lg p-2 text-center">
                     <p className="text-2xl font-bold">{completed.length}</p>
@@ -8955,26 +11782,26 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 )}
               </div>
 
-              {/* 기한 초과 */}
+              {/* 미완료 (기한 지난 미완료 숙제) */}
               {overdue.length > 0 && (
                 <div className="bg-white rounded-xl shadow p-4">
-                  <h4 className="font-bold text-red-600 mb-3 flex items-center gap-2">⚠️ 기한 초과 ({overdue.length})</h4>
+                  <h4 className="font-bold text-gray-700 mb-3 flex items-center gap-2">❌ 미완료 ({overdue.length})</h4>
                   <div className="space-y-2">
                     {overdue.map(hw => (
-                      <div key={hw.id || hw.title} className="flex items-center gap-3 p-3 bg-red-50 rounded-lg border border-red-200">
+                      <div key={hw.id || hw.title} className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg border border-gray-200">
                         {hw.source === 'direct' && (
-                          <button onClick={() => toggleComplete(hw)} className="w-6 h-6 rounded-full border-2 border-red-400 flex items-center justify-center flex-shrink-0 hover:bg-red-100">
-                            {hw.completed && <Check size={14} className="text-red-600" />}
+                          <button onClick={() => toggleComplete(hw)} className="w-6 h-6 rounded-full border-2 border-gray-400 flex items-center justify-center flex-shrink-0 hover:bg-gray-100">
+                            {hw.completed && <Check size={14} className="text-gray-600" />}
                           </button>
                         )}
-                        {hw.source !== 'direct' && <div className="w-6 h-6 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0"><span className="text-xs">📋</span></div>}
+                        {hw.source !== 'direct' && <div className="w-6 h-6 rounded-full bg-gray-100 flex items-center justify-center flex-shrink-0"><span className="text-xs">📋</span></div>}
                         <div className="flex-1 min-w-0">
                           <p className="font-medium text-gray-800 text-sm truncate">{hw.title}</p>
                           {hw.description && <p className="text-xs text-gray-500 truncate">{hw.description}</p>}
                         </div>
                         <div className="text-right flex-shrink-0">
-                          <p className="text-xs text-red-600 font-bold">{hw.dueDate?.slice(5) || '-'}</p>
-                          <p className="text-xs text-red-400">초과</p>
+                          <p className="text-xs text-gray-600 font-bold">{hw.dueDate?.slice(5) || '-'}</p>
+                          <p className="text-xs text-gray-500">미완료</p>
                         </div>
                       </div>
                     ))}
@@ -10788,7 +13615,8 @@ function DirectorReportsView({ students, allReports, teachers }) {
               {sessionTypeMap[session.sessionType]?.label || session.sessionType}
             </span>
           )}
-          {session.homeworkExempt && <span className="px-2 py-1 bg-pink-100 text-pink-700 rounded text-xs">✨ 숙제 면제</span>}
+          {session.homeworkExempt && <span className="px-2 py-1 bg-pink-100 text-pink-700 rounded text-xs" title={session.homeworkExemptReason || ''}>✨ 숙제 면제</span>}
+          {session.testExempt && <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-xs" title={session.testExemptReason || ''}>🛡️ 재시험 면제</span>}
           {(session.awards || []).length > 0 && (
             <span className="px-2 py-1 bg-yellow-100 text-yellow-700 rounded text-xs">🏆 상장 {session.awards.length}개</span>
           )}
@@ -11091,8 +13919,8 @@ function DirectorReportsView({ students, allReports, teachers }) {
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-gray-800">{alert.title}</span>
                   {alert.sourceType === 'test'
-                    ? <span className="text-red-600">❌ {alert.problemNumbers.join(', ')}번</span>
-                    : <span className="text-red-600">❌ p.{alert.page} {alert.problemNumbers.join(', ')}번</span>}
+                    ? <span className="text-red-600">❌ {(alert.problemNumbers || []).join(', ')}번</span>
+                    : <span className="text-red-600">❌ p.{alert.page} {(alert.problemNumbers || []).join(', ')}번</span>}
                   <span className="text-gray-400">→ {alert.alertDate}</span>
                   <span className={`px-1.5 py-0.5 rounded ${ alert.visibleTo === 'both' ? 'bg-green-100 text-green-700' : alert.visibleTo === 'parent' ? 'bg-blue-100 text-blue-700' : alert.visibleTo === 'student' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-500' }`}>
                     {alert.visibleTo === 'both' ? '학부모+학생' : alert.visibleTo === 'parent' ? '학부모' : alert.visibleTo === 'student' ? '학생' : '숨김'}
@@ -11129,6 +13957,30 @@ function DirectorReportsView({ students, allReports, teachers }) {
     );
   }
   if (viewMode === 'student' && selectedStudentId && selectedStudentReport) {
+    // 🆕 보고서 상세 렌더링을 ErrorBoundary로 감싸 — 일부 데이터 이상 시에도 흰 화면 대신 안내 표시
+    const reportViewFallback = (
+      <div className="space-y-4">
+        <div className="flex items-center gap-3">
+          <button onClick={() => { setViewMode('list'); setSelectedStudentId(null); }}
+            className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 text-sm font-medium flex items-center gap-2">
+            ← 목록으로
+          </button>
+          <h2 className="text-lg font-bold text-gray-800">{selectedStudent?.name || '학생'} 보고서</h2>
+        </div>
+        <div className="bg-white rounded-xl shadow-lg p-8 text-center">
+          <p className="text-4xl mb-3">⚠️</p>
+          <p className="text-gray-700 font-bold mb-1">보고서 일부를 표시하는 중 문제가 발생했습니다.</p>
+          <p className="text-sm text-gray-500">데이터가 복구되는 대로 정상 표시됩니다. 목록으로 돌아가 주세요.</p>
+        </div>
+      </div>
+    );
+    return (
+      <ErrorBoundary fallback={reportViewFallback}>
+        {renderStudentReportDetail()}
+      </ErrorBoundary>
+    );
+  }
+  function renderStudentReportDetail() {
     const report = selectedStudentReport;
     const stu = selectedStudent;
     const sessions = (report.sessions || []).slice().reverse();
@@ -11249,8 +14101,8 @@ function DirectorReportsView({ students, allReports, teachers }) {
                     <span className="font-medium text-sm text-gray-800">{alert.title}</span>
                     <span className="text-xs text-gray-500">({alert.sessionDate})</span>
                     {alert.sourceType === 'test'
-                      ? <span className="text-xs text-red-600 font-medium">❌ {alert.problemNumbers.join(', ')}번</span>
-                      : <span className="text-xs text-red-600 font-medium">❌ p.{alert.page} {alert.problemNumbers.join(', ')}번</span>}
+                      ? <span className="text-xs text-red-600 font-medium">❌ {(alert.problemNumbers || []).join(', ')}번</span>
+                      : <span className="text-xs text-red-600 font-medium">❌ p.{alert.page} {(alert.problemNumbers || []).join(', ')}번</span>}
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-gray-400">알림일: {alert.alertDate}</span>
@@ -17833,12 +20685,16 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       page: wrongNote.page || '',
       problemNumber: wrongNote.problemNumber || '',
       unit: wrongNote.unit || '',
+      // ✨ 학년·학기 보존 (반복학습 화면에서 뱃지 표시용)
+      grade: wrongNote.grade || '',
+      semester: wrongNote.semester || '',
       wrongType: wrongNote.type || '',
       difficulty: wrongNote.difficulty || 'medium',
-      memo: wrongNote.textbook === '시험' 
+      memo: wrongNote.textbook === '시험'
         ? `${wrongNote.customTextbook} - ${wrongNote.problemNumber}번 문제`
         : `${wrongNote.textbook === '기타' ? wrongNote.customTextbook : wrongNote.textbook} p.${wrongNote.page} ${wrongNote.problemNumber}번`,
       date: wrongNote.sessionDate || new Date().toISOString().split('T')[0],
+      sessionDate: wrongNote.sessionDate || '',
       reviewStatus: 'pending',
       reviewHistory: [],
       createdAt: new Date().toISOString(),
@@ -18019,7 +20875,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         const studentObj = students.find(s => s.name === reportData.studentName.trim());
         if (studentObj) {
           const tower = calculateTowerFloor(reportData, studentObj);
-          const updatedTower = { ...(studentObj.tower || {}), highestFloor: tower.floor, currentFloor: tower.floor, lastUpdated: new Date().toISOString(), breakdown: tower.breakdown, defenseStatus: tower.defenseStatus, milestones: tower.milestones };
+          const updatedTower = { ...(studentObj.tower || {}), highestFloor: Math.max(tower.floor, studentObj.tower?.highestFloor || 0), currentFloor: tower.floor, lastUpdated: new Date().toISOString(), breakdown: tower.breakdown, defenseStatus: tower.defenseStatus, milestones: tower.milestones };
           const updatedStudents = students.map(s => s.id === studentObj.id ? { ...s, tower: updatedTower } : s);
           saveStudents(updatedStudents);
           console.log('타워 자동 업데이트:', studentObj.name, tower.floor, '층');
@@ -19554,7 +22410,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const newSessions = [...prev.sessions];
       const session = { ...newSessions[prev.currentSessionIndex] };
       const answers = [...(session.testAnswers || [])];
-      
+
       // null -> true -> false -> null 순환
       if (answers[index] === null || answers[index] === undefined) {
         answers[index] = true;
@@ -19563,15 +22419,27 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       } else {
         answers[index] = null;
       }
-      
+
       session.testAnswers = answers;
-      
+
       // 점수 자동 계산
-      const checkedAnswers = answers.filter(a => a !== null && a !== undefined);
       const correctCount = answers.filter(a => a === true).length;
-      if (checkedAnswers.length > 0) {
-        session.testScore = correctCount.toString();
-        session.testTotal = checkedAnswers.length.toString();
+      const totalProblems = parseInt(session.testQuestionCount) || answers.length;
+      const userSetTotal = parseFloat(session.testTotal);
+      const isCheckingTest = session.testType === '체킹누적테스트';
+      // ✨ 체킹누적테스트 → 단순 카운트 (정답/전체)
+      if (isCheckingTest) {
+        const checkedAnswers = answers.filter(a => a !== null && a !== undefined);
+        if (checkedAnswers.length > 0) {
+          session.testScore = correctCount.toString();
+          session.testTotal = checkedAnswers.length.toString();
+        }
+      } else if (totalProblems > 0) {
+        // ✨ 다른 시험 → 균등 배점 (만점 미입력 시 100점 만점 기본)
+        const effectiveTotal = (userSetTotal && userSetTotal > 0 && !isNaN(userSetTotal)) ? userSetTotal : 100;
+        const calculated = Math.round(correctCount * (effectiveTotal / totalProblems) * 10) / 10;
+        session.testScore = String(calculated);
+        session.testTotal = String(effectiveTotal);
       }
       
       // 자동 상장 수여 체크
@@ -19591,16 +22459,26 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const session = { ...newSessions[prev.currentSessionIndex] };
       const count = session.testQuestionCount || 10;
       session.testAnswers = Array(count).fill(value);
-      
+
+      const userSetTotal = parseFloat(session.testTotal);
+      const hasUserTotal = userSetTotal && userSetTotal > 0 && !isNaN(userSetTotal);
+      const isCheckingTest = session.testType === '체킹누적테스트';
+      // 체킹누적테스트는 카운트, 다른 시험은 균등 배점 (만점 미입력 시 100점 기본)
+      const effectiveTotal = isCheckingTest ? count : (hasUserTotal ? userSetTotal : 100);
+
       if (value === true) {
-        session.testScore = count.toString();
-        session.testTotal = count.toString();
+        // 모두 정답
+        session.testScore = String(effectiveTotal);
+        session.testTotal = String(effectiveTotal);
       } else if (value === false) {
+        // 모두 오답
         session.testScore = '0';
-        session.testTotal = count.toString();
+        session.testTotal = String(effectiveTotal);
       } else {
+        // 초기화
         session.testScore = '';
-        session.testTotal = '';
+        if (!isCheckingTest && !hasUserTotal) session.testTotal = ''; // 균등 배점 사용자 미입력 시 초기화
+        else if (isCheckingTest) session.testTotal = ''; // 체킹누적도 초기화
       }
       
       // 자동 상장 수여 체크
@@ -23877,8 +26755,24 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           <div className="flex items-center gap-2 w-full min-w-0">
                             <input type="number" value={currentSession.testScore} onChange={(e) => updateSessionField('testScore', e.target.value)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="점수" readOnly={currentSession.testAnswers?.length > 0} />
                             <span className="text-gray-500 text-xs shrink-0">/</span>
-                            <input type="number" value={currentSession.testTotal} onChange={(e) => updateSessionField('testTotal', e.target.value)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="만점" readOnly={currentSession.testAnswers?.length > 0} />
+                            <input type="number" value={currentSession.testTotal} onChange={(e) => updateSessionField('testTotal', e.target.value)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="만점" />
                           </div>
+                          {currentSession.testAnswers?.length > 0 && currentSession.testType !== '체킹누적테스트' && (() => {
+                            const userTotal = parseFloat(currentSession.testTotal);
+                            const effectiveTotal = (userTotal && userTotal > 0) ? userTotal : 100;
+                            const cnt = parseInt(currentSession.testQuestionCount) || currentSession.testAnswers.length;
+                            const perProblem = (effectiveTotal / cnt).toFixed(2);
+                            return (
+                              <p className="text-[10px] text-blue-600 bg-blue-50 px-2 py-1 rounded">
+                                ✨ 균등 배점: 1문제당 {perProblem}점 (만점 {!userTotal || userTotal <= 0 ? '미입력 → 100점 기본' : `${effectiveTotal}점`})
+                              </p>
+                            );
+                          })()}
+                          {currentSession.testAnswers?.length > 0 && currentSession.testType === '체킹누적테스트' && (
+                            <p className="text-[10px] text-purple-600 bg-purple-50 px-2 py-1 rounded">
+                              📝 체킹누적테스트: 정답 개수 / 전체 개수
+                            </p>
+                          )}
                         </div>
                         {currentSession.testType === '기타' && (
                           <input type="text" value={currentSession.customTestName || ''} onChange={(e) => updateSessionField('customTestName', e.target.value)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험명 (예: 경시대회)" />
@@ -26133,8 +29027,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               <span className="text-xs text-gray-400 flex-shrink-0">{alert.sessionDate}</span>
                               <span className="text-xs text-red-600 flex-shrink-0 font-medium">
                                 {alert.sourceType==='test'
-                                  ? `❌ ${alert.problemNumbers.join(', ')}번`
-                                  : `❌ p.${alert.page} ${alert.problemNumbers.join(', ')}번`}
+                                  ? `❌ ${(alert.problemNumbers || []).join(', ')}번`
+                                  : `❌ p.${alert.page} ${(alert.problemNumbers || []).join(', ')}번`}
                               </span>
                               <span className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${ alert.visibleTo==='both'    ? 'bg-green-100 text-green-700' : alert.visibleTo==='parent'  ? 'bg-blue-100 text-blue-700' : alert.visibleTo==='student' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-500' }`}>
                                 {alert.visibleTo==='both' ? '학부모+학생' : alert.visibleTo==='parent' ? '학부모' : alert.visibleTo==='student' ? '학생' : '숨김'}
@@ -29556,6 +32450,79 @@ function GamificationTab({ students, saveStudents }) {
   const [teacherTerritories, setTeacherTerritories] = useState({});
   // ⭐ 포인트 지급 모달 (소수점 지원 + 누적 안전성)
   const [grantModal, setGrantModal] = useState(null); // { studentId, studentName, amount, reason }
+  // 🆕 마일스톤 보상 사용 승인 큐 (글로벌 신청함 중 source==='milestone')
+  const [rewardQueue, setRewardQueue] = useState([]);
+  const loadRewardQueue = React.useCallback(async () => {
+    try {
+      if (typeof window !== 'undefined' && window.storage) {
+        const r = await window.storage.get('paran:ticket-requests');
+        if (r?.value) {
+          const list = JSON.parse(r.value);
+          setRewardQueue(list.filter(q => q.source === 'milestone'));
+        }
+      }
+    } catch (e) {}
+  }, []);
+  React.useEffect(() => {
+    loadRewardQueue();
+    const iv = setInterval(loadRewardQueue, 30000);
+    const onVis = () => { if (document.visibilityState === 'visible') loadRewardQueue(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
+  }, [loadRewardQueue]);
+
+  // 🆕 글로벌 큐 항목 업데이트 헬퍼
+  const patchRewardQueue = async (queueId, patch) => {
+    try {
+      if (typeof window === 'undefined' || !window.storage) return;
+      const r = await window.storage.get('paran:ticket-requests');
+      let list = r?.value ? JSON.parse(r.value) : [];
+      list = list.map(q => q.id === queueId ? { ...q, ...patch } : q);
+      const json = JSON.stringify(list);
+      try { localStorage.setItem('paran:ticket-requests', json); } catch (e) {}
+      await window.storage.set('paran:ticket-requests', json);
+      setRewardQueue(list.filter(q => q.source === 'milestone'));
+    } catch (e) { console.log('보상 큐 업데이트 실패:', e); }
+  };
+
+  // 🆕 보상 사용 승인 — 숙제/재시험은 보고서 세션에 면제 적용
+  const approveRewardUse = async (s, queueItem) => {
+    const resolvedAt = new Date().toISOString();
+    await patchRewardQueue(queueItem.id, { status: 'approved', resolvedAt });
+    // 숙제/재시험 면제권은 해당 날짜 세션에 면제 플래그 기록
+    if (queueItem.type === 'homework' || queueItem.type === 'retest') {
+      try {
+        const reportKey = `paran:report:${s.name}`;
+        let rd = null;
+        if (window.storage) { const r = await window.storage.get(reportKey, true); if (r?.value) rd = JSON.parse(r.value); }
+        if (!rd) { const l = localStorage.getItem(reportKey); if (l) rd = JSON.parse(l); }
+        if (rd && Array.isArray(rd.sessions)) {
+          const exemptField = queueItem.type === 'homework' ? 'homeworkExempt' : 'testExempt';
+          const reasonField = queueItem.type === 'homework' ? 'homeworkExemptReason' : 'testExemptReason';
+          const reasonText = (queueItem.type === 'homework' ? '🎫 숙제 면제권' : '🛡️ 재시험 면제권') + ' 승인 (탑 보상)';
+          let modified = false;
+          rd.sessions = rd.sessions.map(sess => (sess.date === queueItem.sessionDate && !sess[exemptField]) ? (modified = true, { ...sess, [exemptField]: true, [reasonField]: reasonText }) : sess);
+          if (modified) {
+            const json = JSON.stringify(rd);
+            try { localStorage.setItem(reportKey, json); localStorage.setItem(`report:${s.name}`, json); } catch (e) {}
+            if (window.storage) { try { await window.storage.set(reportKey, json, true); await window.storage.set(`report:${s.name}`, json, true); } catch (e) {} }
+          }
+        }
+      } catch (e) { console.log('보상 면제 적용 오류:', e); }
+    }
+    alert(`✅ ${s.name} 학생의 ${queueItem.rewardName} 사용을 승인했습니다.`);
+  };
+
+  // 🆕 보상 사용 거부 — 보상 복원(available) + 차감 층수 환급
+  const denyRewardUse = async (s, queueItem) => {
+    if (!window.confirm(`${s.name} 학생의 ${queueItem.rewardName} 사용을 거부하시겠어요?\n보상이 보관함으로 복원되고 차감된 층수(-${queueItem.floorCost})도 되돌아갑니다.`)) return;
+    const resolvedAt = new Date().toISOString();
+    const restoredRewards = (s.tower?.rewards || []).map(r => r.id === queueItem.rewardId ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r);
+    const updated = students.map(x => x.id === s.id ? { ...x, tower: { ...(x.tower || {}), rewards: restoredRewards } } : x);
+    saveStudents(updated);
+    await patchRewardQueue(queueItem.id, { status: 'denied', resolvedAt });
+    alert(`❌ ${s.name} 학생의 보상 사용을 거부했습니다. 보상과 층수가 복원되었습니다.`);
+  };
 
   // ★ 뒤로가기: 학생 선택 → 목록
   useBackButton('gamif-student', () => {
@@ -29847,8 +32814,8 @@ function GamificationTab({ students, saveStudents }) {
     let towerUpdate = student.tower || {};
     if (result.reportData) {
       const towerResult = calculateTowerFloor(result.reportData, student);
-      // ★ 항상 현재 계산된 값으로 (4월 이전 데이터 잔여 방지)
-      towerUpdate = { ...towerUpdate, highestFloor: towerResult.floor, currentFloor: towerResult.floor, lastUpdated: new Date().toISOString(), breakdown: towerResult.breakdown, defenseStatus: towerResult.defenseStatus, milestones: towerResult.milestones };
+      // ★ 최고 기록은 절대 떨어지지 않음 (Math.max 유지)
+      towerUpdate = { ...towerUpdate, highestFloor: Math.max(towerResult.floor, student.tower?.highestFloor || 0), currentFloor: towerResult.floor, lastUpdated: new Date().toISOString(), breakdown: towerResult.breakdown, defenseStatus: towerResult.defenseStatus, milestones: towerResult.milestones };
     }
 
     return {
@@ -30014,6 +32981,227 @@ function GamificationTab({ students, saveStudents }) {
 
       {/* ========== 🏰 몰입의 탑 뷰 ========== */}
       {gamifView === 'tower' && (<>
+        {/* 🆕 🌱 학생별 몰입의 나무 + 🎁 미스터리 박스 현황 패널 */}
+        {(() => {
+          const activeStudents = students.filter(s => s.status !== 'graduated');
+          const today = new Date().toISOString().slice(0, 10);
+          // 🆕 물방울 선물 핸들러 (id 실패 시 이름 매칭 + 즉시 캐시 갱신)
+          //    ⚠️ GamificationTab은 loggedInTeacher를 prop으로 받지 않으므로 참조 금지 (ReferenceError로 핸들러 중단됨)
+          const giftWater = (studentObj, amount, reason) => {
+            const tree = studentObj.tower?.tree || {};
+            const newTree = {
+              ...tree,
+              plantedAt: tree.plantedAt || new Date().toISOString(),
+              waterCount: Math.round(((tree.waterCount || 0) + amount) * 10) / 10,
+              lastWateredAt: new Date().toISOString(),
+              giftHistory: [...(tree.giftHistory || []), { amount, reason: reason || '', date: new Date().toISOString(), from: '선생님' }].slice(-30),
+            };
+            // 시들기 회복 (선물이므로 태도 오버라이드도 해제)
+            if (tree.lastAttitudeAvg && tree.lastAttitudeAvg <= 2.5) {
+              newTree.lastAttitudeAvg = null;
+              newTree.lastAttitudeLabel = null;
+            }
+            // 🆕 id 매칭 실패 시 이름으로도 매칭 (중복 정리로 id가 바뀐 경우 대비)
+            const matchesTarget = (s) => s.id === studentObj.id || (s.name && s.name === studentObj.name);
+            let touched = false;
+            const updated = students.map(s => {
+              if (matchesTarget(s)) { touched = true; return { ...s, tower: { ...(s.tower || {}), tree: newTree } }; }
+              return s;
+            });
+            if (!touched) { alert('학생 레코드를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.'); return; }
+            // 🆕 전역 캐시도 즉시 갱신 → 다음 저장/폴링이 stale 값으로 되돌리지 않도록
+            try {
+              if (window.__paranStudents) {
+                window.__paranStudents = window.__paranStudents.map(s => matchesTarget(s) ? { ...s, tower: { ...(s.tower || {}), tree: newTree } } : s);
+              }
+            } catch (e) {}
+            saveStudents(updated);
+          };
+          return (
+            <div className="bg-gradient-to-br from-emerald-50 to-purple-50 border-2 border-emerald-300 rounded-2xl p-4 shadow">
+              <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                <h3 className="font-black text-emerald-900 text-sm flex items-center gap-2">🌱 학생별 나무 + 🎁 박스 현황 — {activeStudents.length}명</h3>
+                <span className="text-[10px] bg-white text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-200">🎁 물방울 선물 가능</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-96 overflow-y-auto pr-1">
+                {activeStudents.slice().sort((a, b) => (b.tower?.tree?.waterCount || 0) - (a.tower?.tree?.waterCount || 0)).map(s => {
+                  const treeState = getTreeState(s);
+                  const box = s.tower?.mysteryBox || {};
+                  const openedToday = box.lastOpenedDate === today;
+                  const cardCount = new Set((box.collection?.cards || []).map(c => c.id)).size;
+                  const wiltBadge = { seed: '🌱 시작', healthy: '💚 건강', thirsty: '💧 목마름', wilting: '😢 시듦', dying: '💀 위험' }[treeState.wiltState];
+                  const wiltColor = { seed: 'bg-emerald-100 text-emerald-700', healthy: 'bg-green-100 text-green-700', thirsty: 'bg-yellow-100 text-yellow-700', wilting: 'bg-orange-100 text-orange-700', dying: 'bg-red-100 text-red-700' }[treeState.wiltState];
+                  return (
+                    <div key={s.id} className="bg-white rounded-lg p-2.5 border border-emerald-100 hover:border-emerald-300 transition-all">
+                      <div className="flex items-center justify-between mb-1">
+                        <p className="font-bold text-gray-800 text-xs truncate">{s.name}</p>
+                        <span className="text-[9px] text-gray-500">{s.className || ''}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 items-stretch">
+                        {/* 나무 상태 */}
+                        <div className="bg-emerald-50 rounded p-1.5 text-center border border-emerald-100">
+                          <p className="text-2xl leading-none">{treeState.wiltState === 'dying' ? '💀' : treeState.stage.emoji}</p>
+                          <p className="text-[9px] font-bold text-emerald-800 mt-0.5">{treeState.stage.name}</p>
+                          <p className="text-[8px] text-emerald-600">💧 {treeState.waters}회</p>
+                          <span className={`text-[8px] px-1 py-0.5 rounded ${wiltColor} font-bold mt-0.5 inline-block`}>{wiltBadge}</span>
+                          {(treeState.gardenCount || 0) > 0 && <p className="text-[8px] text-amber-600 mt-0.5">🏆 정원 {treeState.gardenCount}</p>}
+                          {treeState.attitudeAvg && (
+                            <p className="text-[8px] text-purple-600 mt-0.5">🎯 태도 {treeState.attitudeAvg.toFixed(1)}</p>
+                          )}
+                        </div>
+                        {/* 박스 상태 */}
+                        <div className={`rounded p-1.5 text-center border ${openedToday ? 'bg-gray-50 border-gray-200' : 'bg-purple-50 border-purple-200'}`}>
+                          <p className="text-2xl leading-none">{openedToday ? '📦✅' : '📦'}</p>
+                          <p className="text-[9px] font-bold text-purple-800 mt-0.5">{openedToday ? '오늘 오픈' : '미오픈'}</p>
+                          <p className="text-[8px] text-purple-600">누적 {box.totalOpens || 0}회</p>
+                          <p className="text-[8px] text-purple-600">🃏 {cardCount}/10</p>
+                          {cardCount >= 10 && <p className="text-[8px] text-amber-600 mt-0.5">🏆 세트!</p>}
+                        </div>
+                      </div>
+                      {/* 🆕 물방울 선물 버튼 */}
+                      <div className="mt-1.5 grid grid-cols-4 gap-1">
+                        {[1, 3, 5, 10].map(amt => (
+                          <button key={amt}
+                            onClick={() => {
+                              const reason = window.prompt(`${s.name} 학생에게 물 ${amt}방울 선물합니다.\n\n선물 이유 (선택, 학생에게 표시됨):`, '수고 많았어요!') ?? null;
+                              if (reason === null) return; // 취소
+                              giftWater(s, amt, reason);
+                            }}
+                            className="text-[10px] bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-500 hover:to-blue-600 text-white font-bold py-1 rounded shadow-sm active:scale-95 transition-all">
+                            💧+{amt}
+                          </button>
+                        ))}
+                      </div>
+                      {/* 최근 선물 이력 */}
+                      {(() => {
+                        const gifts = s.tower?.tree?.giftHistory || [];
+                        if (gifts.length === 0) return null;
+                        return (
+                          <p className="text-[9px] text-cyan-700 mt-1 text-center">
+                            🎁 총 {gifts.length}회 선물 · 마지막: {gifts[gifts.length - 1].amount}💧
+                          </p>
+                        );
+                      })()}
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-emerald-700 mt-2">💡 물방울 선물: 학생 공부·태도 우수 시 즉시 격려 → 나무가 자라고 시들기도 회복돼요!</p>
+            </div>
+          );
+        })()}
+
+        {/* 🆕 🎁 학생별 보상 사용 기록 패널 */}
+        {(() => {
+          const allUsage = [];
+          students.forEach(s => {
+            (s.tower?.rewards || []).filter(r => r.status === 'used').forEach(r => {
+              allUsage.push({ student: s, reward: r });
+            });
+          });
+          allUsage.sort((a, b) => new Date(b.reward.usedAt || 0) - new Date(a.reward.usedAt || 0));
+          if (allUsage.length === 0) return null;
+          return (
+            <div className="bg-gradient-to-br from-amber-50 to-orange-50 border-2 border-amber-300 rounded-2xl p-4 shadow">
+              <h3 className="font-black text-amber-900 text-sm mb-3 flex items-center gap-2">
+                🎁 학생 보상 사용 기록 — 총 {allUsage.length}건
+                <span className="text-[10px] bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full font-normal">최신순</span>
+              </h3>
+              <div className="space-y-1.5 max-h-80 overflow-y-auto">
+                {allUsage.slice(0, 30).map(({ student: s, reward: r }, idx) => (
+                  <div key={`${s.id}-${r.id}-${idx}`} className="bg-white rounded-lg p-2.5 flex items-center justify-between gap-2 border border-amber-100">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="text-xl flex-shrink-0">{r.icon}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-sm text-gray-800 truncate">
+                          {s.name} <span className="text-amber-700">·</span> {r.typeName}
+                        </p>
+                        <p className="text-[10px] text-gray-500">
+                          {r.earnedFromMilestone}층 보상 · -{r.floorCost}층 · {r.usedAt ? new Date(r.usedAt).toLocaleString('ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '날짜 없음'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="bg-rose-100 text-rose-700 px-2 py-0.5 rounded text-[10px] font-bold flex-shrink-0">-{r.floorCost}층</span>
+                  </div>
+                ))}
+                {allUsage.length > 30 && <p className="text-[10px] text-amber-700 text-center mt-1">+{allUsage.length - 30}건 더 있음</p>}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 🆕 ⚠️ 페널티 승인 대기 패널 (3회+ 미통과 → 30문제, 5회+ → 보충) */}
+        {(() => {
+          const pendingList = [];
+          students.forEach(s => {
+            (s.tower?.pendingPenalties || []).filter(p => p.status === 'pending').forEach(p => pendingList.push({ student: s, penalty: p }));
+          });
+          if (pendingList.length === 0) return null;
+          return (
+            <div className="bg-gradient-to-br from-rose-50 to-amber-50 border-2 border-rose-300 rounded-2xl p-4 shadow">
+              <h3 className="font-black text-rose-900 text-sm mb-3 flex items-center gap-2">
+                ⚠️ 페널티 승인 대기 — {pendingList.length}건
+                <span className="text-[10px] bg-rose-200 text-rose-800 px-2 py-0.5 rounded-full font-normal">선생님 확인 필요</span>
+              </h3>
+              <div className="space-y-2 max-h-80 overflow-y-auto">
+                {pendingList.map(({ student: s, penalty: p }, idx) => {
+                  const today = new Date().toISOString().slice(0, 10);
+                  const isPastDue = p.sessionDate && p.sessionDate < today;
+                  return (
+                  <div key={`${s.id}-${idx}`} className={`bg-white rounded-lg p-3 border-l-4 ${p.type === 'remedial' ? 'border-amber-500' : 'border-rose-500'} flex items-center justify-between gap-2 flex-wrap`}>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-gray-800 text-sm flex items-center gap-1.5 flex-wrap">
+                        <span className="text-base">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
+                        <span>{s.name}</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${p.type === 'remedial' ? 'bg-amber-200 text-amber-800' : 'bg-rose-200 text-rose-800'}`}>
+                          {p.type === 'remedial' ? '보충 안내' : '벌칙 30문제'}
+                        </span>
+                        {isPastDue && <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-200 text-gray-700 font-bold">📅 지난 날짜</span>}
+                      </p>
+                      <p className="text-xs text-gray-600 mt-0.5">
+                        {p.consecutiveCount}회 연속 미통과 · {p.sessionDate} · {p.testType}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button
+                        onClick={() => {
+                          const newPenalties = (s.tower?.pendingPenalties || []).map(pp =>
+                            pp.type === p.type && pp.sessionDate === p.sessionDate
+                              ? { ...pp, status: 'given', approvedDate: new Date().toISOString() }
+                              : pp
+                          );
+                          const updated = students.map(ss => ss.id === s.id ? { ...ss, tower: { ...(ss.tower || {}), pendingPenalties: newPenalties } } : ss);
+                          saveStudents(updated);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white shadow-sm transition-all ${p.type === 'remedial' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-rose-600 hover:bg-rose-700'}`}
+                      >
+                        {p.type === 'remedial' ? '✓ 보충 확인' : '✓ 30문제 부여 완료'}
+                      </button>
+                      {/* 🆕 지난 날짜만 삭제 가능 — 삭제 시 학생·학부모 페이지에서도 즉시 사라짐 */}
+                      {isPastDue && (
+                        <button
+                          onClick={() => {
+                            if (!window.confirm(`${s.name}의 이 페널티를 삭제하시겠어요?\n(${p.sessionDate} · ${p.type === 'remedial' ? '보충 안내' : '벌칙 30문제'})\n\n학생·학부모 페이지에서도 즉시 사라집니다.`)) return;
+                            const newPenalties = (s.tower?.pendingPenalties || []).filter(pp =>
+                              !(pp.type === p.type && pp.sessionDate === p.sessionDate)
+                            );
+                            const updated = students.map(ss => ss.id === s.id ? { ...ss, tower: { ...(ss.tower || {}), pendingPenalties: newPenalties } } : ss);
+                            saveStudents(updated);
+                          }}
+                          className="px-2 py-1.5 rounded-lg text-xs font-bold text-gray-700 bg-gray-200 hover:bg-gray-300 border border-gray-300 transition-all"
+                          title="지난 날짜 페널티 삭제"
+                        >🗑️ 삭제</button>
+                      )}
+                    </div>
+                  </div>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-rose-700 mt-2">💡 승인 시 학생·학부모 페이지에 "부여됨" 으로 표시. 지난 날짜는 🗑️ 삭제 가능 (학생·학부모 페이지에서 사라짐)</p>
+            </div>
+          );
+        })()}
+
         {/* 탑 히어로 헤더 */}
         <div className="bg-gradient-to-b from-indigo-900 via-indigo-800 to-purple-900 rounded-2xl p-6 text-white relative overflow-hidden">
           <div className="absolute top-0 right-0 text-[120px] opacity-5 leading-none">🏰</div>
@@ -31947,13 +35135,27 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     if (!silent) setRefreshing(false);
   };
 
-  // 마운트 시 + 30초마다 자동 폴링 (조용히)
+  // 🆕 경량 폴링 — 글로벌 신청함만 빠르게 읽음 (새 신청은 여기 즉시 뜨므로 무거운 병합 불필요)
+  const fetchGlobalOnly = async () => {
+    try {
+      if (typeof window !== 'undefined' && window.storage) {
+        const r = await window.storage.get('paran:ticket-requests');
+        if (r?.value) {
+          const list = JSON.parse(r.value);
+          if (Array.isArray(list)) setGlobalRequests(list);
+        }
+      }
+    } catch (e) {}
+  };
+
+  // 마운트 시 전체 병합 1회 + 경량 폴링(8초, 새 신청 감지) + 전체 병합(60초)
   useEffect(() => {
     fetchFresh(true);
-    const interval = setInterval(() => fetchFresh(true), 30000);
-    const onVisible = () => { if (document.visibilityState === 'visible') fetchFresh(true); };
+    const fastInterval = setInterval(fetchGlobalOnly, 8000);      // 🆕 8초 경량 — 새 신청 최대 8초 내 표시
+    const fullInterval = setInterval(() => fetchFresh(true), 60000); // 전체 병합은 60초로 완화 (부하 감소)
+    const onVisible = () => { if (document.visibilityState === 'visible') { fetchGlobalOnly(); fetchFresh(true); } };
     document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
+    return () => { clearInterval(fastInterval); clearInterval(fullInterval); document.removeEventListener('visibilitychange', onVisible); };
     // eslint-disable-next-line
   }, []);
 
@@ -32028,10 +35230,51 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     } catch (e) { console.log('글로벌 신청함 업데이트 오류:', e); }
   };
 
+  // 🆕 처리 전 최신 상태 재확인 (멱등 가드) — 이미 승인/거절/취소된 요청의 중복 처리 차단
+  //    반환: 'pending'(처리 가능) | 'resolved'(이미 처리됨) | 'cancelled'(학생이 취소함)
+  const checkRequestFreshStatus = async (req) => {
+    try {
+      if (typeof window === 'undefined' || !window.storage) return 'pending';
+      // 1) 학생 개인 문서 (가장 신뢰성 높은 채널)
+      try {
+        const r = await window.storage.get('paran:tickets:' + req.student?.name);
+        if (r?.value) {
+          const doc = JSON.parse(r.value);
+          const found = (doc.ticketRequests || []).find(x => x.id === req.id);
+          if (found && (found.status === 'approved' || found.status === 'denied')) return 'resolved';
+          if (found && found.status === 'cancelled') return 'cancelled';
+        }
+      } catch (e) {}
+      // 2) 글로벌 신청함 — 요청이 사라졌으면 학생이 취소한 것
+      try {
+        const g = await window.storage.get('paran:ticket-requests');
+        if (g?.value) {
+          const list = JSON.parse(g.value);
+          const found = list.find(x => x.id === req.id);
+          if (found && (found.status === 'approved' || found.status === 'denied')) return 'resolved';
+          if (!found || found.status === 'cancelled') return 'cancelled';
+        }
+      } catch (e) {}
+    } catch (e) {}
+    return 'pending';
+  };
+
   const handleApprove = async (req) => {
     if (isReadOnly) { alert('읽기 전용 모드입니다.'); return; }
     const st = req.student;
     const reqId = req.id;
+    // 🆕 멱등 가드 — 다른 선생님/탭이 이미 처리했거나 학생이 취소한 경우 중단
+    const freshStatus = await checkRequestFreshStatus(req);
+    if (freshStatus === 'resolved') {
+      alert('⚠️ 이미 처리된 신청입니다. 목록을 새로고침합니다.');
+      fetchFresh(true);
+      return;
+    }
+    if (freshStatus === 'cancelled') {
+      alert('⚠️ 학생이 이미 취소한 신청입니다. 목록을 새로고침합니다.');
+      fetchFresh(true);
+      return;
+    }
     const resolvedAt = new Date().toISOString();
     const newRequests = (st.tower?.ticketRequests || []).map(r =>
       r.id === reqId ? { ...r, status: 'approved', resolvedAt } : r
@@ -32042,9 +35285,36 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     saveStudents(updatedStudents);
     // 글로벌 신청함도 갱신 (다른 기기/세션 동기화)
     await updateGlobalRequest(reqId, { status: 'approved', resolvedAt, type: req.type, sessionDate: req.sessionDate, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt, reason: req.reason });
+    // ★ 학생 본인 doc (paran:tickets:{이름})도 동기화 — 학생이 본인 doc로 덮어쓰며 pending이 부활하는 버그 차단
+    try {
+      if (typeof window !== 'undefined' && window.storage) {
+        const PS_KEY = 'paran:tickets:' + st.name;
+        let payload = null;
+        try {
+          const r = await window.storage.get(PS_KEY);
+          if (r?.value) payload = JSON.parse(r.value);
+        } catch (e) {}
+        const baseRequests = (payload?.ticketRequests || st.tower?.ticketRequests || []);
+        const syncedRequests = baseRequests.map(r =>
+          r.id === reqId ? { ...r, status: 'approved', resolvedAt } : r
+        );
+        // 누락된 요청이면 추가
+        if (!syncedRequests.some(r => r.id === reqId)) {
+          syncedRequests.push({ id: reqId, type: req.type, sessionDate: req.sessionDate, status: 'approved', resolvedAt, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt, reason: req.reason });
+        }
+        const newPayload = {
+          studentId: st.id,
+          studentName: st.name,
+          tickets: payload?.tickets || st.tower?.tickets || { homework: 0, retest: 0 },
+          ticketRequests: syncedRequests,
+          updatedAt: new Date().toISOString(),
+        };
+        await window.storage.set(PS_KEY, JSON.stringify(newPayload));
+      }
+    } catch (e) { console.log('per-student ticket 동기화 오류:', e); }
 
-    // 숙제 면제권 승인 시 → 해당 날짜 세션의 homeworkExempt를 true로 (학습 보고서 자동 반영)
-    if (req.type === 'homework') {
+    // 🎯 숙제 / 🛡️ 재시험 면제권 승인 시 → 해당 날짜 세션에 표시 (학습 보고서 자동 반영 + 몰입의 탑 패널티 면제)
+    if (req.type === 'homework' || req.type === 'retest') {
       try {
         const reportKey = `paran:report:${st.name}`;
         let reportData = null;
@@ -32058,10 +35328,13 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
         }
         if (reportData && Array.isArray(reportData.sessions)) {
           let modified = false;
+          const exemptField = req.type === 'homework' ? 'homeworkExempt' : 'testExempt';
+          const reasonField = req.type === 'homework' ? 'homeworkExemptReason' : 'testExemptReason';
+          const reasonText = (req.type === 'homework' ? '🎫 숙제 면제권' : '🛡️ 재시험 면제권') + ' 승인 (' + new Date().toISOString().slice(0, 10) + ')';
           reportData.sessions = reportData.sessions.map(s => {
-            if (s.date === req.sessionDate && !s.homeworkExempt) {
+            if (s.date === req.sessionDate && !s[exemptField]) {
               modified = true;
-              return { ...s, homeworkExempt: true, homeworkExemptReason: '🎫 면제권 승인 (' + new Date().toISOString().slice(0, 10) + ')' };
+              return { ...s, [exemptField]: true, [reasonField]: reasonText };
             }
             return s;
           });
@@ -32092,6 +35365,20 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     const st = req.student;
     const resolvedAt = new Date().toISOString();
     const resolvedNote = denyReason.trim() || '사유 미기재';
+    // 🆕 마일스톤 보상 사용 거절 → 티켓 환원 대신 보상 복원 (사용 취소 + 층수 환급)
+    if (req.source === 'milestone' && req.rewardId) {
+      const restoredRewards = (st.tower?.rewards || []).map(r =>
+        r.id === req.rewardId ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r
+      );
+      const updatedStudentsM = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, rewards: restoredRewards } } : s);
+      setFreshStudents(updatedStudentsM);
+      saveStudents(updatedStudentsM);
+      await updateGlobalRequest(req.id, { status: 'denied', resolvedAt, resolvedNote, type: req.type, sessionDate: req.sessionDate, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt, reason: req.reason, source: 'milestone', rewardId: req.rewardId });
+      setDenyModal(null);
+      setDenyReason('');
+      alert(`❌ ${st.name} 학생의 보상 사용을 거절했습니다.\n보상이 보관함으로 복원되고 차감된 층수도 되돌아갑니다.`);
+      return;
+    }
     // 거절 시 보유 잔액 환원
     const curTickets = st.tower?.tickets || { homework: 0, retest: 0 };
     const restored = { ...curTickets, [req.type]: (curTickets[req.type] || 0) + 1 };
@@ -32103,6 +35390,29 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     saveStudents(updatedStudents);
     // 글로벌 신청함도 갱신
     await updateGlobalRequest(req.id, { status: 'denied', resolvedAt, resolvedNote, type: req.type, sessionDate: req.sessionDate, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt, reason: req.reason });
+    // ★ 학생 본인 doc도 동기화 — 거절 상태가 학생 doc로 덮어쓰며 부활하는 것 차단
+    try {
+      if (typeof window !== 'undefined' && window.storage) {
+        const PS_KEY = 'paran:tickets:' + st.name;
+        let payload = null;
+        try {
+          const r = await window.storage.get(PS_KEY);
+          if (r?.value) payload = JSON.parse(r.value);
+        } catch (e) {}
+        const baseRequests = (payload?.ticketRequests || st.tower?.ticketRequests || []);
+        const syncedRequests = baseRequests.map(r =>
+          r.id === req.id ? { ...r, status: 'denied', resolvedAt, resolvedNote } : r
+        );
+        const newPayload = {
+          studentId: st.id,
+          studentName: st.name,
+          tickets: restored,
+          ticketRequests: syncedRequests,
+          updatedAt: new Date().toISOString(),
+        };
+        await window.storage.set(PS_KEY, JSON.stringify(newPayload));
+      }
+    } catch (e) { console.log('per-student ticket 거절 동기화 오류:', e); }
     setDenyModal(null);
     setDenyReason('');
     alert(`❌ ${st.name} 학생의 신청을 거절했습니다. 면제권은 학생에게 환원되었습니다.`);
@@ -32175,9 +35485,13 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
                   <div className="flex items-center gap-2 flex-wrap mb-1">
                     <span className="font-bold text-gray-800">{req.student.name}</span>
                     <span className="text-[11px] text-gray-500">{req.student.className || ''} {req.student.grade || ''}</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${req.type === 'homework' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
-                      {req.type === 'homework' ? '🎯 숙제 면제권' : '🛡️ 재시험 면제권'}
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${req.type === 'homework' ? 'bg-blue-100 text-blue-700' : req.type === 'retest' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'}`}>
+                      {req.type === 'homework' ? '🎯 숙제 면제권' : req.type === 'retest' ? '🛡️ 재시험 면제권' : `${req.rewardIcon || '🎁'} ${req.rewardName || '마일스톤 보상'}`}
                     </span>
+                    {/* 🆕 마일스톤 보상 사용 표시 */}
+                    {req.source === 'milestone' && (
+                      <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-full text-[11px] font-bold">🏰 탑 보상 사용 (-{req.floorCost}층)</span>
+                    )}
                     {req.status === 'pending' && <span className="px-2 py-0.5 bg-orange-100 text-orange-700 rounded-full text-[11px] font-bold">⏳ 대기</span>}
                     {req.status === 'approved' && <span className="px-2 py-0.5 bg-green-100 text-green-700 rounded-full text-[11px] font-bold">✅ 승인</span>}
                     {req.status === 'denied' && <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded-full text-[11px] font-bold">❌ 거절</span>}
@@ -32205,7 +35519,7 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
           <div className="bg-white rounded-2xl w-full max-w-sm p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="font-bold text-lg mb-3">❌ 면제권 신청 거절</h3>
             <p className="text-sm text-gray-600 mb-3">
-              <strong>{denyModal.request.student.name}</strong> 학생의 {denyModal.request.type === 'homework' ? '🎯 숙제' : '🛡️ 재시험'} 면제권 신청을 거절합니다. 면제권은 학생 보유함으로 환원됩니다.
+              <strong>{denyModal.request.student.name}</strong> 학생의 {denyModal.request.source === 'milestone' ? `${denyModal.request.rewardIcon || '🎁'} ${denyModal.request.rewardName || '마일스톤 보상'} 사용을 거절합니다. 보상이 보관함으로 복원되고 차감된 층수도 되돌아갑니다.` : `${denyModal.request.type === 'homework' ? '🎯 숙제' : '🛡️ 재시험'} 면제권 신청을 거절합니다. 면제권은 학생 보유함으로 환원됩니다.`}
             </p>
             <label className="block text-xs font-bold text-gray-600 mb-1">거절 사유 (학생에게 표시됨)</label>
             <textarea value={denyReason} onChange={e => setDenyReason(e.target.value)} rows={3}
@@ -38169,27 +41483,58 @@ function HomeworkTab({ students, saveStudents }) {
       const result = await window.storage.get(`report:${studentName.trim()}`, true);
       if (result && result.value) {
         const reportData = typeof result.value === 'string' ? JSON.parse(result.value) : result.value;
-        
+
         if (reportData.sessions && reportData.sessions[sessionIdx]) {
           const newSessions = [...reportData.sessions];
           const session = newSessions[sessionIdx];
-          
+
           if (session.assignments) {
-            session.assignments = session.assignments.map(a => 
-              a.id === assignmentId ? { ...a, completed: !a.completed } : a
-            );
+            // 🆕 completedAt도 함께 기록해 학생/학부모 화면과 동기화
+            let toggledAssignment = null;
+            session.assignments = session.assignments.map(a => {
+              if (a.id !== assignmentId) return a;
+              const newCompleted = !a.completed;
+              const upd = { ...a, completed: newCompleted, completedAt: newCompleted ? new Date().toISOString() : null };
+              toggledAssignment = upd;
+              return upd;
+            });
             newSessions[sessionIdx] = session;
-            
+
             const newReportData = { ...reportData, sessions: newSessions };
             await window.storage.set(`report:${studentName.trim()}`, JSON.stringify(newReportData, true));
             await window.storage.set(`paran:report:${studentName.trim()}`, JSON.stringify(newReportData, true));
+
+            // 🆕 크로스 소스 동기화 — 같은 학생의 student.homework에 매칭되는 항목도 함께 갱신
+            //    (제목·마감일이 일치하면 완료 상태를 함께 반영해 학생 페이지 기한 초과 오표시 방지)
+            if (toggledAssignment) {
+              const tb = toggledAssignment.textbook === '기타' ? toggledAssignment.customTextbook : toggledAssignment.textbook;
+              const asgTitle = `${tb || ''} ${toggledAssignment.pages || ''}`.trim();
+              const asgDueDate = toggledAssignment.dueDate || session.date;
+              const normalizeTitle = (t) => (t || '').toString().toLowerCase().replace(/[\s\-~\.\:_,]+/g, '');
+              const asgKey = normalizeTitle(asgTitle);
+              const updStudents = students.map(s => {
+                if (s.name !== studentName.trim()) return s;
+                const homework = s.homework || [];
+                let touched = false;
+                const newHomework = homework.map(hw => {
+                  const hwKey = normalizeTitle(hw.title || '');
+                  if (hwKey === asgKey && (hw.dueDate || '') === asgDueDate) {
+                    touched = true;
+                    return { ...hw, completed: toggledAssignment.completed, completedAt: toggledAssignment.completedAt };
+                  }
+                  return hw;
+                });
+                return touched ? { ...s, homework: newHomework } : s;
+              });
+              if (typeof saveStudents === 'function') saveStudents(updStudents);
+            }
 
             // 로컬 상태 업데이트
             setReportAssignments(prev => {
               const studentAssignments = prev[studentName] || [];
               return {
                 ...prev,
-                [studentName]: studentAssignments.map(a => 
+                [studentName]: studentAssignments.map(a =>
                   a.id === assignmentId ? { ...a, completed: !a.completed } : a
                 )
               };
@@ -38232,16 +41577,58 @@ function HomeworkTab({ students, saveStudents }) {
   };
 
   // 일반 숙제 완료 처리
-  const toggleHomeworkComplete = (studentId, homeworkId) => {
+  const toggleHomeworkComplete = async (studentId, homeworkId) => {
+    // 🆕 과제 완료 상태 판정 (문자열/불리언 모두 지원)
+    const isCompletedStatus = (v) => v === true || v === 'completed';
+    // 🆕 크로스 소스 동기화 대상 정보 찾기
+    const targetStudent = students.find(s => s.id === studentId);
+    const targetHw = targetStudent?.homework?.find(h => h.id === homeworkId);
+    const willComplete = targetHw ? !isCompletedStatus(targetHw.completed) : true;
+    const nowIso = willComplete ? new Date().toISOString() : null;
+
     const newStudents = students.map(s => {
       if (s.id === studentId) {
-        const newHomework = (s.homework || []).map(hw => 
-          hw.id === homeworkId ? { ...hw, completed: !hw.completed, completedAt: !hw.completed ? new Date().toISOString() : null } : hw
+        const newHomework = (s.homework || []).map(hw =>
+          hw.id === homeworkId ? { ...hw, completed: willComplete, completedAt: nowIso } : hw
         );
         return { ...s, homework: newHomework };
       }
       return s;
     });
+
+    // 🆕 reportData(session.assignments)에도 같은 제목·마감일 항목이 있으면 함께 동기화
+    if (targetStudent && targetHw && window.storage) {
+      try {
+        const nameKey = targetStudent.name?.trim();
+        if (nameKey) {
+          const r = await window.storage.get(`report:${nameKey}`, true);
+          if (r?.value) {
+            const rd = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+            const normalizeTitle = (t) => (t || '').toString().toLowerCase().replace(/[\s\-~\.\:_,]+/g, '');
+            const hwKey = normalizeTitle(targetHw.title || '');
+            const hwDue = targetHw.dueDate || '';
+            let touched = false;
+            const newSessions = (rd.sessions || []).map(sess => {
+              const newAssignments = (sess.assignments || []).map(a => {
+                const tb = a.textbook === '기타' ? a.customTextbook : a.textbook;
+                const aTitle = `${tb || ''} ${a.pages || ''}`.trim();
+                if (normalizeTitle(aTitle) === hwKey && (a.dueDate || sess.date || '') === hwDue) {
+                  touched = true;
+                  return { ...a, completed: willComplete, completedAt: nowIso };
+                }
+                return a;
+              });
+              return sess.assignments ? { ...sess, assignments: newAssignments } : sess;
+            });
+            if (touched) {
+              const newRd = { ...rd, sessions: newSessions };
+              await window.storage.set(`report:${nameKey}`, JSON.stringify(newRd), true);
+              await window.storage.set(`paran:report:${nameKey}`, JSON.stringify(newRd), true);
+            }
+          }
+        }
+      } catch (e) { console.log('보고서 크로스 동기화 실패:', e); }
+    }
     saveStudents(newStudents);
   };
 
@@ -38922,7 +42309,8 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
         schoolScores: Array.isArray(s.schoolScores) ? s.schoolScores.map(x => ({ ...x })) : [],
       };
     });
-    saveStudents(newStudents);
+    // ★ 학생 정보 수정 폼에서는 명시적으로 빈 값을 허용 (사용자가 의도적으로 연락처를 지울 수 있음)
+    saveStudents(newStudents, { allowEmptyContacts: true });
     setEditingStudent(null);
   };
 
@@ -40854,30 +44242,98 @@ function WrongProblemBankTab({ students, saveStudents }) {
 }
 
 // ========== 알림장/공지사항 탭 ==========
-function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:notices' }) {
+function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:notices', readonlyKeys = [] }) {
   const [notices, setNotices] = useState([]);
+  const [readonlyNotices, setReadonlyNotices] = useState([]); // 🆕 다른 권한에서 작성한 읽기 전용 공지
   const [showForm, setShowForm] = useState(false);
+  const [expandedRsvp, setExpandedRsvp] = useState(null); // 펼친 응답 카드 ID
+  const [uploadingFile, setUploadingFile] = useState(false); // 🆕 파일 업로드 중
   const [newNotice, setNewNotice] = useState({
     type: 'all',
     targetClass: '',
     targetStudent: '',
     title: '',
     content: '',
-    important: false
+    important: false,
+    rsvpEnabled: false,    // 🆕 학부모 설명회 — 참석/불참석 응답 받기
+    eventDate: '',         // 🆕 행사 날짜
+    eventLocation: '',     // 🆕 행사 장소
+    attachments: [],       // 🆕 첨부 파일: [{ name, type, size, data (base64), isImage }]
   });
+
+  // 🆕 파일 업로드 처리 — base64 변환 + 크기 제한
+  const MAX_FILE_SIZE = 500 * 1024; // 단일 파일 500KB
+  const MAX_TOTAL_SIZE = 800 * 1024; // 전체 첨부 800KB (Firestore 1MB 제한 대비)
+  const handleFileSelect = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setUploadingFile(true);
+    try {
+      const currentTotal = newNotice.attachments.reduce((s, a) => s + (a.size || 0), 0);
+      const newAttachments = [...newNotice.attachments];
+      for (const file of files) {
+        if (file.size > MAX_FILE_SIZE) {
+          alert(`"${file.name}" — 파일이 너무 큽니다 (${(file.size/1024).toFixed(0)}KB). 최대 500KB까지 허용됩니다.`);
+          continue;
+        }
+        const totalAfter = currentTotal + newAttachments.reduce((s, a) => s + (a.size || 0), 0) + file.size;
+        if (totalAfter > MAX_TOTAL_SIZE) {
+          alert(`전체 첨부 용량이 초과되었습니다. 최대 800KB까지 허용됩니다. (현재까지 ${(totalAfter/1024).toFixed(0)}KB)`);
+          break;
+        }
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        const isImage = file.type.startsWith('image/');
+        newAttachments.push({ name: file.name, type: file.type, size: file.size, data, isImage });
+      }
+      setNewNotice(prev => ({ ...prev, attachments: newAttachments }));
+    } catch (err) {
+      console.error('파일 업로드 실패:', err);
+      alert('파일 업로드 중 오류가 발생했습니다.');
+    } finally {
+      setUploadingFile(false);
+      e.target.value = ''; // input 초기화
+    }
+  };
+
+  const removeAttachment = (index) => {
+    setNewNotice(prev => ({ ...prev, attachments: prev.attachments.filter((_, i) => i !== index) }));
+  };
 
   useEffect(() => {
     const loadNotices = async () => {
-      if (window.storage) {
-        try {
-          const result = await window.storage.get(storageKey);
-          if (result && result.value) {
-            const data = typeof result.value === 'string' ? JSON.parse(result.value) : result.value;
-            setNotices(data);
-          }
-        } catch (e) {
-          console.log('공지사항 로드 오류:', e);
+      if (!window.storage) return;
+      try {
+        // 1) 본인이 쓸 수 있는 공지 (storageKey)
+        const result = await window.storage.get(storageKey);
+        if (result && result.value) {
+          const data = typeof result.value === 'string' ? JSON.parse(result.value) : result.value;
+          setNotices(Array.isArray(data) ? data : []);
         }
+        // 🆕 2) 읽기 전용 공지 (다른 권한이 작성한 것 — 예: 선생님이 원장 공지 열람)
+        if (readonlyKeys && readonlyKeys.length > 0) {
+          const allReadonly = [];
+          for (const key of readonlyKeys) {
+            try {
+              const r = await window.storage.get(key);
+              if (r && r.value) {
+                const data = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+                if (Array.isArray(data)) {
+                  // 원장 공지는 라벨 추가
+                  const sourceLabel = key.includes('director') ? '원장' : key.includes('notices') ? '선생님' : '공지';
+                  allReadonly.push(...data.map(n => ({ ...n, _readonly: true, _sourceKey: key, _sourceLabel: sourceLabel })));
+                }
+              }
+            } catch (e2) { console.log(`읽기 전용 공지 로드 오류 (${key}):`, e2); }
+          }
+          setReadonlyNotices(allReadonly);
+        }
+      } catch (e) {
+        console.log('공지사항 로드 오류:', e);
       }
     };
     loadNotices();
@@ -40909,7 +44365,7 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
     };
     
     saveNotices([notice, ...notices]);
-    setNewNotice({ type: 'all', targetClass: '', targetStudent: '', title: '', content: '', important: false });
+    setNewNotice({ type: 'all', targetClass: '', targetStudent: '', title: '', content: '', important: false, rsvpEnabled: false, eventDate: '', eventLocation: '', attachments: [] });
     setShowForm(false);
   };
 
@@ -41019,7 +44475,88 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
                 placeholder="공지 내용을 입력하세요..."
               />
             </div>
-            
+
+            {/* 🆕 학부모 설명회 — 참석/불참석 응답 받기 */}
+            <div className="bg-purple-50 border border-purple-200 rounded-lg p-3">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newNotice.rsvpEnabled}
+                  onChange={(e) => setNewNotice(prev => ({ ...prev, rsvpEnabled: e.target.checked }))}
+                  className="w-5 h-5 rounded"
+                />
+                <span className="text-sm font-bold text-purple-900">📅 학부모 설명회 — 참석/불참석 응답 받기</span>
+              </label>
+              {newNotice.rsvpEnabled && (
+                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1 text-purple-700">행사 날짜·시간</label>
+                    <input
+                      type="datetime-local"
+                      value={newNotice.eventDate}
+                      onChange={(e) => setNewNotice(prev => ({ ...prev, eventDate: e.target.value }))}
+                      className="w-full p-2 border rounded-lg text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1 text-purple-700">장소 (선택)</label>
+                    <input
+                      type="text"
+                      value={newNotice.eventLocation}
+                      onChange={(e) => setNewNotice(prev => ({ ...prev, eventLocation: e.target.value }))}
+                      placeholder="예: 학원 3층 강당"
+                      className="w-full p-2 border rounded-lg text-sm"
+                    />
+                  </div>
+                  <p className="md:col-span-2 text-[11px] text-purple-700">💡 학부모님 페이지에 참석/불참석 버튼이 표시되고, 여기 알림장에서 응답 현황을 실시간으로 확인할 수 있습니다.</p>
+                </div>
+              )}
+            </div>
+
+            {/* 🆕 파일·이미지 첨부 */}
+            <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3">
+              <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                <label className="text-sm font-bold text-indigo-900 flex items-center gap-2">📎 파일·이미지 첨부</label>
+                <span className="text-[10px] text-indigo-600">단일 ≤500KB · 전체 ≤800KB</span>
+              </div>
+              <label className="block w-full cursor-pointer">
+                <div className={`border-2 border-dashed rounded-lg p-3 text-center transition-colors ${uploadingFile ? 'bg-indigo-100 border-indigo-400' : 'bg-white border-indigo-300 hover:border-indigo-400 hover:bg-indigo-50'}`}>
+                  {uploadingFile ? (
+                    <p className="text-xs text-indigo-700 font-bold">⏳ 업로드 중...</p>
+                  ) : (
+                    <p className="text-xs text-indigo-700">
+                      <span className="font-bold">📁 클릭하여 파일 선택</span>
+                      <span className="block text-[10px] text-indigo-500 mt-0.5">이미지(jpg/png/gif) · PDF · 문서 등 모두 가능</span>
+                    </p>
+                  )}
+                </div>
+                <input type="file" multiple onChange={handleFileSelect} className="hidden" disabled={uploadingFile} />
+              </label>
+
+              {/* 첨부 파일 목록 */}
+              {newNotice.attachments.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {newNotice.attachments.map((att, i) => (
+                    <div key={i} className="flex items-center gap-2 bg-white rounded p-2 border border-indigo-200">
+                      {att.isImage ? (
+                        <img src={att.data} alt={att.name} className="w-12 h-12 object-cover rounded flex-shrink-0" />
+                      ) : (
+                        <span className="w-12 h-12 flex items-center justify-center bg-gray-100 rounded text-2xl flex-shrink-0">📄</span>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-bold text-gray-800 truncate">{att.name}</p>
+                        <p className="text-[10px] text-gray-500">{(att.size/1024).toFixed(1)}KB · {att.type || 'unknown'}</p>
+                      </div>
+                      <button onClick={() => removeAttachment(i)} className="text-rose-500 hover:text-rose-700 text-sm flex-shrink-0 px-2">✕</button>
+                    </div>
+                  ))}
+                  <p className="text-[10px] text-indigo-600">
+                    총 {newNotice.attachments.length}개 / {(newNotice.attachments.reduce((s, a) => s + (a.size || 0), 0) / 1024).toFixed(1)}KB
+                  </p>
+                </div>
+              )}
+            </div>
+
             <div className="flex gap-2">
               <button onClick={addNotice} className="px-4 py-2 bg-blue-600 text-white rounded-lg">등록</button>
               <button onClick={() => setShowForm(false)} className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg">취소</button>
@@ -41028,20 +44565,28 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
         )}
 
         <div className="space-y-3">
-          {notices.length === 0 ? (
+          {(() => {
+            // 🆕 본인 공지 + 읽기 전용 공지 (원장↔선생님 상호 공유) 병합 → 최신순 정렬
+            const allDisplayNotices = [...notices, ...readonlyNotices].sort(
+              (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+            );
+            return allDisplayNotices.length === 0 ? (
             <p className="text-center text-gray-500 py-8">등록된 공지가 없습니다.</p>
           ) : (
-            notices.map(notice => (
+            allDisplayNotices.map(notice => (
               <div
-                key={notice.id}
-                className={`p-4 rounded-lg border ${notice.important ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'}`}
+                key={(notice._sourceKey || 'mine') + '_' + notice.id}
+                className={`p-4 rounded-lg border ${notice._readonly ? 'bg-amber-50 border-amber-300' : notice.important ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'}`}
               >
                 <div className="flex justify-between items-start">
                   <div className="flex-1">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
                       <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full">
                         {getTypeLabel(notice)}
                       </span>
+                      {notice._readonly && (
+                        <span className="text-xs px-2 py-0.5 bg-amber-200 text-amber-900 rounded-full font-bold">📢 {notice._sourceLabel || '공지'} 공지 (읽기 전용)</span>
+                      )}
                       {notice.important && (
                         <span className="text-xs px-2 py-0.5 bg-red-100 text-red-700 rounded-full">중요</span>
                       )}
@@ -41051,14 +44596,145 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
                     </div>
                     <h3 className="font-bold text-gray-800">{notice.title}</h3>
                     <p className="text-sm text-gray-600 mt-1 whitespace-pre-wrap">{notice.content}</p>
+
+                    {/* 🆕 첨부 파일 표시 — 이미지는 인라인, 파일은 다운로드 링크 */}
+                    {notice.attachments?.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        <p className="text-xs font-bold text-indigo-700">📎 첨부 ({notice.attachments.length}개)</p>
+                        {/* 이미지 갤러리 */}
+                        {notice.attachments.filter(a => a.isImage).length > 0 && (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {notice.attachments.filter(a => a.isImage).map((att, i) => (
+                              <a key={i} href={att.data} target="_blank" rel="noopener noreferrer" className="block">
+                                <img src={att.data} alt={att.name} className="w-full h-24 object-cover rounded border border-gray-200 hover:border-indigo-400 transition-colors" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                        {/* 일반 파일 목록 */}
+                        {notice.attachments.filter(a => !a.isImage).length > 0 && (
+                          <div className="space-y-1">
+                            {notice.attachments.filter(a => !a.isImage).map((att, i) => (
+                              <div key={i} className="flex items-center gap-2 bg-white rounded p-2 border border-gray-200">
+                                <span className="text-xl flex-shrink-0">📄</span>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs font-bold text-gray-800 truncate">{att.name}</p>
+                                  <p className="text-[10px] text-gray-500">{(att.size/1024).toFixed(1)}KB</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadAttachment(att)}
+                                  className="flex-shrink-0 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-bold rounded shadow-sm whitespace-nowrap"
+                                >📥 다운로드</button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 🆕 학부모 설명회 RSVP 응답 현황 */}
+                    {notice.rsvpEnabled && (() => {
+                      const responses = notice.rsvpResponses || {};
+                      const responseList = Object.entries(responses);
+                      const attending = responseList.filter(([, r]) => r.answer === '참석');
+                      const notAttending = responseList.filter(([, r]) => r.answer === '불참석');
+                      // 대상 학생 수 계산
+                      let targetStudents = students;
+                      if (notice.type === 'class') targetStudents = students.filter(s => s.className === notice.targetClass);
+                      else if (notice.type === 'individual') targetStudents = students.filter(s => s.name === notice.targetStudent);
+                      const totalTargets = targetStudents.length;
+                      const noResponseCount = Math.max(0, totalTargets - attending.length - notAttending.length);
+                      const respondedIds = new Set(responseList.map(([id]) => id));
+                      const noResponseStudents = targetStudents.filter(s => !respondedIds.has(String(s.id)));
+                      const isExpanded = expandedRsvp === notice.id;
+                      return (
+                        <div className="mt-3 bg-white border border-purple-200 rounded-lg p-3">
+                          <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                            <div className="flex items-center gap-2 text-xs flex-wrap">
+                              <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full font-bold">📅 학부모 설명회</span>
+                              {notice.eventDate && (
+                                <span className="text-purple-700">
+                                  {new Date(notice.eventDate).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              )}
+                              {notice.eventLocation && <span className="text-gray-600">📍 {notice.eventLocation}</span>}
+                            </div>
+                            <button onClick={() => setExpandedRsvp(isExpanded ? null : notice.id)}
+                              className="text-xs text-purple-700 hover:text-purple-900 font-bold">
+                              {isExpanded ? '닫기 ▲' : '상세 보기 ▼'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 mb-2">
+                            <div className="bg-emerald-50 rounded p-2 text-center border border-emerald-200">
+                              <p className="text-xl font-black text-emerald-700">{attending.length}</p>
+                              <p className="text-[10px] text-emerald-600 font-bold">✅ 참석</p>
+                            </div>
+                            <div className="bg-rose-50 rounded p-2 text-center border border-rose-200">
+                              <p className="text-xl font-black text-rose-700">{notAttending.length}</p>
+                              <p className="text-[10px] text-rose-600 font-bold">❌ 불참석</p>
+                            </div>
+                            <div className="bg-gray-50 rounded p-2 text-center border border-gray-200">
+                              <p className="text-xl font-black text-gray-700">{noResponseCount}</p>
+                              <p className="text-[10px] text-gray-500 font-bold">⏳ 미응답</p>
+                            </div>
+                          </div>
+                          <div className="text-[10px] text-gray-500">
+                            응답률: {totalTargets > 0 ? Math.round(((attending.length + notAttending.length) / totalTargets) * 100) : 0}% ({attending.length + notAttending.length}/{totalTargets}명)
+                          </div>
+                          {isExpanded && (
+                            <div className="mt-3 space-y-2 max-h-60 overflow-y-auto">
+                              {attending.length > 0 && (
+                                <div>
+                                  <p className="text-[10px] font-bold text-emerald-700 mb-1">✅ 참석 ({attending.length}명)</p>
+                                  <div className="flex flex-wrap gap-1">
+                                    {attending.map(([sid, r]) => (
+                                      <span key={sid} className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                                        {r.studentName || sid}{r.parentName ? ` (${r.parentName})` : ''}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {notAttending.length > 0 && (
+                                <div>
+                                  <p className="text-[10px] font-bold text-rose-700 mb-1">❌ 불참석 ({notAttending.length}명)</p>
+                                  <div className="flex flex-wrap gap-1">
+                                    {notAttending.map(([sid, r]) => (
+                                      <span key={sid} className="text-[10px] bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full">
+                                        {r.studentName || sid}{r.parentName ? ` (${r.parentName})` : ''}
+                                        {r.reason && <span className="text-rose-600 ml-1">— {r.reason}</span>}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {noResponseStudents.length > 0 && (
+                                <div>
+                                  <p className="text-[10px] font-bold text-gray-700 mb-1">⏳ 미응답 ({noResponseStudents.length}명)</p>
+                                  <div className="flex flex-wrap gap-1">
+                                    {noResponseStudents.map(s => (
+                                      <span key={s.id} className="text-[10px] bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full">{s.name}</span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
-                  <button onClick={() => deleteNotice(notice.id)} className="text-red-500 hover:text-red-700">
-                    <Trash2 size={18} />
-                  </button>
+                  {!notice._readonly && (
+                    <button onClick={() => deleteNotice(notice.id)} className="text-red-500 hover:text-red-700">
+                      <Trash2 size={18} />
+                    </button>
+                  )}
                 </div>
               </div>
             ))
-          )}
+          );
+          })()}
         </div>
       </div>
     </div>
