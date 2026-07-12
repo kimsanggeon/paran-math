@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, Area, AreaChart } from 'recharts';
 import { 
   Trophy, Star, Zap, Crown, Flame, Medal,
@@ -19708,6 +19708,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     retestPenalties: [] // [{ id, unit, testName, retestCount, penalty30: { assigned, assignedAt, dueDate, completed }, inAcademy: { assigned, scheduledDate, duration, completed, memo }, createdAt }]
   });
 
+  // ⚡ 입력 성능 최적화 — 무거운 분석 useMemo(대학예측·약점분석·통계 등)를 입력과 분리.
+  //    타이핑 시 reportData는 즉시 갱신(입력 필드 즉각 반응)되고,
+  //    deferredReportData는 React가 여유 있을 때(타이핑 멈춘 뒤) 갱신되어 무거운 재계산이 입력을 막지 않음.
+  //    각 무거운 useMemo 콜백 첫 줄에서 `const reportData = deferredReportData;`로 섀도잉해 본문 로직은 그대로 사용.
+  const deferredReportData = useDeferredValue(reportData);
+
   // 🧪 성격/적성 검사 상태
   const [showPersonalityTest, setShowPersonalityTest] = useState(false);
   const [testStep, setTestStep] = useState(1); // 1: 성격, 2: 적성, 3: 결과
@@ -20970,6 +20976,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   const textbooks = ALL_TEXTBOOKS;
   const attendanceStats = useMemo(() => {
+    const reportData = deferredReportData;
     const sessions = reportData.sessions || [];
     return {
       totalClasses: sessions.length,
@@ -20978,7 +20985,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       late: sessions.filter(s => s.attendanceStatus === 'late').length,
       rate: sessions.length > 0 ? Math.round((sessions.filter(s => s.attendanceStatus !== 'absent').length / sessions.length) * 100) : 0
     };
-  }, [reportData.sessions]);
+  }, [deferredReportData.sessions]);
 
   const getCurrentAccuracy = () => {
     // 문제풀이 정답률
@@ -21011,20 +21018,22 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   };
 
   const weakUnitsAuto = useMemo(() => {
+    const reportData = deferredReportData;
     const wrongTypes = {};
     (reportData.sessions || []).forEach(s => {
       s.wrongTypes?.filter(w => w).forEach(w => { wrongTypes[w] = (wrongTypes[w] || 0) + 1; });
     });
     return Object.keys(wrongTypes).filter(k => wrongTypes[k] >= 2);
-  }, [reportData.sessions]);
+  }, [deferredReportData.sessions]);
 
   const mistakeNotesAuto = useMemo(() => {
+    const reportData = deferredReportData;
     const wrongTypes = {};
     (reportData.sessions || []).forEach(s => {
       s.wrongTypes?.filter(w => w).forEach(w => { wrongTypes[w] = (wrongTypes[w] || 0) + 1; });
     });
     return Object.entries(wrongTypes).map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count);
-  }, [reportData.sessions]);
+  }, [deferredReportData.sessions]);
 
   // 🔴 오답 유형 범례 — 교재/테스트 오답 체크리스트 문서 기준 8개 유형
   const errorTypes = [
@@ -21040,6 +21049,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   // 🔴 전체 세션 오답 유형 종합 통계 — 옛/새 유형 모두 8유형으로 정규화하여 합산
   const errorTypeStats = useMemo(() => {
+    const reportData = deferredReportData;
     // 옛 키(영어/긴 한국어) → 새 8유형 정규화
     const normalizeErrorType = (raw) => {
       const map = {
@@ -21116,9 +21126,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     const result = [...matched, ...customs].sort((a, b) => b.count - a.count);
 
     return { stats: result, total: totalErrors };
-  }, [reportData.sessions]);
+  }, [deferredReportData.sessions]);
 
   const autoStrengths = useMemo(() => {
+    const reportData = deferredReportData;
     const strengths = [];
     const sessions = reportData.sessions || [];
     if (sessions.length === 0) return strengths;
@@ -21185,9 +21196,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     else if (goalAchievement >= 90) strengths.push('목표 달성에 거의 도달했습니다!');
     
     return strengths;
-  }, [reportData.sessions, attendanceStats]);
+  }, [deferredReportData.sessions, attendanceStats]);
 
   const autoImprovements = useMemo(() => {
+    const reportData = deferredReportData;
     const improvements = [];
     const sessions = reportData.sessions || [];
     if (sessions.length === 0) return improvements;
@@ -21254,10 +21266,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     else if (goalAchievement < 70) improvements.push('목표 달성을 위해 조금 더 힘내세요!');
     
     return improvements;
-  }, [reportData.sessions, weakUnitsAuto]);
+  }, [deferredReportData.sessions, weakUnitsAuto]);
 
   // 🎯 학부모 맞춤: 성장 뱃지
   const achievementBadges = useMemo(() => {
+    const reportData = deferredReportData;
     const badges = [];
     const sessions = reportData.sessions || [];
     if (sessions.length === 0) return badges;
@@ -21293,10 +21306,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     if (goalAchievement >= 100) badges.push({ icon: '🎉', title: '목표달성', desc: '목표 100% 달성', color: 'bg-red-100 text-red-700' });
     
     return badges;
-  }, [reportData.sessions, attendanceStats]);
+  }, [deferredReportData.sessions, attendanceStats]);
 
   // 🎯 학부모 맞춤: 학습 권장사항
   const studyRecommendations = useMemo(() => {
+    const reportData = deferredReportData;
     const recommendations = [];
     const sessions = reportData.sessions || [];
     if (sessions.length === 0) return recommendations;
@@ -21345,10 +21359,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const priorityOrder = { high: 0, medium: 1, low: 2 };
       return priorityOrder[a.priority] - priorityOrder[b.priority];
     });
-  }, [reportData.sessions, weakUnitsAuto, mistakeNotesAuto, attendanceStats]);
+  }, [deferredReportData.sessions, weakUnitsAuto, mistakeNotesAuto, attendanceStats]);
 
   // 🎯 학부모 맞춤: 자동 칭찬/격려 메시지
   const autoParentMessage = useMemo(() => {
+    const reportData = deferredReportData;
     const sessions = reportData.sessions || [];
     if (sessions.length === 0) return '';
     
@@ -21411,10 +21426,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     }
     
     return message;
-  }, [reportData.sessions, reportData.studentName]);
+  }, [deferredReportData.sessions, deferredReportData.studentName]);
 
   // 📈 예상 목표 달성일 계산
   const estimatedGoalDate = useMemo(() => {
+    const reportData = deferredReportData;
     const sessions = reportData.sessions || [];
     if (sessions.length < 2) return null;
     
@@ -21459,10 +21475,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       date: dateStr,
       growthRate: growthPerSession.toFixed(1)
     };
-  }, [reportData.sessions, reportData.goalAccuracy]);
+  }, [deferredReportData.sessions, deferredReportData.goalAccuracy]);
 
   // 🎓 대학 수준 예측 (수학 성적 기반 - 현실적인 기준)
   const universityPrediction = useMemo(() => {
+    const reportData = deferredReportData;
     const sessions = reportData.sessions || [];
     if (sessions.length < 2) return null;
     
@@ -22049,10 +22066,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       recommendedFields,
       aptitudeAdvice
     };
-  }, [JSON.stringify(reportData.sessions), reportData.studentName, reportData.schoolGrade, reportData.levelStage]);
+  }, [deferredReportData.sessions, deferredReportData.studentName, deferredReportData.schoolGrade, deferredReportData.levelStage]);
 
   // 📊 주간/월간 성적 비교 데이터
   const performanceComparison = useMemo(() => {
+    const reportData = deferredReportData;
     const sessions = reportData.sessions || [];
     if (sessions.length < 2) return null;
     
@@ -22097,7 +22115,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       monthVsOlder: monthAvg && olderAvg ? monthAvg - olderAvg : null,
       chartData
     };
-  }, [reportData.sessions]);
+  }, [deferredReportData.sessions]);
 
   // 📱 QR 코드 데이터 생성 (학부모 서명용)
   const qrCodeData = useMemo(() => {
