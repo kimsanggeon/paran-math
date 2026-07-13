@@ -19766,7 +19766,28 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   //    타이핑 시 reportData는 즉시 갱신(입력 필드 즉각 반응)되고,
   //    deferredReportData는 React가 여유 있을 때(타이핑 멈춘 뒤) 갱신되어 무거운 재계산이 입력을 막지 않음.
   //    각 무거운 useMemo 콜백 첫 줄에서 `const reportData = deferredReportData;`로 섀도잉해 본문 로직은 그대로 사용.
-  const deferredReportData = useDeferredValue(reportData);
+  // ⚡ '정착(settled)' 상태 — 무거운 분석 memo·세션탭·차트가 바라보는 스냅샷.
+  //    입력·커밋이 이어지는 동안에는 갱신하지 않다가, 1.5초 이상 잠잠해지면 한 번만 따라간다.
+  //    (기존 useDeferredValue는 커밋마다 추가 렌더 + 전 memo 재계산을 유발 → 저사양 기기에서
+  //     필드 이동마다 수 초 지연의 원인. settled 방식은 연속 입력 중 무거운 재계산이 0회.)
+  //    학생 전환·세션 전환(currentSessionIndex 변경)은 즉시 반영해 혼란 방지.
+  //    변수명은 기존 memo 15곳이 그대로 쓰도록 deferredReportData를 유지.
+  const [deferredReportData, setSettledReportData] = useState(reportData);
+  const settledMetaRef = useRef({ name: reportData.studentName, idx: reportData.currentSessionIndex });
+  useEffect(() => {
+    const immediate =
+      settledMetaRef.current.name !== reportData.studentName ||
+      settledMetaRef.current.idx !== reportData.currentSessionIndex;
+    settledMetaRef.current = { name: reportData.studentName, idx: reportData.currentSessionIndex };
+    if (immediate) {
+      React.startTransition(() => setSettledReportData(reportData));
+      return;
+    }
+    const t = setTimeout(() => {
+      React.startTransition(() => setSettledReportData(reportData));
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [reportData]);
 
   // ⚡ 항상 최신 커밋 상태를 가리키는 ref — 트랜지션 커밋 후 저장 함수가 신선한 값을 읽도록.
   const reportDataRef = useRef(reportData);
@@ -21052,20 +21073,23 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     };
   }, [deferredReportData.sessions]);
 
-  const getCurrentAccuracy = () => {
+  // ⚡ settled 기반 memo — 렌더 본문·qrCode 등 14곳에서 호출되지만 실제 계산(전 세션 순회)은
+  //    입력이 멈춘 뒤 한 번만. 함수 시그니처는 유지해 호출부 무변경.
+  const currentAccuracyValue = useMemo(() => {
+    const sessions = deferredReportData.sessions || [];
     // 문제풀이 정답률
-    const totalProblems = (reportData.sessions || []).reduce((sum, s) => sum + getSessionTotalProblems(s), 0);
-    const totalCorrect = (reportData.sessions || []).reduce((sum, s) => sum + getSessionTotalCorrect(s), 0);
+    const totalProblems = sessions.reduce((sum, s) => sum + getSessionTotalProblems(s), 0);
+    const totalCorrect = sessions.reduce((sum, s) => sum + getSessionTotalCorrect(s), 0);
     const problemAccuracy = totalProblems > 0 ? (totalCorrect / totalProblems) * 100 : null;
-    
+
     // 테스트 정답률 (모든 세션의 테스트 평균)
-    const testAccuracies = (reportData.sessions || [])
+    const testAccuracies = sessions
       .map(s => getSessionTestAccuracy(s))
       .filter(acc => acc !== null);
-    const testAccuracy = testAccuracies.length > 0 
-      ? testAccuracies.reduce((a, b) => a + b, 0) / testAccuracies.length 
+    const testAccuracy = testAccuracies.length > 0
+      ? testAccuracies.reduce((a, b) => a + b, 0) / testAccuracies.length
       : null;
-    
+
     // 둘 다 있으면 평균, 하나만 있으면 그 값 사용
     if (problemAccuracy !== null && testAccuracy !== null) {
       return Math.round((problemAccuracy + testAccuracy) / 2);
@@ -21075,7 +21099,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       return Math.round(testAccuracy);
     }
     return 0;
-  };
+  }, [deferredReportData.sessions]);
+  const getCurrentAccuracy = () => currentAccuracyValue;
 
   const getGoalAchievement = () => {
     const current = getCurrentAccuracy();
@@ -23091,10 +23116,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const isExamOnly = currentSession?._examOnly === true;
 
   // ⚡ 세션 탭 목록 — 무거운 리렌더 분리. 세션마다 getSessionScore()를 매 키 입력마다 재계산하던
-  //    병목 제거. deferredReportData 기반이라 타이핑 중에는 캐시된 탭 JSX를 재사용하고,
-  //    타이핑이 멈춘 뒤에만 갱신 → 입력 필드가 즉각 반응.
+  //    병목 제거. settled(deferredReportData) 기반이라 연속 입력 중에는 캐시된 탭 JSX를 재사용하고,
+  //    입력이 멈춘 뒤에만 갱신 → 입력 필드가 즉각 반응.
+  //    단, 순서 변경 모드에서는 화살표 클릭이 즉시 보여야 하므로 라이브 sessions 사용.
   const sessionTabsJsx = useMemo(() => {
-    return deferredReportData.sessions.map((session, index) => {
+    const tabSource = reorderMode ? reportData : deferredReportData;
+    return tabSource.sessions.map((session, index) => {
       const score = getSessionScore(session);
       const assignmentCount = (session.assignments || []).filter(a => a.textbook || a.pages).length;
       const additionalCount = (session.additionalClasses || []).length;
@@ -23158,8 +23185,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           {reorderMode && (
             <button
               onClick={() => moveSession(index, 1)}
-              disabled={index === deferredReportData.sessions.length - 1}
-              className={`w-5 h-full rounded-r text-xs flex items-center justify-center transition-all ${index === deferredReportData.sessions.length - 1 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
+              disabled={index === tabSource.sessions.length - 1}
+              className={`w-5 h-full rounded-r text-xs flex items-center justify-center transition-all ${index === tabSource.sessions.length - 1 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
               title="오른쪽으로 이동"
             >
               ›
@@ -23168,7 +23195,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         </div>
       );
     });
-  }, [deferredReportData.sessions, deferredReportData.currentSessionIndex, reorderMode]); // eslint-disable-line
+  }, [deferredReportData.sessions, deferredReportData.currentSessionIndex, reorderMode, reorderMode ? reportData.sessions : null]); // eslint-disable-line
 
   // ⚡ 분석·차트 영역(AI 수시점검 + recharts 3개) — deferredReportData 기반 "요소 캐싱".
   //    긴급 렌더(타이핑·클릭)에서는 이전 JSX 요소를 그대로 재사용해 하위 트리 재조정을 통째로 생략,
