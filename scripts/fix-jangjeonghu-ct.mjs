@@ -19,7 +19,8 @@ const app = initializeApp(FIREBASE_CONFIG);
 const db = getFirestore(app);
 const NAME = '장정후';
 const DRY = process.argv.includes('--dry');
-const CT_REWARD_ID = 'r-60-1783957663862-z4a4i';
+// 재발급으로 id가 계속 바뀌므로 60층 CT면제권을 동적으로 탐색
+const CT_MILESTONE = 60;
 const KEEP_QUEUE_ID = 'MR-1783957499152-9bfht';   // 7/13 사용 신청 (유지)
 const DROP_QUEUE_ID = 'MR-1783685656847-3shtu';   // 7/10 stale 중복 (제거)
 const USED_AT = '2026-07-13T15:44:58.972Z';
@@ -84,12 +85,14 @@ const main = async () => {
   if (!st) { console.log('❌ 학생 없음'); process.exit(1); }
   const t = st.tower || {};
 
-  // ① CT 보상 used 복원
-  const rewards = (t.rewards || []).map(r => r.id === CT_REWARD_ID
+  // ① CT 보상 used 복원 (60층 마일스톤 보상을 동적 탐색)
+  const ctTarget = (t.rewards || []).find(r => r.earnedFromMilestone === CT_MILESTONE);
+  if (!ctTarget) { console.log(`❌ ${CT_MILESTONE}층 CT 보상 없음 — 중단`); process.exit(1); }
+  if (ctTarget.status === 'used') { console.log('ℹ️ 이미 used 상태 — 층수만 재계산'); }
+  const rewards = (t.rewards || []).map(r => r.id === ctTarget.id
     ? { ...r, status: 'used', usedAt: USED_AT, usedSessionDate: USED_AT.slice(0, 10) }
     : r);
-  const ct = rewards.find(r => r.id === CT_REWARD_ID);
-  if (!ct) { console.log(`❌ CT 보상(${CT_REWARD_ID}) 없음 — 중단`); process.exit(1); }
+  const ct = rewards.find(r => r.id === ctTarget.id);
   console.log(`① CT면제권 used 복원: ${ct.typeName} (-${ct.floorCost}층) usedAt=${USED_AT}`);
 
   // ② 층수 재계산
