@@ -1,6 +1,6 @@
 // Firebase 설정 및 유틸리티
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, writeBatch, query, orderBy, limit } from 'firebase/firestore';
+import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, getDocs, writeBatch, query, orderBy, limit, increment } from 'firebase/firestore';
 
 let db = null;
 
@@ -57,6 +57,126 @@ export const testFirebaseConnection = async () => {
 
 export const isFirebaseConnected = () => db !== null;
 
+// 🆕 ========== tower 상태 격하 방지 병합 ==========
+// 문제: 선생님/학생이 오래된(stale) students 배열로 전체 저장 시,
+//       상대방이 방금 처리한 최신 상태(보상 사용, 페널티 승인, 면제권 승인, 박스 오픈)를 되돌림.
+// 해법: 저장 직전 Firebase 기존 문서와 비교해 "처리 완료" 상태는 절대 미처리로 격하되지 않도록 병합.
+//       (배열 항목 추가/삭제는 쓰는 쪽 의도를 존중 — 상태 격하만 차단)
+const mergeTowerOnSave = (incoming, existing) => {
+  if (!existing?.tower || !incoming) return incoming;
+  const it = incoming.tower || {};
+  const et = existing.tower;
+  const merged = { ...it };
+  const isTicketResolved = (s) => s === 'approved' || s === 'denied' || s === 'cancelled';
+
+  // 1) pendingPenalties: 기존이 given/completed면 stale pending으로 격하 금지
+  //    (incoming에 배열이 아예 없으면 기존 유지 — 통째 유실 차단)
+  if (!Array.isArray(it.pendingPenalties) && Array.isArray(et.pendingPenalties) && et.pendingPenalties.length > 0) {
+    merged.pendingPenalties = et.pendingPenalties;
+  }
+  if (Array.isArray(it.pendingPenalties) && Array.isArray(et.pendingPenalties)) {
+    const eMap = new Map(et.pendingPenalties.map(p => [`${p.type}-${p.sessionDate}`, p]));
+    merged.pendingPenalties = it.pendingPenalties.map(p => {
+      const e = eMap.get(`${p.type}-${p.sessionDate}`);
+      if (e && (e.status === 'given' || e.status === 'completed') && p.status === 'pending') return e;
+      return p;
+    });
+  }
+  // 2) rewards: 기존이 used면 available로 격하 금지 (보상 재사용 방지)
+  //    + 오래된 기기의 stale 저장이 rewards를 통째로 지우는 것 차단:
+  //      (a) incoming에 rewards가 없거나 빈 배열인데 기존에 있으면 → 기존 유지
+  //      (b) 기존 used 보상이 incoming에 없으면(id 불일치·재발급 포함) → used 기록 보존.
+  //          같은 마일스톤의 재발급 보상이 incoming에 있으면 그것을 used 기록으로 대체
+  //          (유실→재발급→used 소실→층수 부활 버그의 근본 차단)
+  if (Array.isArray(et.rewards) && et.rewards.length > 0 && (!Array.isArray(it.rewards) || it.rewards.length === 0)) {
+    merged.rewards = et.rewards;
+  } else if (Array.isArray(it.rewards) && Array.isArray(et.rewards)) {
+    const eMap = new Map(et.rewards.map(r => [r.id, r]));
+    let mergedRewards = it.rewards.map(r => {
+      const e = eMap.get(r.id);
+      if (e && e.status === 'used' && r.status !== 'used') return e;
+      return r;
+    });
+    // 기존 used 보상이 incoming에 id로 존재하지 않으면 보존
+    const iIds = new Set(it.rewards.map(r => r.id));
+    et.rewards.filter(e => e.status === 'used' && !iIds.has(e.id)).forEach(e => {
+      const sameMilestoneIdx = mergedRewards.findIndex(r => r.earnedFromMilestone === e.earnedFromMilestone && r.status !== 'used');
+      if (sameMilestoneIdx >= 0) mergedRewards[sameMilestoneIdx] = e; // 재발급본을 used 원본으로 대체
+      else if (!mergedRewards.some(r => r.id === e.id)) mergedRewards.push(e);
+    });
+    merged.rewards = mergedRewards;
+  }
+  // 3) ticketRequests: 기존이 승인/거절/취소면 pending으로 격하 금지 (승인 부활 버그 차단)
+  //    (incoming에 배열이 아예 없으면 기존 유지 — 통째 유실 차단)
+  if (!Array.isArray(it.ticketRequests) && Array.isArray(et.ticketRequests) && et.ticketRequests.length > 0) {
+    merged.ticketRequests = et.ticketRequests;
+  }
+  if (Array.isArray(it.ticketRequests) && Array.isArray(et.ticketRequests)) {
+    const eMap = new Map(et.ticketRequests.map(r => [r.id, r]));
+    merged.ticketRequests = it.ticketRequests.map(r => {
+      const e = eMap.get(r.id);
+      if (e && isTicketResolved(e.status) && !isTicketResolved(r.status)) return e;
+      return r;
+    });
+  }
+  // 4) mysteryBox: 더 최근에 연 기록 보존 (stale 저장으로 하루 1회 잠금 해제 방지)
+  if (et.mysteryBox?.lastOpenedDate) {
+    const eDate = et.mysteryBox.lastOpenedDate;
+    const iDate = it.mysteryBox?.lastOpenedDate || '';
+    if (eDate > iDate) merged.mysteryBox = et.mysteryBox;
+    else if (eDate === iDate && (et.mysteryBox.totalOpens || 0) > (it.mysteryBox?.totalOpens || 0)) merged.mysteryBox = et.mysteryBox;
+  }
+  // 5) tree: 물주기 유실 방지 — 물방울(waterCount)은 더 큰 쪽 채택, 선물 이력·최근 물주기 보존
+  //    (선생님 선물과 학생 자동물주기가 서로를 stale 저장으로 되돌리지 않도록)
+  if (et.tree || it.tree) {
+    const etTree = et.tree || {};
+    const itTree = it.tree || {};
+    const mergedTree = { ...itTree };
+    // waterCount: 더 큰 값 (선물·물주기 유실 방지). 단, 정원 완성 리셋(0으로 급감)은 존중
+    const etWc = Number(etTree.waterCount) || 0;
+    const itWc = Number(itTree.waterCount) || 0;
+    const etGarden = Number(etTree.gardenCount) || 0;
+    const itGarden = Number(itTree.gardenCount) || 0;
+    if (itGarden > etGarden) {
+      // 정원 완성으로 리셋된 경우 incoming 존중 (새 씨앗)
+    } else {
+      mergedTree.waterCount = Math.max(etWc, itWc);
+    }
+    // giftHistory: 더 긴 쪽 보존 (선물 이력 유실 방지)
+    if ((etTree.giftHistory?.length || 0) > (itTree.giftHistory?.length || 0)) {
+      mergedTree.giftHistory = etTree.giftHistory;
+    }
+    // lastWateredAt: 더 최근
+    if (etTree.lastWateredAt && (!itTree.lastWateredAt || etTree.lastWateredAt > itTree.lastWateredAt)) {
+      mergedTree.lastWateredAt = etTree.lastWateredAt;
+    }
+    // plantedAt·gardenCount 보존
+    mergedTree.plantedAt = itTree.plantedAt || etTree.plantedAt;
+    mergedTree.gardenCount = Math.max(etGarden, itGarden);
+    // 🆕 undefined 필드 제거 — Firebase setDoc은 undefined 값을 거부함
+    Object.keys(mergedTree).forEach(k => { if (mergedTree[k] === undefined) delete mergedTree[k]; });
+    merged.tree = mergedTree;
+  }
+  // 6) 🆕 층수 요동 방지 — 런타임 저장은 절대 아래 값을 후퇴시키지 않음 (스크립트 직접 수정은 영향 없음)
+  //    highestFloor: 최고 기록은 상승만 허용
+  if (typeof et.highestFloor === 'number' && (typeof merged.highestFloor !== 'number' || et.highestFloor > merged.highestFloor)) {
+    merged.highestFloor = et.highestFloor;
+  }
+  //    mysteryBonus: 박스 보상 누적은 증가만 (stale 저장이 보상을 되돌리는 것 차단)
+  if (typeof et.mysteryBonus === 'number' && (typeof merged.mysteryBonus !== 'number' || et.mysteryBonus > merged.mysteryBonus)) {
+    merged.mysteryBonus = et.mysteryBonus;
+  }
+  //    포인트 3종: 지급 이력(pointHistory)이 더 긴 쪽이 최신 (지급은 append-only)
+  if ((et.pointHistory?.length || 0) > (merged.pointHistory?.length || 0)) {
+    merged.pointHistory = et.pointHistory;
+    merged.manualPoints = et.manualPoints;
+    merged.pointBalance = et.pointBalance;
+  }
+  // 🆕 tower 최상위 undefined 필드 제거 (Firebase setDoc은 undefined 거부)
+  Object.keys(merged).forEach(k => { if (merged[k] === undefined) delete merged[k]; });
+  return { ...incoming, tower: merged };
+};
+
 // ========== 학생 데이터 (개별 문서 저장 - 1MB 제한 해결) ==========
 export const saveStudentsToFirebase = async (students, academyId = 'default') => {
   if (!db) return false;
@@ -98,8 +218,11 @@ export const saveStudentsToFirebase = async (students, academyId = 'default') =>
       // 기존에 같은 이름의 문서가 있으면 그 docId 사용, 없으면 student.id
       const existingDocId = existingByName[student.name]?.[0];
       const docId = existingDocId || String(student.id);
+      // 🆕 tower 상태 격하 방지 병합 — stale 배열이 최신 처리 상태를 되돌리지 않도록
+      const existingData = existingDocId ? existingById[existingDocId] : null;
+      const toSave = mergeTowerOnSave(student, existingData);
       return setDoc(doc(db, 'academies', academyId, 'students', docId), {
-        ...student,
+        ...toSave,
         id: student.id, // 원래 ID 유지
         updatedAt: new Date().toISOString()
       });
@@ -293,6 +416,57 @@ export const deleteBlogPostFromFirebase = async (slug, academyId = 'default') =>
     console.error('블로그 삭제 실패:', e);
     return false;
   }
+};
+
+// ===== 좋아요 (likeCount는 글 doc에 누적) =====
+export const likeBlogPost = async (slug, academyId = 'default') => {
+  if (!db || !slug) return false;
+  try {
+    await setDoc(doc(db, 'academies', academyId, 'blog', slug),
+      { likeCount: increment(1), updatedAt: new Date().toISOString() }, { merge: true });
+    return true;
+  } catch (e) { console.error('좋아요 실패:', e); return false; }
+};
+
+export const unlikeBlogPost = async (slug, academyId = 'default') => {
+  if (!db || !slug) return false;
+  try {
+    await setDoc(doc(db, 'academies', academyId, 'blog', slug),
+      { likeCount: increment(-1), updatedAt: new Date().toISOString() }, { merge: true });
+    return true;
+  } catch (e) { console.error('좋아요 취소 실패:', e); return false; }
+};
+
+// ===== 댓글 (subcollection blog/{slug}/comments) =====
+export const addBlogComment = async (slug, comment, academyId = 'default') => {
+  if (!db || !slug || !comment?.content) return null;
+  try {
+    const id = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
+    await setDoc(doc(db, 'academies', academyId, 'blog', slug, 'comments', id), {
+      ...comment, id, createdAt: new Date().toISOString(),
+    });
+    return id;
+  } catch (e) { console.error('댓글 추가 실패:', e); return null; }
+};
+
+export const loadBlogComments = async (slug, academyId = 'default') => {
+  if (!db || !slug) return [];
+  try {
+    const col = collection(db, 'academies', academyId, 'blog', slug, 'comments');
+    const snap = await getDocs(col);
+    const comments = [];
+    snap.forEach(d => { const v = d.data(); comments.push({ ...v, id: v.id || d.id }); });
+    comments.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    return comments;
+  } catch (e) { console.error('댓글 로드 실패:', e); return []; }
+};
+
+export const deleteBlogComment = async (slug, commentId, academyId = 'default') => {
+  if (!db || !slug || !commentId) return false;
+  try {
+    await deleteDoc(doc(db, 'academies', academyId, 'blog', slug, 'comments', commentId));
+    return true;
+  } catch (e) { console.error('댓글 삭제 실패:', e); return false; }
 };
 
 // ========== 전체 데이터 동기화 ==========
