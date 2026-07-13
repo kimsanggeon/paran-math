@@ -19451,15 +19451,33 @@ const getSessionScore = (session) => {
 const FastField = React.memo(function FastField({ value, onCommit, as = 'input', debounceMs = 250, ...rest }) {
   const [local, setLocal] = React.useState(value == null ? '' : value);
   const editingRef = React.useRef(false);
+  const dirtyRef = React.useRef(false);
   const timerRef = React.useRef(null);
+  // ⚡ 커밋을 트랜지션(저우선 렌더)으로 — 필드를 벗어나는 순간의 거대 폼 동기 렌더가
+  //   다음 필드 타이핑을 막지 않도록. 렌더는 배경에서 타이핑에 양보하며 진행됨.
+  const [isPending, startFieldTransition] = React.useTransition();
   React.useEffect(() => {
     if (!editingRef.current) setLocal(value == null ? '' : value);
   }, [value]);
+  // 진행 중 커밋 카운트 (저장 직전 waitForFastFieldCommits가 완료를 대기할 수 있도록)
+  React.useEffect(() => {
+    if (isPending) {
+      window.__ffPendingCommits = (window.__ffPendingCommits || 0) + 1;
+      return () => { window.__ffPendingCommits = Math.max(0, (window.__ffPendingCommits || 1) - 1); };
+    }
+  }, [isPending]);
   React.useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
-  const fire = (v) => { editingRef.current = false; if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; } onCommit(v); };
+  const fire = (v) => {
+    editingRef.current = false;
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    if (!dirtyRef.current) return; // 변경 없는 blur는 커밋 생략 (불필요한 렌더 방지)
+    dirtyRef.current = false;
+    startFieldTransition(() => onCommit(v));
+  };
   const handleChange = (e) => {
     const v = e.target.value;
     editingRef.current = true;
+    dirtyRef.current = true;
     setLocal(v);
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => fire(v), debounceMs);
@@ -19468,6 +19486,16 @@ const FastField = React.memo(function FastField({ value, onCommit, as = 'input',
   const Comp = as;
   return <Comp {...rest} value={local} onChange={handleChange} onBlur={handleBlur} />;
 });
+
+// ⚡ FastField의 진행 중 커밋 트랜지션이 모두 반영될 때까지 대기 — 저장/내보내기 직전에 호출.
+//   (트랜지션 커밋 도중 저장하면 마지막 필드 값이 빠진 채 저장될 수 있는 것을 방지)
+const waitForFastFieldCommits = async (maxMs = 2000) => {
+  const start = Date.now();
+  await new Promise(r => setTimeout(r, 80)); // blur 직후 트랜지션 스케줄 반영 여유
+  while ((window.__ffPendingCommits || 0) > 0 && Date.now() - start < maxMs) {
+    await new Promise(r => setTimeout(r, 80));
+  }
+};
 
 const getScoreColor = (score) => {
   const colors = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6'];
@@ -19739,6 +19767,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   //    deferredReportData는 React가 여유 있을 때(타이핑 멈춘 뒤) 갱신되어 무거운 재계산이 입력을 막지 않음.
   //    각 무거운 useMemo 콜백 첫 줄에서 `const reportData = deferredReportData;`로 섀도잉해 본문 로직은 그대로 사용.
   const deferredReportData = useDeferredValue(reportData);
+
+  // ⚡ 항상 최신 커밋 상태를 가리키는 ref — 트랜지션 커밋 후 저장 함수가 신선한 값을 읽도록.
+  const reportDataRef = useRef(reportData);
+  reportDataRef.current = reportData;
 
   // 🧪 성격/적성 검사 상태
   const [showPersonalityTest, setShowPersonalityTest] = useState(false);
@@ -20255,12 +20287,15 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   
   // 현재 학생의 학습 보고서 내보내기
   // 학생 이관용 내보내기
-  const exportStudentReport = (isTransfer = false) => {
+  const exportStudentReport = async (isTransfer = false) => {
+    // ⚡ 진행 중 FastField 커밋 반영 후 최신 상태로 내보내기
+    await waitForFastFieldCommits();
+    const reportData = reportDataRef.current; // eslint-disable-line no-shadow
     if (!reportData.studentName || !reportData.studentName.trim()) {
       alert('먼저 학생을 선택하거나 이름을 입력해주세요.');
       return;
     }
-    
+
     try {
       const currentTeacher = reportData.teacher || loggedInTeacher?.name || '선생님';
       
@@ -20737,8 +20772,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   const saveStudentData = async () => {
     if (isReadOnly) { alert('읽기 전용 모드입니다. 데이터를 수정할 수 없습니다.'); return; }
-    if (!reportData.studentName || reportData.studentName.trim() === '') return;
     setSaveStatus('saving');
+    // ⚡ 진행 중인 FastField 커밋(트랜지션)이 모두 반영된 뒤 최신 상태를 읽는다
+    //   — 마지막으로 입력한 필드 값이 빠진 채 저장되는 것을 방지.
+    await waitForFastFieldCommits();
+    const reportData = reportDataRef.current; // eslint-disable-line no-shadow
+    if (!reportData.studentName || reportData.studentName.trim() === '') { setSaveStatus(''); return; }
     try {
       const dataToSave = JSON.stringify(reportData);
       await window.storage.set(`report:${reportData.studentName.trim()}`, dataToSave, true);
