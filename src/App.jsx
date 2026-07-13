@@ -19487,6 +19487,36 @@ const FastField = React.memo(function FastField({ value, onCommit, as = 'input',
   return <Comp {...rest} value={local} onChange={handleChange} onBlur={handleBlur} />;
 });
 
+// ⚡ FastSelect — 입력 흐름에 섞인 드롭다운(오답유형·학년·학기)용 로컬 상태 select.
+//   선택 표시는 로컬 state로 즉시 바뀌고, 상위(reportData) 커밋은 트랜지션(저우선 렌더)으로
+//   진행 → 드롭다운 선택 직후의 거대 폼 동기 렌더가 다음 필드 타이핑을 막지 않음.
+const FastSelect = React.memo(function FastSelect({ value, onCommit, children, ...rest }) {
+  const [local, setLocal] = React.useState(value == null ? '' : value);
+  const pendingRef = React.useRef(false);
+  const [isPending, startSelTransition] = React.useTransition();
+  React.useEffect(() => {
+    const v = value == null ? '' : value;
+    if (pendingRef.current) {
+      if (String(v) === String(local)) pendingRef.current = false; // 커밋 반영 완료
+      return; // 커밋 반영 전 외부값으로 되돌리지 않음
+    }
+    setLocal(v);
+  }, [value]); // eslint-disable-line
+  React.useEffect(() => {
+    if (isPending) {
+      window.__ffPendingCommits = (window.__ffPendingCommits || 0) + 1;
+      return () => { window.__ffPendingCommits = Math.max(0, (window.__ffPendingCommits || 1) - 1); };
+    }
+  }, [isPending]);
+  const handleChange = (e) => {
+    const v = e.target.value;
+    pendingRef.current = true;
+    setLocal(v);
+    startSelTransition(() => onCommit(v));
+  };
+  return <select {...rest} value={local} onChange={handleChange}>{children}</select>;
+});
+
 // ⚡ FastField의 진행 중 커밋 트랜지션이 모두 반영될 때까지 대기 — 저장/내보내기 직전에 호출.
 //   (트랜지션 커밋 도중 저장하면 마지막 필드 값이 빠진 채 저장될 수 있는 것을 방지)
 const waitForFastFieldCommits = async (maxMs = 2000) => {
@@ -22383,9 +22413,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   };
 
   // ⚡ 틀린 문제(wrongProblemsList) 개별 필드 업데이트 — 항상 최신 상태(prev) 기반으로 해당 인덱스
-  //   한 필드만 바꾼다. FastField의 debounce 커밋이 여러 틀린 문제에 걸쳐 일어나도 서로의
-  //   변경을 덮어쓰지 않음(race-safe). 배열 전체를 클로저로 캡처하던 기존 인라인 방식 대체.
+  //   필드만 바꾼다. FastField/FastSelect의 트랜지션 커밋이 여러 틀린 문제에 걸쳐 일어나도 서로의
+  //   변경을 덮어쓰지 않음(race-safe). field 자리에 객체를 주면 여러 필드 동시 패치.
   const updateWrongProblem = (problemSetId, wpIndex, field, value) => {
+    const patch = typeof field === 'object' && field !== null ? field : { [field]: value };
     setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
@@ -22394,7 +22425,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         if (ps.id !== problemSetId) return ps;
         const list = [...(ps.wrongProblemsList || [])];
         if (wpIndex < 0 || wpIndex >= list.length) return ps;
-        list[wpIndex] = { ...list[wpIndex], [field]: value };
+        list[wpIndex] = { ...list[wpIndex], ...patch };
         return { ...ps, wrongProblemsList: list };
       });
       newSessions[prev.currentSessionIndex] = { ...session, problemSets: newProblemSets };
@@ -22433,8 +22464,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   };
 
   // ⚡ 과제 틀린 문제 개별 필드 업데이트 — updateWrongProblem과 동일한 race-safe 패턴.
-  //   FastField debounce 커밋이 여러 항목에 걸쳐도 최신 상태 기반으로 한 필드만 갱신.
+  //   field 자리에 객체를 주면 여러 필드 동시 패치.
   const updateAssignmentWrongProblem = (assignmentId, wpIndex, field, value) => {
+    const patch = typeof field === 'object' && field !== null ? field : { [field]: value };
     setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
@@ -22443,7 +22475,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         if (a.id !== assignmentId) return a;
         const list = [...(a.wrongProblemsList || [])];
         if (wpIndex < 0 || wpIndex >= list.length) return a;
-        list[wpIndex] = { ...list[wpIndex], [field]: value };
+        list[wpIndex] = { ...list[wpIndex], ...patch };
         return { ...a, wrongProblemsList: list };
       });
       newSessions[prev.currentSessionIndex] = { ...session, assignments: newAssignments };
@@ -22553,7 +22585,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   };
 
   const toggleTestAnswer = (index) => {
-    setReportData(prev => {
+    // ⚡ 트랜지션 커밋 — O/X 연타 시 배칭/양보 렌더 (함수형 업데이트라 순서대로 전부 반영)
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = { ...newSessions[prev.currentSessionIndex] };
       const answers = [...(session.testAnswers || [])];
@@ -22594,10 +22627,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       session.awards = autoResult.awards;
       session.homeworkExempt = autoResult.homeworkExempt;
       session._autoExempt = autoResult._autoExempt;
-      
+
       newSessions[prev.currentSessionIndex] = session;
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   const setAllTestAnswers = (value) => {
@@ -22723,7 +22756,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   // 시험 답안 토글 (객관식용 — 배점 기반 점수 자동 계산)
   const toggleTestAnswerForTest = (testIndex, answerIndex) => {
-    setReportData(prev => {
+    // ⚡ 트랜지션 커밋 — O/X 연타 시 매 탭의 거대 폼 동기 렌더 대신 배칭/양보 렌더.
+    //   함수형 업데이트(prev 기반)라 연타해도 순서대로 전부 반영됨.
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = { ...newSessions[prev.currentSessionIndex] };
       const tests = [...(session.tests || [])];
@@ -22773,7 +22808,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
       newSessions[prev.currentSessionIndex] = session;
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   // ─── 서술형 배점 업데이트 ───
@@ -26505,15 +26540,15 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           ) : (
                             <span className="text-xs font-medium text-blue-600 w-20 truncate">{ps.textbook}</span>
                           )}
-                          <select value={ps.grade} onChange={(e) => updateProblemSet(ps.id, 'grade', e.target.value)} className="p-1 border rounded text-xs w-16">
+                          <FastSelect value={ps.grade} onCommit={(v) => updateProblemSet(ps.id, 'grade', v)} className="p-1 border rounded text-xs w-16">
                             <option value="">학년</option>
                             {['초3','초4','초5','초6','중1','중2','중3','고1','고2','고3'].map(g => <option key={g} value={g}>{g}</option>)}
-                          </select>
-                          <select value={ps.semester} onChange={(e) => updateProblemSet(ps.id, 'semester', e.target.value)} className="p-1 border rounded text-xs w-16">
+                          </FastSelect>
+                          <FastSelect value={ps.semester} onCommit={(v) => updateProblemSet(ps.id, 'semester', v)} className="p-1 border rounded text-xs w-16">
                             <option value="">학기</option>
                             <option value="1학기">1학기</option>
                             <option value="2학기">2학기</option>
-                          </select>
+                          </FastSelect>
                           <FastField type="number" value={ps.totalProblems} onCommit={(v) => updateProblemSet(ps.id, 'totalProblems', parseInt(v) || 0)}
                             className="w-14 p-1 border rounded text-xs" placeholder="문제" />
                           <FastField type="number" value={ps.correctAnswers} onCommit={(v) => updateProblemSet(ps.id, 'correctAnswers', parseInt(v) || 0)}
@@ -26578,13 +26613,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       </button>
                                     </div>
                                     {/* 2행: 오답유형 선택 (전체 폭) — 교재/테스트 오답 체크리스트 문서 기준 8유형 */}
-                                    <select
+                                    <FastSelect
                                       value={wp.errorType || ''}
-                                      onChange={(e) => {
-                                        const newList = [...(ps.wrongProblemsList || [])];
-                                        newList[wpIdx] = { ...newList[wpIdx], errorType: e.target.value, customErrorType: (e.target.value === '기타' || e.target.value === 'other') ? (newList[wpIdx].customErrorType || '') : '' };
-                                        updateProblemSet(ps.id, 'wrongProblemsList', newList);
-                                      }}
+                                      onCommit={(v) => updateWrongProblem(ps.id, wpIdx, { errorType: v, customErrorType: (v === '기타' || v === 'other') ? (wp.customErrorType || '') : '' })}
                                       className={`w-full p-1 border rounded text-xs ${wp.errorType ? 'bg-red-100 text-red-700' : ''}`}
                                     >
                                       <option value="">오답유형 선택</option>
@@ -26596,7 +26627,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       <option value="시간">⏰ 시간 부족</option>
                                       <option value="단위">📏 단위 (변환·표기)</option>
                                       <option value="기타">📌 기타 (직접 입력)</option>
-                                    </select>
+                                    </FastSelect>
                                     {(wp.errorType === '기타' || wp.errorType === 'other') && (
                                       <FastField
                                         type="text"
@@ -26799,13 +26830,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           className="w-12 p-1 border rounded text-xs text-center"
                                           placeholder="3번"
                                         />
-                                        <select
+                                        <FastSelect
                                           value={wp.errorType || ''}
-                                          onChange={(e) => {
-                                            const newList = [...(assignment.wrongProblemsList || [])];
-                                            newList[wpIdx] = { ...newList[wpIdx], errorType: e.target.value, customErrorType: e.target.value === '기타' ? (newList[wpIdx].customErrorType || '') : '' };
-                                            updateAssignment(assignment.id, 'wrongProblemsList', newList);
-                                          }}
+                                          onCommit={(v) => updateAssignmentWrongProblem(assignment.id, wpIdx, { errorType: v, customErrorType: v === '기타' ? (wp.customErrorType || '') : '' })}
                                           className={`flex-1 p-1 border rounded text-xs ${wp.errorType ? 'bg-red-100' : ''}`}
                                         >
                                           <option value="">유형</option>
@@ -26817,7 +26844,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           <option value="시간">⏰ 시간</option>
                                           <option value="단위">📏 단위</option>
                                           <option value="기타">📌 기타</option>
-                                        </select>
+                                        </FastSelect>
                                         <button
                                           onClick={() => {
                                             const newList = (assignment.wrongProblemsList || []).filter((_, i) => i !== wpIdx);
@@ -27971,9 +27998,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                   </div>
                                                   <div className="flex flex-col gap-0.5">
                                                     <label className="text-xs text-gray-500">오답유형</label>
-                                                    <select
+                                                    <FastSelect
                                                       value={errType}
-                                                      onChange={(e) => updateTestErrorTypeForTest(testIndex, idx, e.target.value)}
+                                                      onCommit={(v) => updateTestErrorTypeForTest(testIndex, idx, v)}
                                                       disabled={answer !== false}
                                                       className={`w-full p-1.5 border rounded text-xs ${answer === false ? (errInfo ? errInfo.color : 'bg-white border-red-300') : 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed'}`}
                                                     >
@@ -27981,7 +28008,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                       {errorTypes.map(et => (
                                                         <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
                                                       ))}
-                                                    </select>
+                                                    </FastSelect>
                                                   </div>
                                                 </div>
                                                 {/* 부분점수 시각화 */}
@@ -28053,9 +28080,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                             return (
                                               <div key={idx} style={{display:'flex', alignItems:'center', gap:'8px', background:'white', padding:'6px', borderRadius:'6px', border:'1px solid #fca5a5', width:'100%', boxSizing:'border-box', overflow:'hidden'}}>
                                                 <span style={{width:'24px', height:'24px', display:'flex', alignItems:'center', justifyContent:'center', background:'#ef4444', color:'white', borderRadius:'4px', fontSize:'11px', fontWeight:'bold', flexShrink:0}}>{idx + 1}</span>
-                                                <select
+                                                <FastSelect
                                                   value={errType}
-                                                  onChange={(e) => updateTestErrorTypeForTest(testIndex, idx, e.target.value)}
+                                                  onCommit={(v) => updateTestErrorTypeForTest(testIndex, idx, v)}
                                                   style={{flex:1, minWidth:0, width:0, padding:'4px', fontSize:'12px', border:'1px solid #d1d5db', borderRadius:'4px'}}
                                                   className={errInfo ? errInfo.color : 'bg-white'}
                                                 >
@@ -28063,7 +28090,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                   {errorTypes.map(et => (
                                                     <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
                                                   ))}
-                                                </select>
+                                                </FastSelect>
                                                 {errInfo && <span className="text-base">{errInfo.icon}</span>}
                                               </div>
                                             );
