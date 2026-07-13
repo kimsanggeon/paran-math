@@ -22986,6 +22986,86 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const currentSession = reportData.sessions[reportData.currentSessionIndex];
   const isExamOnly = currentSession?._examOnly === true;
 
+  // ⚡ 세션 탭 목록 — 무거운 리렌더 분리. 세션마다 getSessionScore()를 매 키 입력마다 재계산하던
+  //    병목 제거. deferredReportData 기반이라 타이핑 중에는 캐시된 탭 JSX를 재사용하고,
+  //    타이핑이 멈춘 뒤에만 갱신 → 입력 필드가 즉각 반응.
+  const sessionTabsJsx = useMemo(() => {
+    return deferredReportData.sessions.map((session, index) => {
+      const score = getSessionScore(session);
+      const assignmentCount = (session.assignments || []).filter(a => a.textbook || a.pages).length;
+      const additionalCount = (session.additionalClasses || []).length;
+      const isSelected = deferredReportData.currentSessionIndex === index;
+      return (
+        <div key={session.id} className="relative flex items-center">
+          {/* 순서 변경 모드: 좌우 화살표 */}
+          {reorderMode && (
+            <button
+              onClick={() => moveSession(index, -1)}
+              disabled={index === 0}
+              className={`w-5 h-full rounded-l text-xs flex items-center justify-center transition-all ${index === 0 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
+              title="왼쪽으로 이동"
+            >
+              ‹
+            </button>
+          )}
+          <button
+            onClick={() => {
+              if (reorderMode) return; // 순서 변경 모드에서는 선택 비활성화
+              const normalized = {
+                sessionType: 'regular',
+                attendanceStatus: 'present',
+                lessonContents: [{ textbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }],
+                assignments: [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }],
+                problemSets: [],
+                tests: [],
+                additionalClasses: [],
+                studentChecklists: [],
+                understanding: 3, participation: 3, attitude: 3,
+                concentration: 3, problemSolving: 3, questioning: 3,
+                selfDirected: 3, persistence: 3,
+                hasHomework: true, homework: 3,
+                homeworkExempt: false, awards: [],
+                praiseMessage: '', note: '',
+                ...session,
+                lessonContents: (session.lessonContents && session.lessonContents.length > 0)
+                  ? session.lessonContents
+                  : [{ textbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }],
+                assignments: (session.assignments && session.assignments.length > 0)
+                  ? session.assignments
+                  : [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }],
+              };
+              setReportData(prev => {
+                const newSessions = [...prev.sessions];
+                newSessions[index] = normalized;
+                return { ...prev, sessions: newSessions, currentSessionIndex: index };
+              });
+            }}
+            className={`px-3 py-1.5 text-xs font-medium transition-all ${ reorderMode ? 'bg-amber-50 text-amber-700 border-2 border-amber-300 cursor-grab active:cursor-grabbing' : isSelected ? 'bg-blue-600 text-white shadow-md rounded-lg' : 'bg-gray-100 text-gray-600 hover:bg-gray-200 rounded-lg' } ${reorderMode ? (isSelected ? 'ring-2 ring-amber-400' : '') : ''}`}
+          >
+            {session.sessionType && session.sessionType !== 'regular' && (
+              <span className={`mr-1 px-1 py-0.5 rounded text-xs ${sessionTypeLabels[session.sessionType]?.bgColor || ''} ${sessionTypeLabels[session.sessionType]?.textColor || ''}`}>
+                {sessionTypeLabels[session.sessionType]?.label || ''}
+              </span>
+            )}
+            {reorderMode && <span className="mr-1 text-amber-400">⠿</span>}
+            {session.sessionNumber}회 {score !== null ? `(${score}점)` : ''}{assignmentCount > 0 ? ` 📋${assignmentCount}` : ''}{additionalCount > 0 ? ` +${additionalCount}` : ''}{(session.awards || []).length > 0 ? ` 🏆${(session.awards || []).length}` : ''}{session.homeworkExempt ? ' 📚면제' : ''}
+          </button>
+          {/* 순서 변경 모드: 우측 화살표 */}
+          {reorderMode && (
+            <button
+              onClick={() => moveSession(index, 1)}
+              disabled={index === deferredReportData.sessions.length - 1}
+              className={`w-5 h-full rounded-r text-xs flex items-center justify-center transition-all ${index === deferredReportData.sessions.length - 1 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
+              title="오른쪽으로 이동"
+            >
+              ›
+            </button>
+          )}
+        </div>
+      );
+    });
+  }, [deferredReportData.sessions, deferredReportData.currentSessionIndex, reorderMode]); // eslint-disable-line
+
   // ========== 채점 기능 함수들 ==========
   const questionTypes = ['계산', '개념', '응용', '서술형', '도형', '방정식', '함수', '확률', '기타'];
   const unitOptions = ['수와 연산', '문자와 식', '방정식', '부등식', '함수', '도형', '확률과 통계', '기타'];
@@ -25226,6 +25306,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 </div>
               )}
               
+              {/* ⚡ 분석·차트 영역 — sessions 기반 무거운 계산 + recharts 3개. 타이핑 중
+                  (deferredReportData !== reportData)에는 렌더를 건너뛰어 입력이 즉각 반응하고,
+                  타이핑을 멈추면 다시 표시. (타이핑 세션 시작/끝에만 전환 → 깜빡임 없음) */}
+              {(deferredReportData === reportData) && (<>
               {/* ★ AI 학습 상태 수시 점검 */}
               {(() => {
                 // 자동 데이터 분석
@@ -25790,6 +25874,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   </div>
                 );
               })()}
+              </>)}
             </div>
           )}
         </div>
@@ -25802,80 +25887,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
               {/* 세션 탭 – 가로 스크롤 (세션이 많아져도 한 줄 유지) */}
               <div className="flex overflow-x-auto gap-1 mb-1 pb-2 items-center" style={{ scrollbarWidth: 'thin', WebkitOverflowScrolling: 'touch' }}>
                 <div className="flex gap-1 items-center flex-nowrap min-w-max">
-                {reportData.sessions.map((session, index) => {
-                  const score = getSessionScore(session);
-                  const assignmentCount = (session.assignments || []).filter(a => a.textbook || a.pages).length;
-                  const additionalCount = (session.additionalClasses || []).length;
-                  const isSelected = reportData.currentSessionIndex === index;
-                  return (
-                    <div key={session.id} className="relative flex items-center">
-                      {/* 순서 변경 모드: 좌우 화살표 */}
-                      {reorderMode && (
-                        <button
-                          onClick={() => moveSession(index, -1)}
-                          disabled={index === 0}
-                          className={`w-5 h-full rounded-l text-xs flex items-center justify-center transition-all ${index === 0 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
-                          title="왼쪽으로 이동"
-                        >
-                          ‹
-                        </button>
-                      )}
-                      <button
-                        onClick={() => {
-                          if (reorderMode) return; // 순서 변경 모드에서는 선택 비활성화
-                          const normalized = {
-                            sessionType: 'regular',
-                            attendanceStatus: 'present',
-                            lessonContents: [{ textbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }],
-                            assignments: [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }],
-                            problemSets: [],
-                            tests: [],
-                            additionalClasses: [],
-                            studentChecklists: [],
-                            understanding: 3, participation: 3, attitude: 3,
-                            concentration: 3, problemSolving: 3, questioning: 3,
-                            selfDirected: 3, persistence: 3,
-                            hasHomework: true, homework: 3,
-                            homeworkExempt: false, awards: [],
-                            praiseMessage: '', note: '',
-                            ...session,
-                            lessonContents: (session.lessonContents && session.lessonContents.length > 0)
-                              ? session.lessonContents
-                              : [{ textbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }],
-                            assignments: (session.assignments && session.assignments.length > 0)
-                              ? session.assignments
-                              : [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }],
-                          };
-                          setReportData(prev => {
-                            const newSessions = [...prev.sessions];
-                            newSessions[index] = normalized;
-                            return { ...prev, sessions: newSessions, currentSessionIndex: index };
-                          });
-                        }}
-                        className={`px-3 py-1.5 text-xs font-medium transition-all ${ reorderMode ? 'bg-amber-50 text-amber-700 border-2 border-amber-300 cursor-grab active:cursor-grabbing' : isSelected ? 'bg-blue-600 text-white shadow-md rounded-lg' : 'bg-gray-100 text-gray-600 hover:bg-gray-200 rounded-lg' } ${reorderMode ? (isSelected ? 'ring-2 ring-amber-400' : '') : ''}`}
-                      >
-                        {session.sessionType && session.sessionType !== 'regular' && (
-                          <span className={`mr-1 px-1 py-0.5 rounded text-xs ${sessionTypeLabels[session.sessionType]?.bgColor || ''} ${sessionTypeLabels[session.sessionType]?.textColor || ''}`}>
-                            {sessionTypeLabels[session.sessionType]?.label || ''}
-                          </span>
-                        )}
-                        {reorderMode && <span className="mr-1 text-amber-400">⠿</span>}
-                        {session.sessionNumber}회 {score !== null ? `(${score}점)` : ''}{assignmentCount > 0 ? ` 📋${assignmentCount}` : ''}{additionalCount > 0 ? ` +${additionalCount}` : ''}{(session.awards || []).length > 0 ? ` 🏆${(session.awards || []).length}` : ''}{session.homeworkExempt ? ' 📚면제' : ''}
-                      </button>
-                      {/* 순서 변경 모드: 우측 화살표 */}
-                      {reorderMode && (
-                        <button
-                          onClick={() => moveSession(index, 1)}
-                          disabled={index === reportData.sessions.length - 1}
-                          className={`w-5 h-full rounded-r text-xs flex items-center justify-center transition-all ${index === reportData.sessions.length - 1 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-amber-200 text-amber-700 hover:bg-amber-300'}`}
-                          title="오른쪽으로 이동"
-                        >
-                          ›
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                {sessionTabsJsx}
                 {/* + 추가 버튼 */}
                 {!reorderMode && (
                   <button onClick={() => setShowAddSessionModal(true)} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-green-100 text-green-700 hover:bg-green-200 flex-shrink-0">
