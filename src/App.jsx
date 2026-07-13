@@ -19443,6 +19443,32 @@ const getSessionScore = (session) => {
   return Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
 };
 
+// ⚡ FastField — 입력 성능 최적화용 로컬 상태 입력.
+//   타이핑은 로컬 state로 즉시 받고, 상위(reportData) 커밋은 타이핑을 멈춘 뒤(debounce)
+//   또는 필드를 벗어날 때(blur)만 수행. → 타이핑 중 시험 O/X 그리드·문제 블록 재렌더가
+//   완전히 사라져 입력이 즉각 반응. 외부 value가 바뀌면(세션 전환 등) 편집 중이 아닐 때만 동기화.
+//   as="input"(기본) 또는 as="textarea". type/className/placeholder 등은 rest로 전달.
+const FastField = React.memo(function FastField({ value, onCommit, as = 'input', debounceMs = 250, ...rest }) {
+  const [local, setLocal] = React.useState(value == null ? '' : value);
+  const editingRef = React.useRef(false);
+  const timerRef = React.useRef(null);
+  React.useEffect(() => {
+    if (!editingRef.current) setLocal(value == null ? '' : value);
+  }, [value]);
+  React.useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  const fire = (v) => { editingRef.current = false; if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; } onCommit(v); };
+  const handleChange = (e) => {
+    const v = e.target.value;
+    editingRef.current = true;
+    setLocal(v);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => fire(v), debounceMs);
+  };
+  const handleBlur = () => fire(local);
+  const Comp = as;
+  return <Comp {...rest} value={local} onChange={handleChange} onBlur={handleBlur} />;
+});
+
 const getScoreColor = (score) => {
   const colors = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6'];
   return colors[score - 1] || '#gray';
@@ -26355,12 +26381,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         )}
                         <div className="flex flex-wrap gap-1 items-center">
                           {ps.textbook === '기타' ? (
-                            <input 
-                              type="text" 
-                              value={ps.customTextbook || ''} 
-                              onChange={(e) => updateProblemSet(ps.id, 'customTextbook', e.target.value)} 
-                              className="w-24 p-1 border rounded text-xs" 
-                              placeholder="교재명 입력" 
+                            <FastField
+                              type="text"
+                              value={ps.customTextbook || ''}
+                              onCommit={(v) => updateProblemSet(ps.id, 'customTextbook', v)}
+                              className="w-24 p-1 border rounded text-xs"
+                              placeholder="교재명 입력"
                             />
                           ) : (
                             <span className="text-xs font-medium text-blue-600 w-20 truncate">{ps.textbook}</span>
@@ -26374,9 +26400,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             <option value="1학기">1학기</option>
                             <option value="2학기">2학기</option>
                           </select>
-                          <input type="number" value={ps.totalProblems} onChange={(e) => updateProblemSet(ps.id, 'totalProblems', parseInt(e.target.value) || 0)}
+                          <FastField type="number" value={ps.totalProblems} onCommit={(v) => updateProblemSet(ps.id, 'totalProblems', parseInt(v) || 0)}
                             className="w-14 p-1 border rounded text-xs" placeholder="문제" />
-                          <input type="number" value={ps.correctAnswers} onChange={(e) => updateProblemSet(ps.id, 'correctAnswers', parseInt(e.target.value) || 0)}
+                          <FastField type="number" value={ps.correctAnswers} onCommit={(v) => updateProblemSet(ps.id, 'correctAnswers', parseInt(v) || 0)}
                             className="w-14 p-1 border rounded text-xs" placeholder="정답" />
                           <span className="text-xs text-purple-600 font-medium w-12">
                             {ps.totalProblems > 0 ? Math.round((ps.correctAnswers / ps.totalProblems) * 100) : 0}%
@@ -26783,9 +26809,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             <option value="기타">✏️ 기타</option>
                           </select>
                           <div className="flex items-center gap-2 w-full min-w-0">
-                            <input type="number" value={currentSession.testScore} onChange={(e) => updateSessionField('testScore', e.target.value)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="점수" readOnly={currentSession.testAnswers?.length > 0} />
+                            <FastField type="number" value={currentSession.testScore} onCommit={(v) => updateSessionField('testScore', v)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="점수" readOnly={currentSession.testAnswers?.length > 0} />
                             <span className="text-gray-500 text-xs shrink-0">/</span>
-                            <input type="number" value={currentSession.testTotal} onChange={(e) => updateSessionField('testTotal', e.target.value)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="만점" />
+                            <FastField type="number" value={currentSession.testTotal} onCommit={(v) => updateSessionField('testTotal', v)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="만점" />
                           </div>
                           {currentSession.testAnswers?.length > 0 && currentSession.testType !== '체킹누적테스트' && (() => {
                             const userTotal = parseFloat(currentSession.testTotal);
@@ -26805,15 +26831,15 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           )}
                         </div>
                         {currentSession.testType === '기타' && (
-                          <input type="text" value={currentSession.customTestName || ''} onChange={(e) => updateSessionField('customTestName', e.target.value)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험명 (예: 경시대회)" />
+                          <FastField type="text" value={currentSession.customTestName || ''} onCommit={(v) => updateSessionField('customTestName', v)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험명 (예: 경시대회)" />
                         )}
-                        <input type="text" value={currentSession.testScope || ''} onChange={(e) => updateSessionField('testScope', e.target.value)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험 범위" />
+                        <FastField type="text" value={currentSession.testScope || ''} onCommit={(v) => updateSessionField('testScope', v)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험 범위" />
                         {/* 채점판 */}
                         <div className="p-2 bg-gray-50 rounded">
                           <div className="space-y-2 mb-2">
                             <div className="flex items-center gap-2">
                               <span className="text-xs text-gray-600">문제 수</span>
-                              <input type="number" value={currentSession.testQuestionCount ?? 10} onChange={(e) => updateSessionField('testQuestionCount', Math.max(0, parseInt(e.target.value) || 0))} className="w-14 p-1.5 border rounded text-xs text-center" min="0" max="50" />
+                              <FastField type="number" value={currentSession.testQuestionCount ?? 10} onCommit={(v) => updateSessionField('testQuestionCount', Math.max(0, parseInt(v) || 0))} className="w-14 p-1.5 border rounded text-xs text-center" min="0" max="50" />
                               <button onClick={() => initTestAnswers(currentSession.testQuestionCount ?? 10)} className="px-2 py-1.5 bg-blue-500 text-white rounded text-xs">채점판</button>
                             </div>
                             {currentSession.testAnswers?.length > 0 && (
@@ -26997,19 +27023,19 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             const hasAnswers = (test.testAnswers || []).length > 0;
                             return (
                               <div className="flex items-center gap-2 w-full min-w-0">
-                                <input
+                                <FastField
                                   type="number"
                                   value={test.testScore || ''}
-                                  onChange={(e) => !hasAnswers && updateTestField(testIndex, 'testScore', e.target.value)}
+                                  onCommit={(v) => !hasAnswers && updateTestField(testIndex, 'testScore', v)}
                                   className={`flex-1 min-w-0 p-2 border rounded text-xs text-center font-bold ${hasAnswers ? 'bg-gray-50 text-blue-700 border-blue-200' : ''}`}
                                   placeholder="점수"
                                   readOnly={hasAnswers}
                                 />
                                 <span className="text-gray-500 text-xs shrink-0">/</span>
-                                <input
+                                <FastField
                                   type="number"
                                   value={test.testTotal || ''}
-                                  onChange={(e) => !hasAnswers && updateTestField(testIndex, 'testTotal', e.target.value)}
+                                  onCommit={(v) => !hasAnswers && updateTestField(testIndex, 'testTotal', v)}
                                   className={`flex-1 min-w-0 p-2 border rounded text-xs text-center ${hasAnswers ? 'bg-gray-50 border-blue-200' : ''}`}
                                   placeholder="만점"
                                   readOnly={hasAnswers}
@@ -27022,7 +27048,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           })()}
                         </div>
                         {test.testType === '기타' && (
-                          <input type="text" value={test.customTestName || ''} onChange={(e) => updateTestField(testIndex, 'customTestName', e.target.value)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험명 (예: 경시대회)" />
+                          <FastField type="text" value={test.customTestName || ''} onCommit={(v) => updateTestField(testIndex, 'customTestName', v)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험명 (예: 경시대회)" />
                         )}
 
                         {/* ── 🧠 종합 개념 테스트: 학부모 진단 리포트 작성 UI ── */}
@@ -27411,7 +27437,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               </div>
                             )}
                             {/* 시험 범위 */}
-                            <input type="text" value={test.testScope || ''} onChange={(e) => updateTestField(testIndex, 'testScope', e.target.value)} className="w-full p-2 border border-red-200 rounded text-xs mt-2 bg-white" placeholder="시험 범위 (예: 1~3단원)" />
+                            <FastField type="text" value={test.testScope || ''} onCommit={(v) => updateTestField(testIndex, 'testScope', v)} className="w-full p-2 border border-red-200 rounded text-xs mt-2 bg-white" placeholder="시험 범위 (예: 1~3단원)" />
                           </div>
                         )}
 
@@ -27475,14 +27501,14 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               </div>
                             )}
                             {/* 시험 범위 */}
-                            <input type="text" value={test.testScope || ''} onChange={(e) => updateTestField(testIndex, 'testScope', e.target.value)} className="w-full p-2 border border-green-200 rounded text-xs mt-2 bg-white" placeholder="평가 범위" />
+                            <FastField type="text" value={test.testScope || ''} onCommit={(v) => updateTestField(testIndex, 'testScope', v)} className="w-full p-2 border border-green-200 rounded text-xs mt-2 bg-white" placeholder="평가 범위" />
                           </div>
                         )}
 
                         {/* 정기고사·성취도평가 이외 나머지 시험 종류: 기존 상세 입력 UI */}
                         {test.testType && test.testType !== '정기고사' && test.testType !== '성취도평가' && (
                           <>
-                            <input type="text" value={test.testScope || ''} onChange={(e) => updateTestField(testIndex, 'testScope', e.target.value)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험 범위" />
+                            <FastField type="text" value={test.testScope || ''} onCommit={(v) => updateTestField(testIndex, 'testScope', v)} className="w-full p-2 border rounded text-xs mb-2" placeholder="시험 범위" />
                             
                             {/* 난이도 선택: 체킹누적테스트는 상단 A/B/C/D로 이미 처리, 종합 개념 테스트는 백지테스트라 난이도 분류 없음 */}
                             {test.testType !== '체킹누적테스트' && test.testType !== '종합 개념 테스트' && (
@@ -27514,16 +27540,16 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               <div>
                                 <label className="text-xs text-gray-500 block mb-1">📈 실제 정답률 범위</label>
                                 <div className="flex items-center gap-1">
-                                  <input type="number" value={test.actualAccuracyMin || ''} onChange={(e) => updateTestField(testIndex, 'actualAccuracyMin', e.target.value)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="최소" min="0" max="100" />
+                                  <FastField type="number" value={test.actualAccuracyMin || ''} onCommit={(v) => updateTestField(testIndex, 'actualAccuracyMin', v)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="최소" min="0" max="100" />
                                   <span className="text-xs text-gray-400">~</span>
-                                  <input type="number" value={test.actualAccuracyMax || ''} onChange={(e) => updateTestField(testIndex, 'actualAccuracyMax', e.target.value)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="최대" min="0" max="100" />
+                                  <FastField type="number" value={test.actualAccuracyMax || ''} onCommit={(v) => updateTestField(testIndex, 'actualAccuracyMax', v)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="최대" min="0" max="100" />
                                   <span className="text-xs text-gray-500">%</span>
                                 </div>
                               </div>
                               <div>
                                 <label className="text-xs text-gray-500 block mb-1">🎯 목표 정답률</label>
                                 <div className="flex items-center gap-1">
-                                  <input type="number" value={test.targetAccuracy || ''} onChange={(e) => updateTestField(testIndex, 'targetAccuracy', e.target.value)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="목표" min="0" max="100" />
+                                  <FastField type="number" value={test.targetAccuracy || ''} onCommit={(v) => updateTestField(testIndex, 'targetAccuracy', v)} className="flex-1 p-1.5 border rounded text-xs text-center" placeholder="목표" min="0" max="100" />
                                   <span className="text-xs text-gray-500">%</span>
                                 </div>
                               </div>
@@ -27537,7 +27563,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               <div className="flex flex-col gap-1.5">
                                 <div style={{display:'flex', alignItems:'center', gap:'6px', width:'100%'}}>
                                   <span style={{fontSize:'11px', color:'#9ca3af', whiteSpace:'nowrap', flexShrink:0}}>제한:</span>
-                                  <input type="number" value={test.timeLimit || ''} onChange={(e) => updateTestField(testIndex, 'timeLimit', e.target.value)} style={{flex:1, minWidth:0, padding:'5px', border:'1px solid #d1d5db', borderRadius:'4px', fontSize:'12px', textAlign:'center'}} placeholder="분" min="1" />
+                                  <FastField type="number" value={test.timeLimit || ''} onCommit={(v) => updateTestField(testIndex, 'timeLimit', v)} style={{flex:1, minWidth:0, padding:'5px', border:'1px solid #d1d5db', borderRadius:'4px', fontSize:'12px', textAlign:'center'}} placeholder="분" min="1" />
                                   <span style={{fontSize:'11px', color:'#9ca3af', whiteSpace:'nowrap', flexShrink:0}}>분</span>
                                 </div>
                                 <div style={{display:'flex', alignItems:'center', gap:'6px', width:'100%'}}>
@@ -27743,10 +27769,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                   )}
                                                 </div>
                                                 {/* 배점 입력 */}
-                                                <input
+                                                <FastField
                                                   type="number"
                                                   value={pt === undefined || pt === '' ? '' : pt}
-                                                  onChange={(e) => updateProblemPoint(testIndex, idx, e.target.value)}
+                                                  onCommit={(v) => updateProblemPoint(testIndex, idx, v)}
                                                   className="w-10 p-1 border border-gray-300 rounded text-center text-sm bg-white"
                                                   placeholder="점"
                                                   min="0"
@@ -27828,10 +27854,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                                                   <div className="flex flex-col gap-0.5">
                                                     <label className="text-xs text-gray-500">배점</label>
-                                                    <input
+                                                    <FastField
                                                       type="number"
                                                       value={pt === undefined || pt === '' ? '' : pt}
-                                                      onChange={(e) => updateProblemPoint(testIndex, idx, e.target.value)}
+                                                      onCommit={(v) => updateProblemPoint(testIndex, idx, v)}
                                                       className="w-full p-1.5 border border-purple-200 rounded text-xs text-center bg-white focus:ring-1 focus:ring-purple-400"
                                                       placeholder="배점"
                                                       min="0"
@@ -27842,10 +27868,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                       맞은점수
                                                       {pt ? <span className="text-purple-500"> (/{pt})</span> : ''}
                                                     </label>
-                                                    <input
+                                                    <FastField
                                                       type="number"
                                                       value={sc === undefined || sc === '' ? '' : sc}
-                                                      onChange={(e) => updateProblemScore(testIndex, idx, e.target.value)}
+                                                      onCommit={(v) => updateProblemScore(testIndex, idx, v)}
                                                       disabled={answer === true || answer === null}
                                                       className={`w-full p-1.5 border rounded text-xs text-center ${answer === false ? 'border-red-300 bg-white focus:ring-1 focus:ring-red-400' : 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed'}`}
                                                       placeholder={answer === true ? '만점' : '점수'}
