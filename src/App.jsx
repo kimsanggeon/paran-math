@@ -22368,6 +22368,25 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     });
   };
 
+  // ⚡ 과제 틀린 문제 개별 필드 업데이트 — updateWrongProblem과 동일한 race-safe 패턴.
+  //   FastField debounce 커밋이 여러 항목에 걸쳐도 최신 상태 기반으로 한 필드만 갱신.
+  const updateAssignmentWrongProblem = (assignmentId, wpIndex, field, value) => {
+    setReportData(prev => {
+      const newSessions = [...prev.sessions];
+      const session = newSessions[prev.currentSessionIndex];
+      if (!session) return prev;
+      const newAssignments = (session.assignments || []).map(a => {
+        if (a.id !== assignmentId) return a;
+        const list = [...(a.wrongProblemsList || [])];
+        if (wpIndex < 0 || wpIndex >= list.length) return a;
+        list[wpIndex] = { ...list[wpIndex], [field]: value };
+        return { ...a, wrongProblemsList: list };
+      });
+      newSessions[prev.currentSessionIndex] = { ...session, assignments: newAssignments };
+      return { ...prev, sessions: newSessions };
+    });
+  };
+
   const removeAssignment = (assignmentId) => {
     setReportData(prev => {
       const newSessions = [...prev.sessions];
@@ -23111,6 +23130,580 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       );
     });
   }, [deferredReportData.sessions, deferredReportData.currentSessionIndex, reorderMode]); // eslint-disable-line
+
+  // ⚡ 분석·차트 영역(AI 수시점검 + recharts 3개) — deferredReportData 기반 "요소 캐싱".
+  //    긴급 렌더(타이핑·클릭)에서는 이전 JSX 요소를 그대로 재사용해 하위 트리 재조정을 통째로 생략,
+  //    입력이 멈춘 뒤 한 번만 재계산. (이전의 타이핑 중 언마운트→재마운트 방식은 recharts
+  //    재마운트 비용이 재렌더보다 커서 오히려 전체 체감이 느려지는 역효과 → 이 방식으로 교체)
+  const analysisChartsJsx = useMemo(() => {
+    const reportData = deferredReportData; // eslint-disable-line
+    return (<>
+              {/* ★ AI 학습 상태 수시 점검 */}
+              {(() => {
+                // 자동 데이터 분석
+                const sessions = reportData.sessions || [];
+                const recentSessions = sessions.slice(-10);
+                const allSessions = sessions;
+                
+                // 1. 시험 정답률 추이
+                const testScores = [];
+                sessions.forEach(s => {
+                  const processT = (t, date) => {
+                    if (!t.testAnswers?.length) return;
+                    const total = t.testAnswers.filter(a => a !== null && a !== undefined).length;
+                    const correct = t.testAnswers.filter(a => a === true).length;
+                    if (total >= 3) testScores.push({ date, pct: Math.round((correct / total) * 100) });
+                  };
+                  if (s.testType && s.testAnswers?.length) processT(s, s.date);
+                  (s.tests || []).forEach(t => processT(t, s.date));
+                });
+                const recentTests = testScores.slice(-5);
+                const olderTests = testScores.slice(-10, -5);
+                const recentAvg = recentTests.length > 0 ? Math.round(recentTests.reduce((s, t) => s + t.pct, 0) / recentTests.length) : null;
+                const olderAvg = olderTests.length > 0 ? Math.round(olderTests.reduce((s, t) => s + t.pct, 0) / olderTests.length) : null;
+                const scoreTrend = recentAvg !== null && olderAvg !== null ? recentAvg - olderAvg : null;
+                
+                // 2. 출석률
+                const presentCount = allSessions.filter(s => s.attendanceStatus === 'present' || s.attendanceStatus === 'late').length;
+                const attendRate = allSessions.length > 0 ? Math.round((presentCount / allSessions.length) * 100) : null;
+                const lateCount = allSessions.filter(s => s.attendanceStatus === 'late').length;
+                
+                // 3. 과제 완료율
+                let hwTotal = 0, hwDone = 0;
+                allSessions.forEach(s => {
+                  (s.assignments || []).forEach(a => { if (a.textbook) { hwTotal++; if (a.completed) hwDone++; } });
+                  (s.lessonContents || []).filter(c => c.isAssignment).forEach(() => { hwTotal++; });
+                });
+                const hwRate = hwTotal > 0 ? Math.round((hwDone / hwTotal) * 100) : null;
+                
+                // 4. 오답 유형 집중도
+                const errorCounts = {};
+                allSessions.forEach(s => {
+                  (s.problemSets || []).forEach(ps => {
+                    (ps.wrongTypes || []).forEach(et => { if (et) errorCounts[et] = (errorCounts[et] || 0) + 1; });
+                    (ps.wrongProblemsList || []).forEach(wp => { if (wp.errorType) errorCounts[wp.errorType] = (errorCounts[wp.errorType] || 0) + 1; });
+                  });
+                  (s.assignments || []).forEach(a => {
+                    (a.wrongProblemsList || []).forEach(wp => { if (wp.errorType) errorCounts[wp.errorType] = (errorCounts[wp.errorType] || 0) + 1; });
+                  });
+                });
+                const topError = Object.entries(errorCounts).sort((a, b) => b[1] - a[1])[0];
+                const errorLabels = { '개념':'개념','계산':'계산','해석':'해석','전략':'전략','조건':'조건','시간':'시간','단위':'단위','기타':'기타', careless:'계산', concept:'개념', understanding:'해석', formula:'개념', process:'전략', time:'시간', reading:'조건', blank:'기타' };
+                
+                // 5. 수업 빈도 (최근 2주)
+                const twoWeeksAgo = new Date(); twoWeeksAgo.setDate(twoWeeksAgo.getDate() - 14);
+                const twoWeekStr = twoWeeksAgo.toISOString().split('T')[0];
+                const recentSessionCount = sessions.filter(s => s.date >= twoWeekStr).length;
+                
+                // 6. 이해도 추이
+                const understandings = recentSessions.filter(s => s.understanding).map(s => s.understanding);
+                const avgUnderstanding = understandings.length > 0 ? Math.round(understandings.reduce((a, b) => a + b, 0) / understandings.length * 10) / 10 : null;
+                
+                // 상태 판정
+                const getStatus = (value, good, warn) => {
+                  if (value === null) return { level: 'none', color: 'bg-gray-100 text-gray-400', icon: '⚪' };
+                  if (value >= good) return { level: 'good', color: 'bg-green-100 text-green-700', icon: '🟢' };
+                  if (value >= warn) return { level: 'warn', color: 'bg-yellow-100 text-yellow-700', icon: '🟡' };
+                  return { level: 'bad', color: 'bg-red-100 text-red-700', icon: '🔴' };
+                };
+                
+                const indicators = [
+                  { label: '시험 정답률', value: recentAvg, display: recentAvg !== null ? `${recentAvg}%` : '데이터 없음', status: getStatus(recentAvg, 80, 60), trend: scoreTrend, detail: scoreTrend !== null ? `전기 대비 ${scoreTrend >= 0 ? '+' : ''}${scoreTrend}%p` : '' },
+                  { label: '출석률', value: attendRate, display: attendRate !== null ? `${attendRate}%` : '데이터 없음', status: getStatus(attendRate, 90, 75), detail: lateCount > 0 ? `지각 ${lateCount}회 포함` : '' },
+                  { label: '과제 완료율', value: hwRate, display: hwRate !== null ? `${hwRate}%` : '데이터 없음', status: getStatus(hwRate, 80, 50), detail: hwTotal > 0 ? `${hwDone}/${hwTotal}건 완료` : '' },
+                  { label: '이해도', value: avgUnderstanding ? avgUnderstanding * 20 : null, display: avgUnderstanding !== null ? `${avgUnderstanding}/5` : '데이터 없음', status: getStatus(avgUnderstanding ? avgUnderstanding * 20 : null, 70, 50), detail: '' },
+                  { label: '최근 수업 빈도', value: recentSessionCount > 0 ? 100 : 0, display: `${recentSessionCount}회/2주`, status: getStatus(recentSessionCount >= 3 ? 100 : recentSessionCount >= 1 ? 70 : 0, 80, 60), detail: '' },
+                ];
+                
+                const warnings = [];
+                if (scoreTrend !== null && scoreTrend < -10) warnings.push({ icon: '📉', text: `시험 정답률이 ${Math.abs(scoreTrend)}%p 하락했습니다. 보강이 필요할 수 있습니다.`, severity: 'high' });
+                if (recentAvg !== null && recentAvg < 50) warnings.push({ icon: '⚠️', text: '시험 정답률이 50% 미만입니다. 기본 개념 재점검이 시급합니다.', severity: 'high' });
+                if (attendRate !== null && attendRate < 80) warnings.push({ icon: '🏫', text: `출석률 ${attendRate}%. 결석이 잦으면 학습 연속성이 깨집니다.`, severity: 'medium' });
+                if (hwRate !== null && hwRate < 50) warnings.push({ icon: '📝', text: `과제 완료율이 ${hwRate}%로 낮습니다. 가정 학습 점검이 필요합니다.`, severity: 'medium' });
+                if (topError && topError[1] >= 5) warnings.push({ icon: '🔍', text: `"${errorLabels[topError[0]] || topError[0]}" 유형의 오답이 ${topError[1]}건 누적되어 있습니다.`, severity: 'medium' });
+                if (recentSessionCount === 0) warnings.push({ icon: '📅', text: '최근 2주간 수업 기록이 없습니다.', severity: 'high' });
+                if (avgUnderstanding !== null && avgUnderstanding < 2.5) warnings.push({ icon: '💡', text: '최근 이해도가 낮습니다. 수업 난이도 조정을 고려해 보세요.', severity: 'medium' });
+                
+                // 긍정 지표
+                const positives = [];
+                if (scoreTrend !== null && scoreTrend > 5) positives.push(`📈 시험 정답률 ${scoreTrend}%p 상승!`);
+                if (attendRate !== null && attendRate >= 95) positives.push('🏫 출석률 우수!');
+                if (hwRate !== null && hwRate >= 90) positives.push('📝 과제 성실 이행!');
+                if (recentAvg !== null && recentAvg >= 90) positives.push('🌟 시험 성적 우수!');
+                
+                const overallScore = indicators.filter(i => i.value !== null).length > 0
+                  ? Math.round(indicators.filter(i => i.value !== null).reduce((s, i) => s + Math.min(100, Math.max(0, i.value)), 0) / indicators.filter(i => i.value !== null).length)
+                  : null;
+                const overallStatus = getStatus(overallScore, 80, 60);
+                
+                return (
+                  <div className="p-3 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl border border-indigo-200">
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg">🤖</span>
+                        <div>
+                          <p className="text-xs font-bold text-indigo-800">AI 학습 상태 점검</p>
+                          <p className="text-xs text-indigo-500">수업 데이터 기반 자동 분석</p>
+                        </div>
+                      </div>
+                      {overallScore !== null && (
+                        <div className={`px-2 py-1 rounded-lg text-xs font-bold ${overallStatus.color}`}>
+                          {overallStatus.icon} {overallScore}점
+                        </div>
+                      )}
+                    </div>
+                    
+                    {/* 지표 목록 — 테이블형 세로 배치 */}
+                    <div style={{display:'flex', flexDirection:'column', gap:'4px', marginBottom:'12px'}}>
+                      {/* 헤더 행 */}
+                      <div style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', padding:'4px 8px'}}>
+                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700}}>항목</span>
+                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700, textAlign:'center'}}>결과</span>
+                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700, textAlign:'right'}}>상세</span>
+                      </div>
+                      {indicators.map(ind => (
+                        <div key={ind.label} style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', alignItems:'center', padding:'7px 8px', borderRadius:'8px', boxSizing:'border-box'}} className={ind.status.color}>
+                          {/* 레이블 */}
+                          <span style={{fontSize:'12px', fontWeight:600}}>{ind.status.icon} {ind.label}</span>
+                          {/* 값 */}
+                          <span style={{fontSize:'14px', fontWeight:700, textAlign:'center'}}>{ind.display}</span>
+                          {/* 트렌드 + 상세 */}
+                          <div style={{display:'flex', flexDirection:'column', alignItems:'flex-end', gap:'1px'}}>
+                            {ind.trend !== null && ind.trend !== undefined && ind.trend !== 0 && (
+                              <span style={{fontSize:'11px', fontWeight:700, color: ind.trend > 0 ? '#16a34a' : '#dc2626'}}>
+                                {ind.trend > 0 ? '▲' : '▼'} {Math.abs(ind.trend)}%p
+                              </span>
+                            )}
+                            {ind.detail && (
+                              <span style={{fontSize:'10px', opacity:0.7, textAlign:'right'}}>{ind.detail}</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {/* 종합 행 */}
+                      {overallScore !== null && (
+                        <div style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', alignItems:'center', padding:'8px', borderRadius:'8px', background:'linear-gradient(to right,#e0e7ff,#ede9fe)', border:'1px solid #a5b4fc', marginTop:'2px', boxSizing:'border-box'}}>
+                          <span style={{fontSize:'13px', fontWeight:700, color:'#4338ca'}}>📊 종합</span>
+                          <span style={{fontSize:'16px', fontWeight:800, textAlign:'center', color: overallScore >= 80 ? '#16a34a' : overallScore >= 60 ? '#d97706' : '#dc2626'}}>{overallScore}점</span>
+                          <span style={{fontSize:'11px', textAlign:'right', color:'#6366f1'}}>{overallStatus.icon} {overallScore >= 80 ? '양호' : overallScore >= 60 ? '주의' : '위험'}</span>
+                        </div>
+                      )}
+                    </div>
+                    
+                    {/* 경고 */}
+                    {warnings.length > 0 && (
+                      <div className="space-y-1 mb-2">
+                        {warnings.map((w, i) => (
+                          <div key={i} className={`flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg text-xs ${w.severity === 'high' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-yellow-50 text-yellow-700 border border-yellow-200'}`}>
+                            <span className="flex-shrink-0">{w.icon}</span>
+                            <span>{w.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    
+                    {/* 긍정 */}
+                    {positives.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mb-2">
+                        {positives.map((p, i) => (
+                          <span key={i} className="px-2 py-1 bg-green-50 text-green-700 border border-green-200 rounded-lg text-xs">{p}</span>
+                        ))}
+                      </div>
+                    )}
+                    
+                    {/* AI 상세 분석 버튼 */}
+                    <AIDetailedAnalysis reportData={reportData} indicators={indicators} warnings={warnings} positives={positives} />
+                    
+                    {sessions.length === 0 && (
+                      <p className="text-xs text-gray-400 text-center py-2">수업 데이터가 쌓이면 자동으로 분석이 시작됩니다.</p>
+                    )}
+                  </div>
+                );
+              })()}
+              
+              {/* 시험 성적 추이 그래프 */}
+              {(() => {
+                // 시험 데이터 추출
+                const testData = [];
+                let runningCorrect = 0, runningTotal = 0;
+                
+                reportData.sessions.forEach(session => {
+                  // 레거시 시험
+                  if (session.testType && session.testAnswers && session.testAnswers.length > 0) {
+                    const answers = session.testAnswers.filter(a => a !== null && a !== undefined);
+                    const correct = session.testAnswers.filter(a => a === true).length;
+                    const wrong = session.testAnswers.filter(a => a === false).length;
+                    if (answers.length > 0) {
+                      runningCorrect += correct;
+                      runningTotal += answers.length;
+                      testData.push({
+                        date: session.date,
+                        displayDate: session.date ? session.date.slice(5) : '',
+                        name: session.testType === '기타' ? (session.customTestName || '기타') : session.testType,
+                        testType: session.testType,
+                        difficulty: session.difficulty || '',
+                        scope: session.testScope || '',
+                        correct,
+                        wrong,
+                        total: answers.length,
+                        percent: Math.round((correct / answers.length) * 100),
+                        cumPercent: Math.round((runningCorrect / runningTotal) * 100),
+                        passed: session.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                      });
+                    }
+                  }
+
+                  // 다중 시험
+                  (session.tests || []).forEach(test => {
+                    if (test.testType && test.testAnswers && test.testAnswers.length > 0) {
+                      const answers = test.testAnswers.filter(a => a !== null && a !== undefined);
+                      const correct = test.testAnswers.filter(a => a === true).length;
+                      const wrong = test.testAnswers.filter(a => a === false).length;
+                      if (answers.length > 0) {
+                        runningCorrect += correct;
+                        runningTotal += answers.length;
+                        testData.push({
+                          date: session.date,
+                          displayDate: session.date ? session.date.slice(5) : '',
+                          name: test.testType === '기타' ? (test.customTestName || '기타') : test.testType,
+                          testType: test.testType,
+                          difficulty: test.difficulty || '',
+                          scope: test.testScope || '',
+                          correct,
+                          wrong,
+                          total: answers.length,
+                          percent: Math.round((correct / answers.length) * 100),
+                          cumPercent: Math.round((runningCorrect / runningTotal) * 100),
+                          passed: test.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                        });
+                      }
+                    }
+                  });
+                });
+                
+                if (testData.length === 0) return null;
+                
+                const passedCount = testData.filter(t => t.passed).length;
+                const avgPercent = Math.round(testData.reduce((sum, t) => sum + t.percent, 0) / testData.length);
+                
+                return (
+                  <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-lg border border-emerald-200">
+                    <div className="flex items-center justify-between mb-3">
+                      <label className="text-xs font-medium text-emerald-700 flex items-center gap-2">
+                        <TrendingUp size={14} />
+                        시험 성적 추이
+                      </label>
+                      <div className="flex gap-2 text-xs">
+                        <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">총 {testData.length}회</span>
+                        <span className="px-2 py-0.5 bg-green-100 text-green-700 rounded">통과 {passedCount}회</span>
+                        <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded">평균 {avgPercent}%</span>
+                      </div>
+                    </div>
+                    
+                    {/* 그래프 */}
+                    <div className="h-48 bg-white rounded-lg p-2">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={testData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                          <defs>
+                            <linearGradient id="colorTestPercent" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3}/>
+                              <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                          <XAxis dataKey="displayDate" tick={{ fontSize: 10 }} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
+                          <Tooltip 
+                            content={({ active, payload }) => {
+                              if (active && payload && payload.length) {
+                                const data = payload[0].payload;
+                                return (
+                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
+                                    <p className="font-bold">{data.date}</p>
+                                    <p className="text-blue-600">{data.name}</p>
+                                    {data.scope && <p className="text-gray-500">{data.scope}</p>}
+                                    <p>정답: <strong>{data.correct}/{data.total}</strong> ({data.percent}%)</p>
+                                    <p>누적: <strong className="text-emerald-600">{data.cumPercent}%</strong></p>
+                                    {data.passed !== null && (
+                                      <p className={data.passed ? 'text-green-600' : 'text-red-600'}>
+                                        {data.passed ? '✅ 통과' : '🔄 재시험'}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              return null;
+                            }}
+                          />
+                          <Area type="monotone" dataKey="percent" name="당일" stroke="#3b82f6" fill="url(#colorTestPercent)" strokeWidth={2} />
+                          <Line type="monotone" dataKey="cumPercent" name="누적" stroke="#10b981" strokeWidth={3} dot={{ fill: '#10b981', r: 3 }} />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                    
+                    {/* 최근 시험 요약 테이블 */}
+                    <div className="mt-3 max-h-32 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-emerald-100 sticky top-0">
+                          <tr>
+                            <th className="p-1.5 text-left">날짜</th>
+                            <th className="p-1.5 text-left">시험</th>
+                            <th className="p-1.5 text-center">점수</th>
+                            <th className="p-1.5 text-center">정답률</th>
+                            <th className="p-1.5 text-center">누적</th>
+                            <th className="p-1.5 text-center">판정</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {testData.slice(-5).reverse().map((t, idx) => (
+                            <tr key={idx} className={`border-t ${t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
+                              <td className="p-1.5">{t.displayDate}</td>
+                              <td className="p-1.5 truncate max-w-[80px]" title={t.name}>{t.name}</td>
+                              <td className="p-1.5 text-center font-bold">{t.correct}/{t.total}</td>
+                              <td className="p-1.5 text-center">
+                                <span className={`px-1.5 py-0.5 rounded font-bold ${t.percent >= 80 ? 'bg-green-200 text-green-800' : t.percent >= 60 ? 'bg-yellow-200 text-yellow-800' : 'bg-red-200 text-red-800'}`}>
+                                  {t.percent}%
+                                </span>
+                              </td>
+                              <td className="p-1.5 text-center font-bold text-emerald-600">{t.cumPercent}%</td>
+                              <td className="p-1.5 text-center">
+                                {t.passed ? <span className="text-green-600">✅</span> : <span className="text-red-600">🔄</span>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    
+                    {testData.filter(t => !t.passed).length > 0 && (
+                      <div className="mt-2 p-2 bg-red-50 rounded border border-red-200 text-xs text-red-700">
+                        ⚠️ 재시험 필요: {testData.filter(t => !t.passed).map(t => t.name + (t.scope ? `(${t.scope})` : '')).join(', ')}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* 난이도별 시험 성적 분석 그래프 */}
+              {(() => {
+                const diffTests = [];
+                (reportData.sessions || []).forEach(session => {
+                  const extractDiff = (t, d) => {
+                    if (!t.testAnswers || t.testAnswers.length === 0) return;
+                    const diff = t.difficulty || d || '';
+                    if (!diff) return;
+                    const answers = t.testAnswers.filter(a => a !== null && a !== undefined);
+                    const correct = t.testAnswers.filter(a => a === true).length;
+                    if (answers.length > 0) diffTests.push({ difficulty: diff, percent: Math.round((correct / answers.length) * 100) });
+                  };
+                  if (session.testType && session.difficulty) extractDiff(session, session.difficulty);
+                  (session.tests || []).forEach(test => { if (test.testType) extractDiff(test, test.difficulty); });
+                });
+                if (diffTests.length === 0) return null;
+
+                const diffLabelsMap = { highest: '🔴 최상', high: '🟠 상', medium: '🟡 중', 'medium-low': '🟢 중하', low: '🔵 하' };
+                const diffColors = { highest: '#ef4444', high: '#f97316', medium: '#eab308', 'medium-low': '#22c55e', low: '#3b82f6' };
+                const diffOrder = ['highest', 'high', 'medium', 'medium-low', 'low'];
+                const grouped = {};
+                diffTests.forEach(t => {
+                  if (!grouped[t.difficulty]) grouped[t.difficulty] = [];
+                  grouped[t.difficulty].push(t.percent);
+                });
+                const chartData = diffOrder.filter(d => grouped[d]).map(d => ({
+                  level: diffLabelsMap[d] || d,
+                  avgPct: Math.round(grouped[d].reduce((a, b) => a + b, 0) / grouped[d].length),
+                  count: grouped[d].length,
+                  fill: diffColors[d] || '#6b7280'
+                }));
+
+                return (
+                  <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-lg border border-amber-200">
+                    <div className="flex items-center justify-between mb-3">
+                      <label className="text-xs font-medium text-amber-700 flex items-center gap-2">
+                        <BarChart3 size={14} />
+                        난이도별 시험 성적
+                      </label>
+                      <span className="text-xs text-gray-500">{diffTests.length}회 시험 분석</span>
+                    </div>
+                    <div className="h-40 bg-white rounded-lg p-2">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={chartData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                          <XAxis dataKey="level" tick={{ fontSize: 11 }} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
+                          <Tooltip
+                            content={({ active, payload }) => {
+                              if (active && payload && payload.length) {
+                                const d = payload[0].payload;
+                                return (
+                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
+                                    <p className="font-bold">{d.level}</p>
+                                    <p>평균 정답률: <strong>{d.avgPct}%</strong></p>
+                                    <p>시험 횟수: {d.count}회</p>
+                                  </div>
+                                );
+                              }
+                              return null;
+                            }}
+                          />
+                          <Bar dataKey="avgPct" name="평균 정답률" radius={[6, 6, 0, 0]}>
+                            {chartData.map((entry, index) => (
+                              <rect key={index} fill={entry.fill} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {chartData.map((d, i) => (
+                        <div key={i} className="flex items-center gap-1.5 text-xs">
+                          <div className="w-3 h-3 rounded" style={{ background: d.fill }}></div>
+                          <span className="text-gray-700">{d.level}: <strong>{d.avgPct}%</strong> ({d.count}회)</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 문제 풀이 교재 점수 그래프 */}
+              {(() => {
+                // 문제 풀이 데이터 추출
+                const problemData = [];
+                let runningCorrect = 0, runningTotal = 0;
+                
+                reportData.sessions.forEach(session => {
+                  (session.problemSets || []).forEach(ps => {
+                    if (ps.totalProblems && ps.totalProblems > 0) {
+                      const correct = ps.correctAnswers || 0;
+                      const total = ps.totalProblems;
+                      runningCorrect += correct;
+                      runningTotal += total;
+                      
+                      problemData.push({
+                        date: session.date,
+                        displayDate: session.date ? session.date.slice(5) : '',
+                        textbook: ps.textbook || '교재',
+                        grade: ps.grade || '',
+                        semester: ps.semester || '',
+                        correct,
+                        total,
+                        percent: Math.round((correct / total) * 100),
+                        cumPercent: Math.round((runningCorrect / runningTotal) * 100),
+                        wrongCount: (ps.wrongProblems || []).length
+                      });
+                    }
+                  });
+                });
+                
+                if (problemData.length === 0) return null;
+                
+                const totalCorrect = problemData.reduce((sum, p) => sum + p.correct, 0);
+                const totalProblems = problemData.reduce((sum, p) => sum + p.total, 0);
+                const avgPercent = Math.round((totalCorrect / totalProblems) * 100);
+                
+                return (
+                  <div className="p-3 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg border border-blue-200 mt-3">
+                    <div className="flex items-center justify-between mb-3">
+                      <label className="text-xs font-medium text-blue-700 flex items-center gap-2">
+                        <BookOpen size={14} />
+                        문제 풀이 점수 추이
+                      </label>
+                      <div className="flex gap-2 text-xs">
+                        <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded">총 {problemData.length}회</span>
+                        <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">{totalCorrect}/{totalProblems}문제</span>
+                        <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded">평균 {avgPercent}%</span>
+                      </div>
+                    </div>
+                    
+                    {/* 그래프 */}
+                    <div className="h-48 bg-white rounded-lg p-2">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={problemData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                          <defs>
+                            <linearGradient id="colorProblemPercent" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#6366f1" stopOpacity={0.8}/>
+                              <stop offset="95%" stopColor="#6366f1" stopOpacity={0.3}/>
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                          <XAxis dataKey="displayDate" tick={{ fontSize: 10 }} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
+                          <Tooltip 
+                            content={({ active, payload }) => {
+                              if (active && payload && payload.length) {
+                                const data = payload[0].payload;
+                                return (
+                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
+                                    <p className="font-bold">{data.date}</p>
+                                    <p className="text-indigo-600">{data.textbook}</p>
+                                    {data.grade && <p className="text-gray-500">{data.grade} {data.semester}</p>}
+                                    <p>정답: <strong>{data.correct}/{data.total}</strong> ({data.percent}%)</p>
+                                    <p>누적: <strong className="text-blue-600">{data.cumPercent}%</strong></p>
+                                    {data.wrongCount > 0 && (
+                                      <p className="text-red-500">오답: {data.wrongCount}문제</p>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              return null;
+                            }}
+                          />
+                          <Bar dataKey="percent" name="정답률" fill="url(#colorProblemPercent)" radius={[4, 4, 0, 0]} />
+                          <Line type="monotone" dataKey="cumPercent" name="누적" stroke="#3b82f6" strokeWidth={3} dot={{ fill: '#3b82f6', r: 3 }} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                    
+                    {/* 최근 문제 풀이 요약 테이블 */}
+                    <div className="mt-3 max-h-32 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-blue-100 sticky top-0">
+                          <tr>
+                            <th className="p-1.5 text-left">날짜</th>
+                            <th className="p-1.5 text-left">교재</th>
+                            <th className="p-1.5 text-center">맞은 문제</th>
+                            <th className="p-1.5 text-center">정답률</th>
+                            <th className="p-1.5 text-center">누적</th>
+                            <th className="p-1.5 text-center">오답</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {problemData.slice(-5).reverse().map((p, idx) => (
+                            <tr key={idx} className={`border-t ${p.percent >= 80 ? 'bg-green-50' : p.percent >= 60 ? 'bg-yellow-50' : 'bg-red-50'}`}>
+                              <td className="p-1.5">{p.displayDate}</td>
+                              <td className="p-1.5 truncate max-w-[80px]" title={`${p.textbook} ${p.grade} ${p.semester}`}>{p.textbook}</td>
+                              <td className="p-1.5 text-center font-bold">{p.correct}/{p.total}</td>
+                              <td className="p-1.5 text-center">
+                                <span className={`px-1.5 py-0.5 rounded font-bold ${p.percent >= 80 ? 'bg-green-200 text-green-800' : p.percent >= 60 ? 'bg-yellow-200 text-yellow-800' : 'bg-red-200 text-red-800'}`}>
+                                  {p.percent}%
+                                </span>
+                              </td>
+                              <td className="p-1.5 text-center font-bold text-blue-600">{p.cumPercent}%</td>
+                              <td className="p-1.5 text-center">
+                                {p.wrongCount > 0 ? <span className="text-red-600">{p.wrongCount}개</span> : <span className="text-green-600">-</span>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    
+                    {/* 취약 교재 안내 */}
+                    {(() => {
+                      const lowScoreProblems = problemData.filter(p => p.percent < 70);
+                      if (lowScoreProblems.length === 0) return null;
+                      return (
+                        <div className="mt-2 p-2 bg-orange-50 rounded border border-orange-200 text-xs text-orange-700">
+                          ⚠️ 보충 필요: {lowScoreProblems.map(p => p.textbook + (p.grade ? ` ${p.grade}` : '')).filter((v, i, a) => a.indexOf(v) === i).join(', ')}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                );
+              })()}
+    </>);
+  }, [deferredReportData]); // eslint-disable-line
 
   // ========== 채점 기능 함수들 ==========
   const questionTypes = ['계산', '개념', '응용', '서술형', '도형', '방정식', '함수', '확률', '기타'];
@@ -25297,22 +25890,24 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
               <div className="grid md:grid-cols-2 gap-3">
                 <div className="p-3 bg-gradient-to-r from-amber-50 to-yellow-50 rounded-lg border border-amber-200">
                   <label className="block text-xs font-medium text-amber-700 mb-1">🎯 단기 목표</label>
-                  <textarea 
-                    value={reportData.shortTermGoal || ''} 
-                    onChange={(e) => updateField('shortTermGoal', e.target.value)} 
+                  <FastField
+                    as="textarea"
+                    value={reportData.shortTermGoal || ''}
+                    onCommit={(v) => updateField('shortTermGoal', v)}
                     rows={2}
-                    className="w-full p-2 border rounded-lg text-sm" 
-                    placeholder="예: 이번 중간고사 수학 90점 이상" 
+                    className="w-full p-2 border rounded-lg text-sm"
+                    placeholder="예: 이번 중간고사 수학 90점 이상"
                   />
                 </div>
                 <div className="p-3 bg-gradient-to-r from-purple-50 to-pink-50 rounded-lg border border-purple-200">
                   <label className="block text-xs font-medium text-purple-700 mb-1">🚀 장기 목표</label>
-                  <textarea 
-                    value={reportData.longTermGoal || ''} 
-                    onChange={(e) => updateField('longTermGoal', e.target.value)} 
+                  <FastField
+                    as="textarea"
+                    value={reportData.longTermGoal || ''}
+                    onCommit={(v) => updateField('longTermGoal', v)}
                     rows={2}
-                    className="w-full p-2 border rounded-lg text-sm" 
-                    placeholder="예: 수학 내신 1등급 달성" 
+                    className="w-full p-2 border rounded-lg text-sm"
+                    placeholder="예: 수학 내신 1등급 달성"
                   />
                 </div>
               </div>
@@ -25352,575 +25947,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 </div>
               )}
               
-              {/* ⚡ 분석·차트 영역 — sessions 기반 무거운 계산 + recharts 3개. 타이핑 중
-                  (deferredReportData !== reportData)에는 렌더를 건너뛰어 입력이 즉각 반응하고,
-                  타이핑을 멈추면 다시 표시. (타이핑 세션 시작/끝에만 전환 → 깜빡임 없음) */}
-              {(deferredReportData === reportData) && (<>
-              {/* ★ AI 학습 상태 수시 점검 */}
-              {(() => {
-                // 자동 데이터 분석
-                const sessions = reportData.sessions || [];
-                const recentSessions = sessions.slice(-10);
-                const allSessions = sessions;
-                
-                // 1. 시험 정답률 추이
-                const testScores = [];
-                sessions.forEach(s => {
-                  const processT = (t, date) => {
-                    if (!t.testAnswers?.length) return;
-                    const total = t.testAnswers.filter(a => a !== null && a !== undefined).length;
-                    const correct = t.testAnswers.filter(a => a === true).length;
-                    if (total >= 3) testScores.push({ date, pct: Math.round((correct / total) * 100) });
-                  };
-                  if (s.testType && s.testAnswers?.length) processT(s, s.date);
-                  (s.tests || []).forEach(t => processT(t, s.date));
-                });
-                const recentTests = testScores.slice(-5);
-                const olderTests = testScores.slice(-10, -5);
-                const recentAvg = recentTests.length > 0 ? Math.round(recentTests.reduce((s, t) => s + t.pct, 0) / recentTests.length) : null;
-                const olderAvg = olderTests.length > 0 ? Math.round(olderTests.reduce((s, t) => s + t.pct, 0) / olderTests.length) : null;
-                const scoreTrend = recentAvg !== null && olderAvg !== null ? recentAvg - olderAvg : null;
-                
-                // 2. 출석률
-                const presentCount = allSessions.filter(s => s.attendanceStatus === 'present' || s.attendanceStatus === 'late').length;
-                const attendRate = allSessions.length > 0 ? Math.round((presentCount / allSessions.length) * 100) : null;
-                const lateCount = allSessions.filter(s => s.attendanceStatus === 'late').length;
-                
-                // 3. 과제 완료율
-                let hwTotal = 0, hwDone = 0;
-                allSessions.forEach(s => {
-                  (s.assignments || []).forEach(a => { if (a.textbook) { hwTotal++; if (a.completed) hwDone++; } });
-                  (s.lessonContents || []).filter(c => c.isAssignment).forEach(() => { hwTotal++; });
-                });
-                const hwRate = hwTotal > 0 ? Math.round((hwDone / hwTotal) * 100) : null;
-                
-                // 4. 오답 유형 집중도
-                const errorCounts = {};
-                allSessions.forEach(s => {
-                  (s.problemSets || []).forEach(ps => {
-                    (ps.wrongTypes || []).forEach(et => { if (et) errorCounts[et] = (errorCounts[et] || 0) + 1; });
-                    (ps.wrongProblemsList || []).forEach(wp => { if (wp.errorType) errorCounts[wp.errorType] = (errorCounts[wp.errorType] || 0) + 1; });
-                  });
-                  (s.assignments || []).forEach(a => {
-                    (a.wrongProblemsList || []).forEach(wp => { if (wp.errorType) errorCounts[wp.errorType] = (errorCounts[wp.errorType] || 0) + 1; });
-                  });
-                });
-                const topError = Object.entries(errorCounts).sort((a, b) => b[1] - a[1])[0];
-                const errorLabels = { '개념':'개념','계산':'계산','해석':'해석','전략':'전략','조건':'조건','시간':'시간','단위':'단위','기타':'기타', careless:'계산', concept:'개념', understanding:'해석', formula:'개념', process:'전략', time:'시간', reading:'조건', blank:'기타' };
-                
-                // 5. 수업 빈도 (최근 2주)
-                const twoWeeksAgo = new Date(); twoWeeksAgo.setDate(twoWeeksAgo.getDate() - 14);
-                const twoWeekStr = twoWeeksAgo.toISOString().split('T')[0];
-                const recentSessionCount = sessions.filter(s => s.date >= twoWeekStr).length;
-                
-                // 6. 이해도 추이
-                const understandings = recentSessions.filter(s => s.understanding).map(s => s.understanding);
-                const avgUnderstanding = understandings.length > 0 ? Math.round(understandings.reduce((a, b) => a + b, 0) / understandings.length * 10) / 10 : null;
-                
-                // 상태 판정
-                const getStatus = (value, good, warn) => {
-                  if (value === null) return { level: 'none', color: 'bg-gray-100 text-gray-400', icon: '⚪' };
-                  if (value >= good) return { level: 'good', color: 'bg-green-100 text-green-700', icon: '🟢' };
-                  if (value >= warn) return { level: 'warn', color: 'bg-yellow-100 text-yellow-700', icon: '🟡' };
-                  return { level: 'bad', color: 'bg-red-100 text-red-700', icon: '🔴' };
-                };
-                
-                const indicators = [
-                  { label: '시험 정답률', value: recentAvg, display: recentAvg !== null ? `${recentAvg}%` : '데이터 없음', status: getStatus(recentAvg, 80, 60), trend: scoreTrend, detail: scoreTrend !== null ? `전기 대비 ${scoreTrend >= 0 ? '+' : ''}${scoreTrend}%p` : '' },
-                  { label: '출석률', value: attendRate, display: attendRate !== null ? `${attendRate}%` : '데이터 없음', status: getStatus(attendRate, 90, 75), detail: lateCount > 0 ? `지각 ${lateCount}회 포함` : '' },
-                  { label: '과제 완료율', value: hwRate, display: hwRate !== null ? `${hwRate}%` : '데이터 없음', status: getStatus(hwRate, 80, 50), detail: hwTotal > 0 ? `${hwDone}/${hwTotal}건 완료` : '' },
-                  { label: '이해도', value: avgUnderstanding ? avgUnderstanding * 20 : null, display: avgUnderstanding !== null ? `${avgUnderstanding}/5` : '데이터 없음', status: getStatus(avgUnderstanding ? avgUnderstanding * 20 : null, 70, 50), detail: '' },
-                  { label: '최근 수업 빈도', value: recentSessionCount > 0 ? 100 : 0, display: `${recentSessionCount}회/2주`, status: getStatus(recentSessionCount >= 3 ? 100 : recentSessionCount >= 1 ? 70 : 0, 80, 60), detail: '' },
-                ];
-                
-                const warnings = [];
-                if (scoreTrend !== null && scoreTrend < -10) warnings.push({ icon: '📉', text: `시험 정답률이 ${Math.abs(scoreTrend)}%p 하락했습니다. 보강이 필요할 수 있습니다.`, severity: 'high' });
-                if (recentAvg !== null && recentAvg < 50) warnings.push({ icon: '⚠️', text: '시험 정답률이 50% 미만입니다. 기본 개념 재점검이 시급합니다.', severity: 'high' });
-                if (attendRate !== null && attendRate < 80) warnings.push({ icon: '🏫', text: `출석률 ${attendRate}%. 결석이 잦으면 학습 연속성이 깨집니다.`, severity: 'medium' });
-                if (hwRate !== null && hwRate < 50) warnings.push({ icon: '📝', text: `과제 완료율이 ${hwRate}%로 낮습니다. 가정 학습 점검이 필요합니다.`, severity: 'medium' });
-                if (topError && topError[1] >= 5) warnings.push({ icon: '🔍', text: `"${errorLabels[topError[0]] || topError[0]}" 유형의 오답이 ${topError[1]}건 누적되어 있습니다.`, severity: 'medium' });
-                if (recentSessionCount === 0) warnings.push({ icon: '📅', text: '최근 2주간 수업 기록이 없습니다.', severity: 'high' });
-                if (avgUnderstanding !== null && avgUnderstanding < 2.5) warnings.push({ icon: '💡', text: '최근 이해도가 낮습니다. 수업 난이도 조정을 고려해 보세요.', severity: 'medium' });
-                
-                // 긍정 지표
-                const positives = [];
-                if (scoreTrend !== null && scoreTrend > 5) positives.push(`📈 시험 정답률 ${scoreTrend}%p 상승!`);
-                if (attendRate !== null && attendRate >= 95) positives.push('🏫 출석률 우수!');
-                if (hwRate !== null && hwRate >= 90) positives.push('📝 과제 성실 이행!');
-                if (recentAvg !== null && recentAvg >= 90) positives.push('🌟 시험 성적 우수!');
-                
-                const overallScore = indicators.filter(i => i.value !== null).length > 0
-                  ? Math.round(indicators.filter(i => i.value !== null).reduce((s, i) => s + Math.min(100, Math.max(0, i.value)), 0) / indicators.filter(i => i.value !== null).length)
-                  : null;
-                const overallStatus = getStatus(overallScore, 80, 60);
-                
-                return (
-                  <div className="p-3 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl border border-indigo-200">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg">🤖</span>
-                        <div>
-                          <p className="text-xs font-bold text-indigo-800">AI 학습 상태 점검</p>
-                          <p className="text-xs text-indigo-500">수업 데이터 기반 자동 분석</p>
-                        </div>
-                      </div>
-                      {overallScore !== null && (
-                        <div className={`px-2 py-1 rounded-lg text-xs font-bold ${overallStatus.color}`}>
-                          {overallStatus.icon} {overallScore}점
-                        </div>
-                      )}
-                    </div>
-                    
-                    {/* 지표 목록 — 테이블형 세로 배치 */}
-                    <div style={{display:'flex', flexDirection:'column', gap:'4px', marginBottom:'12px'}}>
-                      {/* 헤더 행 */}
-                      <div style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', padding:'4px 8px'}}>
-                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700}}>항목</span>
-                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700, textAlign:'center'}}>결과</span>
-                        <span style={{fontSize:'11px', color:'#6366f1', fontWeight:700, textAlign:'right'}}>상세</span>
-                      </div>
-                      {indicators.map(ind => (
-                        <div key={ind.label} style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', alignItems:'center', padding:'7px 8px', borderRadius:'8px', boxSizing:'border-box'}} className={ind.status.color}>
-                          {/* 레이블 */}
-                          <span style={{fontSize:'12px', fontWeight:600}}>{ind.status.icon} {ind.label}</span>
-                          {/* 값 */}
-                          <span style={{fontSize:'14px', fontWeight:700, textAlign:'center'}}>{ind.display}</span>
-                          {/* 트렌드 + 상세 */}
-                          <div style={{display:'flex', flexDirection:'column', alignItems:'flex-end', gap:'1px'}}>
-                            {ind.trend !== null && ind.trend !== undefined && ind.trend !== 0 && (
-                              <span style={{fontSize:'11px', fontWeight:700, color: ind.trend > 0 ? '#16a34a' : '#dc2626'}}>
-                                {ind.trend > 0 ? '▲' : '▼'} {Math.abs(ind.trend)}%p
-                              </span>
-                            )}
-                            {ind.detail && (
-                              <span style={{fontSize:'10px', opacity:0.7, textAlign:'right'}}>{ind.detail}</span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                      {/* 종합 행 */}
-                      {overallScore !== null && (
-                        <div style={{display:'grid', gridTemplateColumns:'1fr 80px 1fr', gap:'6px', alignItems:'center', padding:'8px', borderRadius:'8px', background:'linear-gradient(to right,#e0e7ff,#ede9fe)', border:'1px solid #a5b4fc', marginTop:'2px', boxSizing:'border-box'}}>
-                          <span style={{fontSize:'13px', fontWeight:700, color:'#4338ca'}}>📊 종합</span>
-                          <span style={{fontSize:'16px', fontWeight:800, textAlign:'center', color: overallScore >= 80 ? '#16a34a' : overallScore >= 60 ? '#d97706' : '#dc2626'}}>{overallScore}점</span>
-                          <span style={{fontSize:'11px', textAlign:'right', color:'#6366f1'}}>{overallStatus.icon} {overallScore >= 80 ? '양호' : overallScore >= 60 ? '주의' : '위험'}</span>
-                        </div>
-                      )}
-                    </div>
-                    
-                    {/* 경고 */}
-                    {warnings.length > 0 && (
-                      <div className="space-y-1 mb-2">
-                        {warnings.map((w, i) => (
-                          <div key={i} className={`flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg text-xs ${w.severity === 'high' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-yellow-50 text-yellow-700 border border-yellow-200'}`}>
-                            <span className="flex-shrink-0">{w.icon}</span>
-                            <span>{w.text}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    
-                    {/* 긍정 */}
-                    {positives.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mb-2">
-                        {positives.map((p, i) => (
-                          <span key={i} className="px-2 py-1 bg-green-50 text-green-700 border border-green-200 rounded-lg text-xs">{p}</span>
-                        ))}
-                      </div>
-                    )}
-                    
-                    {/* AI 상세 분석 버튼 */}
-                    <AIDetailedAnalysis reportData={reportData} indicators={indicators} warnings={warnings} positives={positives} />
-                    
-                    {sessions.length === 0 && (
-                      <p className="text-xs text-gray-400 text-center py-2">수업 데이터가 쌓이면 자동으로 분석이 시작됩니다.</p>
-                    )}
-                  </div>
-                );
-              })()}
-              
-              {/* 시험 성적 추이 그래프 */}
-              {(() => {
-                // 시험 데이터 추출
-                const testData = [];
-                let runningCorrect = 0, runningTotal = 0;
-                
-                reportData.sessions.forEach(session => {
-                  // 레거시 시험
-                  if (session.testType && session.testAnswers && session.testAnswers.length > 0) {
-                    const answers = session.testAnswers.filter(a => a !== null && a !== undefined);
-                    const correct = session.testAnswers.filter(a => a === true).length;
-                    const wrong = session.testAnswers.filter(a => a === false).length;
-                    if (answers.length > 0) {
-                      runningCorrect += correct;
-                      runningTotal += answers.length;
-                      testData.push({
-                        date: session.date,
-                        displayDate: session.date ? session.date.slice(5) : '',
-                        name: session.testType === '기타' ? (session.customTestName || '기타') : session.testType,
-                        testType: session.testType,
-                        difficulty: session.difficulty || '',
-                        scope: session.testScope || '',
-                        correct,
-                        wrong,
-                        total: answers.length,
-                        percent: Math.round((correct / answers.length) * 100),
-                        cumPercent: Math.round((runningCorrect / runningTotal) * 100),
-                        passed: session.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
-                      });
-                    }
-                  }
-
-                  // 다중 시험
-                  (session.tests || []).forEach(test => {
-                    if (test.testType && test.testAnswers && test.testAnswers.length > 0) {
-                      const answers = test.testAnswers.filter(a => a !== null && a !== undefined);
-                      const correct = test.testAnswers.filter(a => a === true).length;
-                      const wrong = test.testAnswers.filter(a => a === false).length;
-                      if (answers.length > 0) {
-                        runningCorrect += correct;
-                        runningTotal += answers.length;
-                        testData.push({
-                          date: session.date,
-                          displayDate: session.date ? session.date.slice(5) : '',
-                          name: test.testType === '기타' ? (test.customTestName || '기타') : test.testType,
-                          testType: test.testType,
-                          difficulty: test.difficulty || '',
-                          scope: test.testScope || '',
-                          correct,
-                          wrong,
-                          total: answers.length,
-                          percent: Math.round((correct / answers.length) * 100),
-                          cumPercent: Math.round((runningCorrect / runningTotal) * 100),
-                          passed: test.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
-                        });
-                      }
-                    }
-                  });
-                });
-                
-                if (testData.length === 0) return null;
-                
-                const passedCount = testData.filter(t => t.passed).length;
-                const avgPercent = Math.round(testData.reduce((sum, t) => sum + t.percent, 0) / testData.length);
-                
-                return (
-                  <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-lg border border-emerald-200">
-                    <div className="flex items-center justify-between mb-3">
-                      <label className="text-xs font-medium text-emerald-700 flex items-center gap-2">
-                        <TrendingUp size={14} />
-                        시험 성적 추이
-                      </label>
-                      <div className="flex gap-2 text-xs">
-                        <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">총 {testData.length}회</span>
-                        <span className="px-2 py-0.5 bg-green-100 text-green-700 rounded">통과 {passedCount}회</span>
-                        <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded">평균 {avgPercent}%</span>
-                      </div>
-                    </div>
-                    
-                    {/* 그래프 */}
-                    <div className="h-48 bg-white rounded-lg p-2">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart data={testData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                          <defs>
-                            <linearGradient id="colorTestPercent" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3}/>
-                              <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                          <XAxis dataKey="displayDate" tick={{ fontSize: 10 }} />
-                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
-                          <Tooltip 
-                            content={({ active, payload }) => {
-                              if (active && payload && payload.length) {
-                                const data = payload[0].payload;
-                                return (
-                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
-                                    <p className="font-bold">{data.date}</p>
-                                    <p className="text-blue-600">{data.name}</p>
-                                    {data.scope && <p className="text-gray-500">{data.scope}</p>}
-                                    <p>정답: <strong>{data.correct}/{data.total}</strong> ({data.percent}%)</p>
-                                    <p>누적: <strong className="text-emerald-600">{data.cumPercent}%</strong></p>
-                                    {data.passed !== null && (
-                                      <p className={data.passed ? 'text-green-600' : 'text-red-600'}>
-                                        {data.passed ? '✅ 통과' : '🔄 재시험'}
-                                      </p>
-                                    )}
-                                  </div>
-                                );
-                              }
-                              return null;
-                            }}
-                          />
-                          <Area type="monotone" dataKey="percent" name="당일" stroke="#3b82f6" fill="url(#colorTestPercent)" strokeWidth={2} />
-                          <Line type="monotone" dataKey="cumPercent" name="누적" stroke="#10b981" strokeWidth={3} dot={{ fill: '#10b981', r: 3 }} />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-                    
-                    {/* 최근 시험 요약 테이블 */}
-                    <div className="mt-3 max-h-32 overflow-y-auto">
-                      <table className="w-full text-xs">
-                        <thead className="bg-emerald-100 sticky top-0">
-                          <tr>
-                            <th className="p-1.5 text-left">날짜</th>
-                            <th className="p-1.5 text-left">시험</th>
-                            <th className="p-1.5 text-center">점수</th>
-                            <th className="p-1.5 text-center">정답률</th>
-                            <th className="p-1.5 text-center">누적</th>
-                            <th className="p-1.5 text-center">판정</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {testData.slice(-5).reverse().map((t, idx) => (
-                            <tr key={idx} className={`border-t ${t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
-                              <td className="p-1.5">{t.displayDate}</td>
-                              <td className="p-1.5 truncate max-w-[80px]" title={t.name}>{t.name}</td>
-                              <td className="p-1.5 text-center font-bold">{t.correct}/{t.total}</td>
-                              <td className="p-1.5 text-center">
-                                <span className={`px-1.5 py-0.5 rounded font-bold ${t.percent >= 80 ? 'bg-green-200 text-green-800' : t.percent >= 60 ? 'bg-yellow-200 text-yellow-800' : 'bg-red-200 text-red-800'}`}>
-                                  {t.percent}%
-                                </span>
-                              </td>
-                              <td className="p-1.5 text-center font-bold text-emerald-600">{t.cumPercent}%</td>
-                              <td className="p-1.5 text-center">
-                                {t.passed ? <span className="text-green-600">✅</span> : <span className="text-red-600">🔄</span>}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    
-                    {testData.filter(t => !t.passed).length > 0 && (
-                      <div className="mt-2 p-2 bg-red-50 rounded border border-red-200 text-xs text-red-700">
-                        ⚠️ 재시험 필요: {testData.filter(t => !t.passed).map(t => t.name + (t.scope ? `(${t.scope})` : '')).join(', ')}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* 난이도별 시험 성적 분석 그래프 */}
-              {(() => {
-                const diffTests = [];
-                (reportData.sessions || []).forEach(session => {
-                  const extractDiff = (t, d) => {
-                    if (!t.testAnswers || t.testAnswers.length === 0) return;
-                    const diff = t.difficulty || d || '';
-                    if (!diff) return;
-                    const answers = t.testAnswers.filter(a => a !== null && a !== undefined);
-                    const correct = t.testAnswers.filter(a => a === true).length;
-                    if (answers.length > 0) diffTests.push({ difficulty: diff, percent: Math.round((correct / answers.length) * 100) });
-                  };
-                  if (session.testType && session.difficulty) extractDiff(session, session.difficulty);
-                  (session.tests || []).forEach(test => { if (test.testType) extractDiff(test, test.difficulty); });
-                });
-                if (diffTests.length === 0) return null;
-
-                const diffLabelsMap = { highest: '🔴 최상', high: '🟠 상', medium: '🟡 중', 'medium-low': '🟢 중하', low: '🔵 하' };
-                const diffColors = { highest: '#ef4444', high: '#f97316', medium: '#eab308', 'medium-low': '#22c55e', low: '#3b82f6' };
-                const diffOrder = ['highest', 'high', 'medium', 'medium-low', 'low'];
-                const grouped = {};
-                diffTests.forEach(t => {
-                  if (!grouped[t.difficulty]) grouped[t.difficulty] = [];
-                  grouped[t.difficulty].push(t.percent);
-                });
-                const chartData = diffOrder.filter(d => grouped[d]).map(d => ({
-                  level: diffLabelsMap[d] || d,
-                  avgPct: Math.round(grouped[d].reduce((a, b) => a + b, 0) / grouped[d].length),
-                  count: grouped[d].length,
-                  fill: diffColors[d] || '#6b7280'
-                }));
-
-                return (
-                  <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-lg border border-amber-200">
-                    <div className="flex items-center justify-between mb-3">
-                      <label className="text-xs font-medium text-amber-700 flex items-center gap-2">
-                        <BarChart3 size={14} />
-                        난이도별 시험 성적
-                      </label>
-                      <span className="text-xs text-gray-500">{diffTests.length}회 시험 분석</span>
-                    </div>
-                    <div className="h-40 bg-white rounded-lg p-2">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={chartData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                          <XAxis dataKey="level" tick={{ fontSize: 11 }} />
-                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
-                          <Tooltip
-                            content={({ active, payload }) => {
-                              if (active && payload && payload.length) {
-                                const d = payload[0].payload;
-                                return (
-                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
-                                    <p className="font-bold">{d.level}</p>
-                                    <p>평균 정답률: <strong>{d.avgPct}%</strong></p>
-                                    <p>시험 횟수: {d.count}회</p>
-                                  </div>
-                                );
-                              }
-                              return null;
-                            }}
-                          />
-                          <Bar dataKey="avgPct" name="평균 정답률" radius={[6, 6, 0, 0]}>
-                            {chartData.map((entry, index) => (
-                              <rect key={index} fill={entry.fill} />
-                            ))}
-                          </Bar>
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <div className="flex flex-wrap gap-2 mt-2">
-                      {chartData.map((d, i) => (
-                        <div key={i} className="flex items-center gap-1.5 text-xs">
-                          <div className="w-3 h-3 rounded" style={{ background: d.fill }}></div>
-                          <span className="text-gray-700">{d.level}: <strong>{d.avgPct}%</strong> ({d.count}회)</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* 문제 풀이 교재 점수 그래프 */}
-              {(() => {
-                // 문제 풀이 데이터 추출
-                const problemData = [];
-                let runningCorrect = 0, runningTotal = 0;
-                
-                reportData.sessions.forEach(session => {
-                  (session.problemSets || []).forEach(ps => {
-                    if (ps.totalProblems && ps.totalProblems > 0) {
-                      const correct = ps.correctAnswers || 0;
-                      const total = ps.totalProblems;
-                      runningCorrect += correct;
-                      runningTotal += total;
-                      
-                      problemData.push({
-                        date: session.date,
-                        displayDate: session.date ? session.date.slice(5) : '',
-                        textbook: ps.textbook || '교재',
-                        grade: ps.grade || '',
-                        semester: ps.semester || '',
-                        correct,
-                        total,
-                        percent: Math.round((correct / total) * 100),
-                        cumPercent: Math.round((runningCorrect / runningTotal) * 100),
-                        wrongCount: (ps.wrongProblems || []).length
-                      });
-                    }
-                  });
-                });
-                
-                if (problemData.length === 0) return null;
-                
-                const totalCorrect = problemData.reduce((sum, p) => sum + p.correct, 0);
-                const totalProblems = problemData.reduce((sum, p) => sum + p.total, 0);
-                const avgPercent = Math.round((totalCorrect / totalProblems) * 100);
-                
-                return (
-                  <div className="p-3 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg border border-blue-200 mt-3">
-                    <div className="flex items-center justify-between mb-3">
-                      <label className="text-xs font-medium text-blue-700 flex items-center gap-2">
-                        <BookOpen size={14} />
-                        문제 풀이 점수 추이
-                      </label>
-                      <div className="flex gap-2 text-xs">
-                        <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded">총 {problemData.length}회</span>
-                        <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">{totalCorrect}/{totalProblems}문제</span>
-                        <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded">평균 {avgPercent}%</span>
-                      </div>
-                    </div>
-                    
-                    {/* 그래프 */}
-                    <div className="h-48 bg-white rounded-lg p-2">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={problemData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                          <defs>
-                            <linearGradient id="colorProblemPercent" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="#6366f1" stopOpacity={0.8}/>
-                              <stop offset="95%" stopColor="#6366f1" stopOpacity={0.3}/>
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                          <XAxis dataKey="displayDate" tick={{ fontSize: 10 }} />
-                          <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} width={36} />
-                          <Tooltip 
-                            content={({ active, payload }) => {
-                              if (active && payload && payload.length) {
-                                const data = payload[0].payload;
-                                return (
-                                  <div className="bg-white border rounded-lg shadow-lg p-2 text-xs">
-                                    <p className="font-bold">{data.date}</p>
-                                    <p className="text-indigo-600">{data.textbook}</p>
-                                    {data.grade && <p className="text-gray-500">{data.grade} {data.semester}</p>}
-                                    <p>정답: <strong>{data.correct}/{data.total}</strong> ({data.percent}%)</p>
-                                    <p>누적: <strong className="text-blue-600">{data.cumPercent}%</strong></p>
-                                    {data.wrongCount > 0 && (
-                                      <p className="text-red-500">오답: {data.wrongCount}문제</p>
-                                    )}
-                                  </div>
-                                );
-                              }
-                              return null;
-                            }}
-                          />
-                          <Bar dataKey="percent" name="정답률" fill="url(#colorProblemPercent)" radius={[4, 4, 0, 0]} />
-                          <Line type="monotone" dataKey="cumPercent" name="누적" stroke="#3b82f6" strokeWidth={3} dot={{ fill: '#3b82f6', r: 3 }} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                    
-                    {/* 최근 문제 풀이 요약 테이블 */}
-                    <div className="mt-3 max-h-32 overflow-y-auto">
-                      <table className="w-full text-xs">
-                        <thead className="bg-blue-100 sticky top-0">
-                          <tr>
-                            <th className="p-1.5 text-left">날짜</th>
-                            <th className="p-1.5 text-left">교재</th>
-                            <th className="p-1.5 text-center">맞은 문제</th>
-                            <th className="p-1.5 text-center">정답률</th>
-                            <th className="p-1.5 text-center">누적</th>
-                            <th className="p-1.5 text-center">오답</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {problemData.slice(-5).reverse().map((p, idx) => (
-                            <tr key={idx} className={`border-t ${p.percent >= 80 ? 'bg-green-50' : p.percent >= 60 ? 'bg-yellow-50' : 'bg-red-50'}`}>
-                              <td className="p-1.5">{p.displayDate}</td>
-                              <td className="p-1.5 truncate max-w-[80px]" title={`${p.textbook} ${p.grade} ${p.semester}`}>{p.textbook}</td>
-                              <td className="p-1.5 text-center font-bold">{p.correct}/{p.total}</td>
-                              <td className="p-1.5 text-center">
-                                <span className={`px-1.5 py-0.5 rounded font-bold ${p.percent >= 80 ? 'bg-green-200 text-green-800' : p.percent >= 60 ? 'bg-yellow-200 text-yellow-800' : 'bg-red-200 text-red-800'}`}>
-                                  {p.percent}%
-                                </span>
-                              </td>
-                              <td className="p-1.5 text-center font-bold text-blue-600">{p.cumPercent}%</td>
-                              <td className="p-1.5 text-center">
-                                {p.wrongCount > 0 ? <span className="text-red-600">{p.wrongCount}개</span> : <span className="text-green-600">-</span>}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    
-                    {/* 취약 교재 안내 */}
-                    {(() => {
-                      const lowScoreProblems = problemData.filter(p => p.percent < 70);
-                      if (lowScoreProblems.length === 0) return null;
-                      return (
-                        <div className="mt-2 p-2 bg-orange-50 rounded border border-orange-200 text-xs text-orange-700">
-                          ⚠️ 보충 필요: {lowScoreProblems.map(p => p.textbook + (p.grade ? ` ${p.grade}` : '')).filter((v, i, a) => a.indexOf(v) === i).join(', ')}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                );
-              })()}
-              </>)}
+              {analysisChartsJsx}
             </div>
           )}
         </div>
@@ -26018,9 +26045,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           </button>
                         ))}
                       </div>
-                      <textarea
+                      <FastField
+                        as="textarea"
                         value={currentSession.absenceReason || ''}
-                        onChange={(e) => updateSessionField('absenceReason', e.target.value)}
+                        onCommit={(v) => updateSessionField('absenceReason', v)}
                         className="w-full p-2 border rounded-lg text-sm"
                         placeholder="결석 사유를 자세히 입력하세요 (예: 독감으로 인한 병원 치료, 학교 현장학습 참여 등)"
                         rows={2}
@@ -26091,10 +26119,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               onChange={(e) => updateAdditionalClass(idx, 'date', e.target.value)}
                               className="p-1.5 border rounded text-xs"
                             />
-                            <input 
-                              type="text" 
-                              value={ac.content || ''} 
-                              onChange={(e) => updateAdditionalClass(idx, 'content', e.target.value)}
+                            <FastField
+                              type="text"
+                              value={ac.content || ''}
+                              onCommit={(v) => updateAdditionalClass(idx, 'content', v)}
                               className="flex-1 min-w-32 p-1.5 border rounded text-xs"
                               placeholder="수업 내용 (예: 분수 개념 보충, 시험 대비 특강)"
                             />
@@ -26264,10 +26292,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         {/* 1행: 교재명 + 학년 + 학기 + 페이지 + 과제 + 삭제 */}
                         <div className="flex flex-wrap gap-1 p-2 items-center">
                           {content.textbook === '기타' ? (
-                            <input
+                            <FastField
                               type="text"
                               value={content.customTextbook || ''}
-                              onChange={(e) => updateLessonContent(idx, 'customTextbook', e.target.value)}
+                              onCommit={(v) => updateLessonContent(idx, 'customTextbook', v)}
                               className="flex-1 min-w-28 p-1.5 border rounded text-xs"
                               placeholder="교재명 직접 입력"
                             />
@@ -26303,10 +26331,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             <option value="1학기">1학기</option>
                             <option value="2학기">2학기</option>
                           </select>
-                          <input
+                          <FastField
                             type="text"
                             value={content.pages || ''}
-                            onChange={(e) => updateLessonContent(idx, 'pages', e.target.value)}
+                            onCommit={(v) => updateLessonContent(idx, 'pages', v)}
                             className="w-20 p-1.5 border rounded text-xs"
                             placeholder="p.범위"
                           />
@@ -26318,10 +26346,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         </div>
                         {/* 2행: 소단원 내용 */}
                         <div className="px-2 pb-2">
-                          <input
+                          <FastField
                             type="text"
                             value={content.detailUnit || ''}
-                            onChange={(e) => updateLessonContent(idx, 'detailUnit', e.target.value)}
+                            onCommit={(v) => updateLessonContent(idx, 'detailUnit', v)}
                             className="w-full p-1.5 border border-blue-100 bg-blue-50 rounded text-xs"
                             placeholder="소단원 / 학습 내용 (예: 이차방정식의 근의 공식, 인수분해 심화)"
                           />
@@ -26595,12 +26623,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             </select>
                             {isMiddleTextbook(assignment.textbook) && <MiddleGradeBadge />}
                             {assignment.textbook === '기타' && (
-                              <input 
-                                type="text" 
-                                value={assignment.customTextbook || ''} 
-                                onChange={(e) => updateAssignment(assignment.id, 'customTextbook', e.target.value)} 
-                                className="flex-1 min-w-20 p-1.5 border rounded text-xs" 
-                                placeholder="교재명" 
+                              <FastField
+                                type="text"
+                                value={assignment.customTextbook || ''}
+                                onCommit={(v) => updateAssignment(assignment.id, 'customTextbook', v)}
+                                className="flex-1 min-w-20 p-1.5 border rounded text-xs"
+                                placeholder="교재명"
                               />
                             )}
                             <select
@@ -26625,10 +26653,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             </select>
                           </div>
                           <div className="flex gap-1 items-center">
-                            <input
+                            <FastField
                               type="text"
                               value={assignment.pages}
-                              onChange={(e) => updateAssignment(assignment.id, 'pages', e.target.value)}
+                              onCommit={(v) => updateAssignment(assignment.id, 'pages', v)}
                               className="flex-1 p-1.5 border rounded text-xs"
                               placeholder="범위 (예: p.25~30)"
                             />
@@ -26691,25 +26719,17 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                     <div key={wp.id} className="bg-white p-1.5 rounded border">
                                       <div className="flex items-center gap-1">
                                         <span className="w-5 h-5 bg-red-500 text-white rounded text-xs flex items-center justify-center font-bold">{wpIdx + 1}</span>
-                                        <input
+                                        <FastField
                                           type="text"
                                           value={wp.page || ''}
-                                          onChange={(e) => {
-                                            const newList = [...(assignment.wrongProblemsList || [])];
-                                            newList[wpIdx] = { ...newList[wpIdx], page: e.target.value };
-                                            updateAssignment(assignment.id, 'wrongProblemsList', newList);
-                                          }}
+                                          onCommit={(v) => updateAssignmentWrongProblem(assignment.id, wpIdx, 'page', v)}
                                           className="w-14 p-1 border rounded text-xs text-center"
                                           placeholder="p.25"
                                         />
-                                        <input
+                                        <FastField
                                           type="text"
                                           value={wp.number || ''}
-                                          onChange={(e) => {
-                                            const newList = [...(assignment.wrongProblemsList || [])];
-                                            newList[wpIdx] = { ...newList[wpIdx], number: e.target.value };
-                                            updateAssignment(assignment.id, 'wrongProblemsList', newList);
-                                          }}
+                                          onCommit={(v) => updateAssignmentWrongProblem(assignment.id, wpIdx, 'number', v)}
                                           className="w-12 p-1 border rounded text-xs text-center"
                                           placeholder="3번"
                                         />
@@ -26743,14 +26763,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                         </button>
                                       </div>
                                       {wp.errorType === '기타' && (
-                                        <input
+                                        <FastField
                                           type="text"
                                           value={wp.customErrorType || ''}
-                                          onChange={(e) => {
-                                            const newList = [...(assignment.wrongProblemsList || [])];
-                                            newList[wpIdx] = { ...newList[wpIdx], customErrorType: e.target.value };
-                                            updateAssignment(assignment.id, 'wrongProblemsList', newList);
-                                          }}
+                                          onCommit={(v) => updateAssignmentWrongProblem(assignment.id, wpIdx, 'customErrorType', v)}
                                           placeholder="유형 직접 입력"
                                           className="w-full mt-1 p-1.5 border border-indigo-300 rounded text-xs bg-indigo-50"
                                         />
@@ -28222,8 +28238,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   </div>
 
                   {/* 칭찬, 메모 */}
-                  <textarea style={isExamOnly ? {display:'none'} : {}} value={currentSession.praiseMessage} onChange={(e) => updateSessionField('praiseMessage', e.target.value)} rows={2} className="w-full p-2 border rounded text-xs" placeholder="🌟 오늘의 칭찬" />
-                  <textarea value={currentSession.note} onChange={(e) => updateSessionField('note', e.target.value)} rows={2} className="w-full p-2 border rounded text-xs" placeholder="📝 메모" />
+                  <FastField as="textarea" style={isExamOnly ? {display:'none'} : {}} value={currentSession.praiseMessage} onCommit={(v) => updateSessionField('praiseMessage', v)} rows={2} className="w-full p-2 border rounded text-xs" placeholder="🌟 오늘의 칭찬" />
+                  <FastField as="textarea" value={currentSession.note} onCommit={(v) => updateSessionField('note', v)} rows={2} className="w-full p-2 border rounded text-xs" placeholder="📝 메모" />
 
                   {/* 학생 학습 일지 (읽기 전용) */}
                   {currentSession.studentJournal && currentSession.studentJournal.savedAt && (
@@ -28405,7 +28421,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 </div>
               )}
               
-              <input type="text" value={reportData.goalDescription} onChange={(e) => updateField('goalDescription', e.target.value)} className="w-full p-2 border rounded text-sm" placeholder="구체적인 학습 목표 (예: 이번 달 연립방정식 완벽 이해)" />
+              <FastField type="text" value={reportData.goalDescription} onCommit={(v) => updateField('goalDescription', v)} className="w-full p-2 border rounded text-sm" placeholder="구체적인 학습 목표 (예: 이번 달 연립방정식 완벽 이해)" />
             </div>
           )}
         </div>
@@ -30037,12 +30053,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
               <div className="p-3 bg-blue-50 rounded-lg">
                 <h4 className="text-sm font-bold text-blue-700 mb-2">💭 선생님 코멘트</h4>
-                <textarea value={reportData.teacherComment} onChange={(e) => updateField('teacherComment', e.target.value)} rows={3} className="w-full p-2 border border-blue-200 rounded bg-white text-xs" placeholder="학생에게 전하는 말 (학부모님께 전달됩니다)" />
+                <FastField as="textarea" value={reportData.teacherComment} onCommit={(v) => updateField('teacherComment', v)} rows={3} className="w-full p-2 border border-blue-200 rounded bg-white text-xs" placeholder="학생에게 전하는 말 (학부모님께 전달됩니다)" />
               </div>
 
               <div className="p-3 bg-yellow-50 rounded-lg">
                 <h4 className="text-sm font-bold text-yellow-700 mb-2">🏠 가정 학습 가이드</h4>
-                <textarea value={reportData.homeStudyGuide} onChange={(e) => updateField('homeStudyGuide', e.target.value)} rows={3} className="w-full p-2 border border-yellow-200 rounded bg-white text-xs" placeholder="가정에서 도움 주실 내용 (예: 매일 30분 복습, 오답노트 점검 등)" />
+                <FastField as="textarea" value={reportData.homeStudyGuide} onCommit={(v) => updateField('homeStudyGuide', v)} rows={3} className="w-full p-2 border border-yellow-200 rounded bg-white text-xs" placeholder="가정에서 도움 주실 내용 (예: 매일 30분 복습, 오답노트 점검 등)" />
                 
                 {/* 금요일/토요일 학자 교육 방법 자동 표시 */}
                 {(() => {
