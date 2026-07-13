@@ -22318,6 +22318,26 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     });
   };
 
+  // ⚡ 틀린 문제(wrongProblemsList) 개별 필드 업데이트 — 항상 최신 상태(prev) 기반으로 해당 인덱스
+  //   한 필드만 바꾼다. FastField의 debounce 커밋이 여러 틀린 문제에 걸쳐 일어나도 서로의
+  //   변경을 덮어쓰지 않음(race-safe). 배열 전체를 클로저로 캡처하던 기존 인라인 방식 대체.
+  const updateWrongProblem = (problemSetId, wpIndex, field, value) => {
+    setReportData(prev => {
+      const newSessions = [...prev.sessions];
+      const session = newSessions[prev.currentSessionIndex];
+      if (!session) return prev;
+      const newProblemSets = (session.problemSets || []).map(ps => {
+        if (ps.id !== problemSetId) return ps;
+        const list = [...(ps.wrongProblemsList || [])];
+        if (wpIndex < 0 || wpIndex >= list.length) return ps;
+        list[wpIndex] = { ...list[wpIndex], [field]: value };
+        return { ...ps, wrongProblemsList: list };
+      });
+      newSessions[prev.currentSessionIndex] = { ...session, problemSets: newProblemSets };
+      return { ...prev, sessions: newSessions };
+    });
+  };
+
   const removeProblemSet = (problemSetId) => {
     setReportData(prev => {
       const newSessions = [...prev.sessions];
@@ -26439,25 +26459,17 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                     {/* 1행: 번호 + 페이지 + 문제번호 + 삭제 */}
                                     <div style={{display:'flex', alignItems:'center', gap:'6px', marginBottom:'6px', width:'100%', boxSizing:'border-box'}}>
                                       <span style={{width:'20px', height:'20px', background:'#ef4444', color:'white', borderRadius:'4px', fontSize:'11px', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'bold', flexShrink:0}}>{wpIdx + 1}</span>
-                                      <input
+                                      <FastField
                                         type="text"
                                         value={wp.page || ''}
-                                        onChange={(e) => {
-                                          const newList = [...(ps.wrongProblemsList || [])];
-                                          newList[wpIdx] = { ...newList[wpIdx], page: e.target.value };
-                                          updateProblemSet(ps.id, 'wrongProblemsList', newList);
-                                        }}
+                                        onCommit={(v) => updateWrongProblem(ps.id, wpIdx, 'page', v)}
                                         style={{flex:1, minWidth:0, padding:'5px 4px', border:'1px solid #d1d5db', borderRadius:'4px', fontSize:'13px', textAlign:'center'}}
                                         placeholder="p.25"
                                       />
-                                      <input
+                                      <FastField
                                         type="text"
                                         value={wp.number || ''}
-                                        onChange={(e) => {
-                                          const newList = [...(ps.wrongProblemsList || [])];
-                                          newList[wpIdx] = { ...newList[wpIdx], number: e.target.value };
-                                          updateProblemSet(ps.id, 'wrongProblemsList', newList);
-                                        }}
+                                        onCommit={(v) => updateWrongProblem(ps.id, wpIdx, 'number', v)}
                                         style={{flex:1, minWidth:0, padding:'5px 4px', border:'1px solid #d1d5db', borderRadius:'4px', fontSize:'13px', textAlign:'center'}}
                                         placeholder="3번"
                                       />
@@ -26492,14 +26504,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       <option value="기타">📌 기타 (직접 입력)</option>
                                     </select>
                                     {(wp.errorType === '기타' || wp.errorType === 'other') && (
-                                      <input
+                                      <FastField
                                         type="text"
                                         value={wp.customErrorType || ''}
-                                        onChange={(e) => {
-                                          const newList = [...(ps.wrongProblemsList || [])];
-                                          newList[wpIdx] = { ...newList[wpIdx], customErrorType: e.target.value };
-                                          updateProblemSet(ps.id, 'wrongProblemsList', newList);
-                                        }}
+                                        onCommit={(v) => updateWrongProblem(ps.id, wpIdx, 'customErrorType', v)}
                                         className="w-full mt-1 p-1.5 border border-red-200 rounded text-xs bg-red-50"
                                         style={{boxSizing:'border-box', display:'block'}}
                                         placeholder="오답 유형을 직접 입력하세요"
