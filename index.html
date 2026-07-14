@@ -71,17 +71,55 @@
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
     <script>
-      // ★ 서비스워커 자동 업데이트 — 새 버전이 있으면 즉시 활성화 (새로고침 없음)
+      // ★ 서비스워커 자동 업데이트 — 열려 있는(방치된) 앱도 스스로 새 버전을 감지해 적용.
+      //   ⟶ 학생/학부모는 별도 조작 없이 자동 갱신. 캐시 수동 삭제·앱 완전 종료 불필요.
+      //   ⟶ 선생님이 보고서 입력 중일 때는 방해하지 않고, 입력이 멈추거나 앱을 배경으로
+      //      보낼 때 자동 적용 (입력 유실 방지).
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(regs => {
-          regs.forEach(reg => {
-            reg.update().then(() => {
-              if (reg.waiting) {
-                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-              }
-            });
-          });
-        });
+        // 최초 설치(이전 컨트롤러 없음)에서는 새로고침 불필요 → 첫 방문 불필요한 리로드 방지
+        var __hadController = !!navigator.serviceWorker.controller;
+        var __reloaded = false;
+        var __deferHooked = false;
+        // App(React)이 최근 입력 시각을 window.__paranLastEditAt에 갱신 →
+        // 45초 이내 입력이 있으면 '편집 중'으로 보고 새로고침을 미룸
+        function __isEditing() {
+          return (Date.now() - (window.__paranLastEditAt || 0)) < 45000;
+        }
+        function __doReload() {
+          if (__reloaded) return;
+          __reloaded = true;
+          window.location.reload();
+        }
+        function __safeReload() {
+          if (__reloaded || !__hadController) return; // 첫 설치는 리로드 안 함
+          if (!__isEditing()) { __doReload(); return; }
+          // 편집 중 — 편집이 멈추거나(45s) 앱을 배경으로 보낼 때 적용
+          window.__paranPendingUpdate = true; // App 배너 표시용 플래그
+          if (__deferHooked) return;
+          __deferHooked = true;
+          var tryLater = function () { if (!__isEditing() || document.hidden) __doReload(); };
+          document.addEventListener('visibilitychange', tryLater);
+          window.addEventListener('blur', tryLater);
+          setInterval(tryLater, 4000);
+        }
+        // 새 SW가 제어권을 잡으면(=새 버전 활성화) 안전 새로고침
+        navigator.serviceWorker.addEventListener('controllerchange', __safeReload);
+
+        async function __checkUpdate() {
+          try {
+            var regs = await navigator.serviceWorker.getRegistrations();
+            for (var i = 0; i < regs.length; i++) {
+              await regs[i].update();
+              if (regs[i].waiting) regs[i].waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          } catch (e) { /* 네트워크 오류 무시 — 다음 주기에 재시도 */ }
+        }
+        // 즉시 1회 + 60초 주기 + 앱 복귀/포커스 시 재확인
+        // → 열어둔 채 방치된 앱도 배포 후 1분 내 새 버전 감지 → 자동 적용
+        __checkUpdate();
+        setInterval(__checkUpdate, 60000);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) __checkUpdate(); });
+        window.addEventListener('focus', __checkUpdate);
       }
     </script>
   </body>

@@ -19849,6 +19849,15 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const reportDataRef = useRef(reportData);
   reportDataRef.current = reportData;
 
+  // ⚡ PWA 자동 업데이트 안전장치 — 선생님이 보고서를 입력 중일 때는 앱이 스스로
+  //   새로고침하지 않도록 최근 편집 시각을 기록. (index.html의 SW 자동갱신이 이 값을 읽어
+  //   45초 이내 편집이 있으면 갱신을 미룸.) 읽기 전용(원장 열람)은 편집이 아니므로 제외.
+  useEffect(() => {
+    if (isReadOnly) return;
+    window.__paranLastEditAt = Date.now();
+  }, [reportData, isReadOnly]);
+  useEffect(() => () => { window.__paranLastEditAt = 0; }, []); // 탭 이탈 시 즉시 갱신 허용
+
   // 🧪 성격/적성 검사 상태
   const [showPersonalityTest, setShowPersonalityTest] = useState(false);
   const [testStep, setTestStep] = useState(1); // 1: 성격, 2: 적성, 3: 결과
