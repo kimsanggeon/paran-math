@@ -9356,6 +9356,14 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       status: 'pending',
                       requestedAt: usedAt,
                     };
+                    // 🆕 중복 신청 차단 — 같은 학생·같은 마일스톤의 pending 신청이 이미 있으면 등록 생략
+                    //   (데이터 유실로 보상이 되살아나 재사용돼도 승인 큐에 유령이 쌓이지 않도록)
+                    const alreadyPending = globalList.some(g =>
+                      g.source === 'milestone' && g.status === 'pending' &&
+                      String(g.studentId) === String(student.id) &&
+                      (g.rewardId === targetR.id || Number((g.reason || '').match(/(\d+)\s*층/)?.[1]) === Number(targetR.earnedFromMilestone))
+                    );
+                    if (alreadyPending) { console.log('🏰 이미 대기 중인 동일 보상 신청 존재 → 큐 등록 생략'); return; }
                     const merged = [...globalList.filter(g => g.id !== entry.id), entry];
                     const json = JSON.stringify(merged);
                     try { localStorage.setItem(TR_KEY, json); } catch (e) {}
@@ -32666,7 +32674,7 @@ function GamificationTab({ students, saveStudents }) {
         const r = await window.storage.get('paran:ticket-requests');
         if (r?.value) {
           const list = JSON.parse(r.value);
-          setRewardQueue(list.filter(q => q.source === 'milestone'));
+          setRewardQueue(list.filter(q => q.source === 'milestone' && q.studentName !== '파란데모'));
         }
       }
     } catch (e) {}
@@ -32689,7 +32697,7 @@ function GamificationTab({ students, saveStudents }) {
       const json = JSON.stringify(list);
       try { localStorage.setItem('paran:ticket-requests', json); } catch (e) {}
       await window.storage.set('paran:ticket-requests', json);
-      setRewardQueue(list.filter(q => q.source === 'milestone'));
+      setRewardQueue(list.filter(q => q.source === 'milestone' && q.studentName !== '파란데모'));
     } catch (e) { console.log('보상 큐 업데이트 실패:', e); }
   };
 
@@ -35401,12 +35409,38 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
       reqMap.set(r.id, r);
     }
   });
-  const allRequests = Array.from(reqMap.values()).map(r => ({
+  const allRequestsRaw = Array.from(reqMap.values()).map(r => ({
     ...r,
     student: findStudentForReq(r),
   })).sort((a, b) => (b.requestedAt || '').localeCompare(a.requestedAt || ''));
 
-  const pending = allRequests.filter(r => r.status === 'pending');
+  // 🆕 데모 계정 제외 — 데모 로그인이 만든 신청이 실제 승인 큐에 섞이지 않도록
+  const isDemoStudent = (st) => !!st && (String(st.id) === '9990001' || st.className === '데모반' || st.name === '파란데모');
+  // 🆕 마일스톤 '명백한 유령' 판정 — 재발급으로 그 마일스톤 보상이 rewards에도, 사용원장에도
+  //   전혀 없는 경우만 숨김(예: 장정후 70층). 보상이 available로 남은 stale 건은 저장 큐 정리가
+  //   이미 제거했으므로, UI에서는 과필터링(정상 신청 가림)을 피하려 보수적으로만 숨김.
+  const milestoneReqPhantom = (r) => {
+    if (r.source !== 'milestone') return false;
+    const rewards = r.student?.tower?.rewards;
+    if (!Array.isArray(rewards)) return false; // 보상 데이터 미로드(가짜 학생 객체) → 유령 판정 보류(과필터 방지)
+    const ms = Number((r.reason || '').match(/(\d+)\s*층/)?.[1]);
+    const hasReward = rewards.some(rw => rw.id === r.rewardId || (ms && rw.earnedFromMilestone === ms));
+    const inLedger = (r.student.tower.usedMilestones || []).some(u => ms && u.m === ms);
+    return !hasReward && !inLedger;
+  };
+  const allRequests = allRequestsRaw.filter(r => !isDemoStudent(r.student));
+
+  // pending: 유령 제거 + 마일스톤 중복 제거(학생+층 1건만)
+  const seenMilestone = new Set();
+  const pending = allRequests.filter(r => r.status === 'pending').filter(r => {
+    if (r.source !== 'milestone') return true;
+    if (milestoneReqPhantom(r)) return false;
+    const ms = Number((r.reason || '').match(/(\d+)\s*층/)?.[1]);
+    const key = `${r.studentId || r.student?.id}:${ms || r.rewardId}`;
+    if (seenMilestone.has(key)) return false; // 같은 층 중복 신청은 1건만
+    seenMilestone.add(key);
+    return true;
+  });
   const resolved = allRequests.filter(r => r.status !== 'pending');
 
   const visible = filterStatus === 'pending' ? pending : filterStatus === 'resolved' ? resolved : allRequests;
