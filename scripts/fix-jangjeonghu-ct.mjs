@@ -104,21 +104,26 @@ const main = async () => {
   console.log(`② 층수: currentFloor ${t.currentFloor} → ${result.floor} (raw ${result.sum.toFixed(1)}) · highestFloor ${t.highestFloor} → ${newHighest}`);
   console.log(`   bd:`, Object.entries(result.bd).filter(([, v]) => Math.abs(v) > 0.001).map(([k, v]) => `${k}=${Math.round(v * 10) / 10}`).join(', '));
 
-  // ③ 글로벌 신청함 중복 정리
+  // ③ 글로벌 신청함 — 중복 제거 + 원장님 승인 반영 (승인이 유실됐으므로 approved로 확정)
   const gDoc = await getDoc(doc(db, 'storage', 'paran__ticket-requests'));
   let queue = gDoc.exists() ? JSON.parse(gDoc.data().value || '[]') : [];
   const before = queue.length;
-  const dropped = queue.find(q => q.id === DROP_QUEUE_ID);
   queue = queue.filter(q => q.id !== DROP_QUEUE_ID);
+  queue = queue.map(q => q.id === KEEP_QUEUE_ID && q.status === 'pending'
+    ? { ...q, status: 'approved', resolvedAt: new Date().toISOString(), resolvedNote: '원장 승인 (데이터 정정으로 확정)' }
+    : q);
   const kept = queue.find(q => q.id === KEEP_QUEUE_ID);
-  console.log(`③ 신청함: ${before}건 → ${queue.length}건 (제거: ${dropped ? DROP_QUEUE_ID : '이미 없음'} · 유지: ${kept ? KEEP_QUEUE_ID + ' [' + kept.status + ']' : '⚠️ 유지 대상 없음!'})`);
+  console.log(`③ 신청함: ${before}건 → ${queue.length}건 (유지: ${kept ? KEEP_QUEUE_ID + ' [' + kept.status + ']' : '⚠️ 대상 없음!'})`);
 
   if (DRY) { console.log('\n(DRY RUN — 변경 저장 안 함)'); process.exit(0); }
 
-  // 저장
+  // 저장 (🆕 내구 사용 원장 usedMilestones 포함 — 재유실돼도 새 코드가 used로 자동 복구)
+  const ledger = [...(t.usedMilestones || []).filter(u => u.m !== CT_MILESTONE),
+    { m: CT_MILESTONE, floorCost: 60, usedAt: USED_AT, typeName: 'CT 면제권' }];
   const newTower = {
     ...t,
     rewards,
+    usedMilestones: ledger,
     currentFloor: result.floor,
     highestFloor: newHighest,
     breakdown: result.bd,

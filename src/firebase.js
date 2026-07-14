@@ -106,6 +106,21 @@ const mergeTowerOnSave = (incoming, existing) => {
     });
     merged.rewards = mergedRewards;
   }
+  // 2-b) 🆕 usedMilestones(내구 사용 원장): union 보존 — 어느 쪽에든 있는 사용 기록은 절대 유실 금지
+  //      (rewards 유실→재발급→used 소실→층수 부활 버그의 최종 방어선)
+  {
+    const iUsed = Array.isArray(it.usedMilestones) ? it.usedMilestones : [];
+    const eUsed = Array.isArray(et.usedMilestones) ? et.usedMilestones : [];
+    if (iUsed.length > 0 || eUsed.length > 0) {
+      const seen = new Set();
+      merged.usedMilestones = [...iUsed, ...eUsed].filter(u => {
+        if (!u || u.m === undefined || seen.has(u.m)) return false;
+        seen.add(u.m);
+        return true;
+      });
+    }
+  }
+
   // 3) ticketRequests: 기존이 승인/거절/취소면 pending으로 격하 금지 (승인 부활 버그 차단)
   //    (incoming에 배열이 아예 없으면 기존 유지 — 통째 유실 차단)
   if (!Array.isArray(it.ticketRequests) && Array.isArray(et.ticketRequests) && et.ticketRequests.length > 0) {

@@ -265,8 +265,13 @@ const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
 function calculateTowerFloor(reportData, student = {}) {
   const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
   // 🆕 사용한 마일스톤 보상의 층수 차감 (음수)
+  //    rewards 배열의 used + 내구 원장(usedMilestones) 합집합 기준 — 마일스톤별 1회 차감.
+  //    (stale 저장으로 rewards가 유실·재발급돼도 usedMilestones 원장이 차감을 보존)
   const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used');
-  bd.rewardSpent = -usedRewards.reduce((sum, r) => sum + (Number(r.floorCost) || 0), 0);
+  const usedByMilestone = new Map();
+  usedRewards.forEach(r => { if (!usedByMilestone.has(r.earnedFromMilestone)) usedByMilestone.set(r.earnedFromMilestone, Number(r.floorCost) || 0); });
+  (student.tower?.usedMilestones || []).forEach(u => { if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0); });
+  bd.rewardSpent = -[...usedByMilestone.values()].reduce((sum, c) => sum + c, 0);
   // 🆕 미스터리 박스 누적 층수 보너스
   bd.mysteryBonus = Number(student.tower?.mysteryBonus) || 0;
   // 🆕 시스템 baseline 조정 (음수) — 이전 revert 스크립트로 설정된 기준선, 학생에게 안 보임
@@ -1049,6 +1054,17 @@ export default function ParanMathSystem() {
           console.log('🔄 마일스톤 수령 기록 병합:', fb.name, 'Firebase', fbClaimed.length, '+ 로컬(검증됨)', claimedAdded);
           // ✅ claimedMilestones만 union — 다른 tower 필드는 Firebase 값 그대로 보존
           result = { ...result, tower: { ...(fb.tower || {}), claimedMilestones: claimedUnion } };
+        }
+
+        // 2-b) 🆕 tower.usedMilestones(내구 사용 원장) 병합: 로컬에만 있는 사용 기록 보존
+        //      — rewards 유실·재발급 후에도 층수 차감·used 표시가 부활하지 않도록 (claimed와 동일한 union 방식)
+        const localUsedL = Array.isArray(localMatch.tower?.usedMilestones) ? localMatch.tower.usedMilestones : [];
+        const fbUsedL = Array.isArray(fb.tower?.usedMilestones) ? fb.tower.usedMilestones : [];
+        const fbUsedMs = new Set(fbUsedL.map(u => u.m));
+        const usedAdditions = localUsedL.filter(u => !fbUsedMs.has(u.m));
+        if (usedAdditions.length > 0) {
+          console.log('🔄 사용 원장 병합:', fb.name, '+ 로컬', usedAdditions.length);
+          result = { ...result, tower: { ...(result.tower || fb.tower || {}), usedMilestones: [...fbUsedL, ...usedAdditions] } };
         }
 
         // 3) tower.tickets 병합: 로컬 잔액이 Firebase보다 작으면(=학생이 더 사용한 상태) 로컬을 우선
@@ -7828,6 +7844,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         // 자동 부여 — 마일스톤별 고정 보상 (claimed에 있어도 rewards에 없으면 복구)
         const cfg = MILESTONE_REWARDS[m];
         if (cfg) {
+          // 🆕 내구 사용 원장(usedMilestones)에 이 마일스톤 사용 기록이 있으면 used로 복구
+          //    (rewards 유실 → 재발급 시 사용 이력·층수 차감이 부활하지 않고 그대로 보존)
+          const usedRec = (student.tower?.usedMilestones || []).find(u => u.m === m);
           newRewards.push({
             id: `r-${m}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             earnedFromMilestone: m,
@@ -7836,7 +7855,8 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             icon: cfg.icon,
             floorCost: cfg.cost,
             earnedAt: new Date().toISOString(),
-            status: 'available',
+            status: usedRec ? 'used' : 'available',
+            ...(usedRec ? { usedAt: usedRec.usedAt, usedSessionDate: (usedRec.usedAt || '').slice(0, 10) } : {}),
           });
           if (!newClaimed.includes(m)) newClaimed.push(m);
         }
@@ -9302,7 +9322,13 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 const newRewards = (student.tower?.rewards || []).map(r =>
                   r.id === rewardId ? { ...r, status: 'used', usedAt, usedSessionDate: sessionDate } : r
                 );
-                const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards } } : s);
+                // 🆕 내구 사용 원장(usedMilestones) — rewards 배열이 stale 저장으로 유실·재발급돼도
+                //    사용 기록·층수 차감이 보존되도록 마일스톤 단위로 기록 (claimedMilestones처럼 union 병합됨)
+                const prevUsedLedger = student.tower?.usedMilestones || [];
+                const newUsedLedger = prevUsedLedger.some(u => u.m === targetR.earnedFromMilestone)
+                  ? prevUsedLedger
+                  : [...prevUsedLedger, { m: targetR.earnedFromMilestone, floorCost: Number(targetR.floorCost) || 0, usedAt, typeName: targetR.typeName || '' }];
+                const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards, usedMilestones: newUsedLedger } } : s);
                 saveStudents(updated);
 
                 // 🆕 선생님 승인 큐(글로벌 신청함)에 자동 등록 — 마일스톤 보상 사용이 승인 메뉴에 표시되도록
@@ -32690,8 +32716,13 @@ function GamificationTab({ students, saveStudents }) {
   const denyRewardUse = async (s, queueItem) => {
     if (!window.confirm(`${s.name} 학생의 ${queueItem.rewardName} 사용을 거부하시겠어요?\n보상이 보관함으로 복원되고 차감된 층수(-${queueItem.floorCost})도 되돌아갑니다.`)) return;
     const resolvedAt = new Date().toISOString();
-    const restoredRewards = (s.tower?.rewards || []).map(r => r.id === queueItem.rewardId ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r);
-    const updated = students.map(x => x.id === s.id ? { ...x, tower: { ...(x.tower || {}), rewards: restoredRewards } } : x);
+    // id 매칭 실패 대비(재발급으로 id 변경) — 같은 마일스톤의 used 보상도 복원 대상
+    const target = (s.tower?.rewards || []).find(r => r.id === queueItem.rewardId)
+      || (s.tower?.rewards || []).find(r => r.status === 'used' && Number(r.floorCost) === Number(queueItem.floorCost));
+    const restoredRewards = (s.tower?.rewards || []).map(r => (target && r.id === target.id) ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r);
+    // 🆕 내구 사용 원장에서도 제거 — 거부했으므로 차감 근거 삭제
+    const restoredLedger = (s.tower?.usedMilestones || []).filter(u => u.m !== (target?.earnedFromMilestone ?? Number(queueItem.floorCost)));
+    const updated = students.map(x => x.id === s.id ? { ...x, tower: { ...(x.tower || {}), rewards: restoredRewards, usedMilestones: restoredLedger } } : x);
     saveStudents(updated);
     await patchRewardQueue(queueItem.id, { status: 'denied', resolvedAt });
     alert(`❌ ${s.name} 학생의 보상 사용을 거부했습니다. 보상과 층수가 복원되었습니다.`);
@@ -35540,10 +35571,15 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     const resolvedNote = denyReason.trim() || '사유 미기재';
     // 🆕 마일스톤 보상 사용 거절 → 티켓 환원 대신 보상 복원 (사용 취소 + 층수 환급)
     if (req.source === 'milestone' && req.rewardId) {
+      // id 매칭 실패 대비(재발급으로 id 변경) — 같은 층수 차감의 used 보상도 복원 대상
+      const targetR = (st.tower?.rewards || []).find(r => r.id === req.rewardId)
+        || (st.tower?.rewards || []).find(r => r.status === 'used' && Number(r.floorCost) === Number(req.floorCost));
       const restoredRewards = (st.tower?.rewards || []).map(r =>
-        r.id === req.rewardId ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r
+        (targetR && r.id === targetR.id) ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r
       );
-      const updatedStudentsM = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, rewards: restoredRewards } } : s);
+      // 🆕 내구 사용 원장에서도 제거
+      const restoredLedger = (st.tower?.usedMilestones || []).filter(u => u.m !== (targetR?.earnedFromMilestone ?? Number(req.floorCost)));
+      const updatedStudentsM = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, rewards: restoredRewards, usedMilestones: restoredLedger } } : s);
       setFreshStudents(updatedStudentsM);
       saveStudents(updatedStudentsM);
       await updateGlobalRequest(req.id, { status: 'denied', resolvedAt, resolvedNote, type: req.type, sessionDate: req.sessionDate, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt, reason: req.reason, source: 'milestone', rewardId: req.rewardId });
