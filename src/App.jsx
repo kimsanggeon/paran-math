@@ -261,6 +261,19 @@ const MILESTONE_REWARDS = {
 };
 const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
 
+// 🆕 ========== 🎫 보유 면제권(숙제/재시험) 지급 조건 — 강화 정책 ==========
+//   기존: 10층마다 1장 · 보유 무제한 · 상점 20P/25P · 영주 등극마다 각 +1(반복 수령 가능)
+//   강화: 30층마다 1장 · 각 2장 상한 · 상점 50P/60P · 영주 보너스 30일 1회 & 숙제만 +1
+const TICKET_MILESTONE_FLOORS = [30, 60, 90]; // 보유 면제권을 주는 층 (30층 단위)
+const TICKET_CAP = 2;                          // 종류별 최대 보유 장수
+const CONQUEROR_BONUS_COOLDOWN_DAYS = 30;      // 몰입영주 등극 보너스 재수령 최소 간격
+// 보유 상한을 넘지 않게 1장 추가 (상한 도달 시 그대로) — 모든 지급 경로 공통 사용
+const addTicketCapped = (tickets, kind) => {
+  const cur = Number(tickets?.[kind]) || 0;
+  return { ...(tickets || {}), [kind]: Math.min(TICKET_CAP, cur + 1) };
+};
+const isTicketFull = (tickets, kind) => (Number(tickets?.[kind]) || 0) >= TICKET_CAP;
+
 // ========== 🏰 몰입의 탑 — 층수 계산 함수 (v2) ==========
 function calculateTowerFloor(reportData, student = {}) {
   const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
@@ -509,13 +522,14 @@ function calculateTowerFloor(reportData, student = {}) {
   // ── 최종 층수 계산 (rewardSpent, mysteryBonus, baselineAdjustment 모두 포함) ──
   result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
 
-  // ── 마일스톤 달성 체크 (10층 단위) ──
+  // ── 마일스톤 달성 체크 (10층 단위 — 달성 배지 표시용) ──
   const milestoneFloors = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
   result.milestones = milestoneFloors.filter(m => result.floor >= m);
 
-  // ── 기존에 수령하지 않은 마일스톤 보상 확인 ──
+  // ── 보유 면제권(숙제/재시험) 지급 마일스톤 — 🆕 30층 단위로 강화 (기존 10층마다 → 30/60/90층) ──
+  //    ※ 몰입의 탑 '탑 보상'(휴식·오답노트·CT 등, MILESTONE_REWARDS)은 별도 체계로 영향 없음
   const claimedMilestones = student.tower?.claimedMilestones || [];
-  result.unclaimedMilestones = result.milestones.filter(m => !claimedMilestones.includes(m));
+  result.unclaimedMilestones = TICKET_MILESTONE_FLOORS.filter(m => result.floor >= m && !claimedMilestones.includes(m));
 
   // ── 점령자 보상 (가장 높은 학생에게만) ──
   result.isConqueror = false; // 호출하는 쪽에서 전체 학생 비교 후 설정
@@ -7473,9 +7487,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     stuPrevFloorRef.current = newFloor;
   }, [student.tower?.currentFloor]);
 
-  // 👑 몰입영주 등극 보너스 (Option C: 한 번 등극할 때마다 일회성 면제권 +1씩 지급)
-  // - isConqueror 상태가 false → true 로 바뀌고 아직 보상 미수령이면 자동 지급
-  // - isConqueror 가 false 가 되면 conquerorBonusClaimed 리셋 (다음 등극 시 다시 받을 수 있음)
+  // 👑 몰입영주 등극 보너스 — 🆕 강화: 30일에 1회만, 숙제 면제권 +1만 (기존: 등극할 때마다 각 +1)
+  // - 기존 허점: 1위를 뺏겼다 되찾으면 플래그가 리셋돼 무한 반복 수령이 가능했음
+  // - 강화 후: 마지막 수령일로부터 CONQUEROR_BONUS_COOLDOWN_DAYS 경과해야 재수령, 보유 상한도 적용
   useEffect(() => {
     if (!student.id || !reportData) return;
     try {
@@ -7485,16 +7499,17 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
       const othersMaxFloor = Math.max(0, ...((students || []).filter(s => s.id !== student.id).map(s => s.tower?.highestFloor || 0)));
       const isConq = myFloor > 0 && myFloor >= othersMaxFloor;
       const claimed = !!student.tower?.conquerorBonusClaimed;
+      // 🆕 쿨다운 검사 — 마지막 보너스 수령 후 30일이 지나야 다시 받을 수 있음
+      const lastBonusAt = student.tower?.lastConquerorBonusAt;
+      const daysSinceBonus = lastBonusAt ? (Date.now() - new Date(lastBonusAt).getTime()) / 86400000 : Infinity;
+      const cooldownOver = daysSinceBonus >= CONQUEROR_BONUS_COOLDOWN_DAYS;
+      const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
 
-      if (isConq && !claimed) {
-        // 일회성 등극 보너스: 숙제·재시험 면제권 각 +1
-        const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-        const newTickets = {
-          homework: (curTickets.homework || 0) + 1,
-          retest: (curTickets.retest || 0) + 1,
-        };
+      if (isConq && !claimed && cooldownOver && !isTicketFull(curTickets, 'homework')) {
+        // 🆕 등극 보너스: 숙제 면제권 +1만 (재시험 제외), 보유 상한 준수
+        const newTickets = addTicketCapped(curTickets, 'homework');
         const newHistory = [...(student.tower?.rewardHistory || []), {
-          reward: '👑 몰입영주 등극 보너스 (숙제·재시험 면제권 +1씩)',
+          reward: '👑 몰입영주 등극 보너스 (숙제 면제권 +1)',
           cost: 0,
           date: new Date().toISOString(),
           floor: myFloor,
@@ -7506,6 +7521,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             tickets: newTickets,
             rewardHistory: newHistory,
             conquerorBonusClaimed: true,
+            lastConquerorBonusAt: new Date().toISOString(), // 🆕 30일 쿨다운 기준
             lastConqueredAt: new Date().toISOString(),
             lastConqueredFloor: myFloor,
           },
@@ -7513,7 +7529,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         saveStudents(updated);
         try {
           showNotif('👑 몰입영주 등극! 보상 도착', {
-            body: '숙제·재시험 면제권을 각각 1장씩 받았어요! 🎁',
+            body: '숙제 면제권 1장을 받았어요! 🎁 (다음 보너스는 30일 후)',
             tag: 'stu-conqueror-' + myFloor,
             url: '/',
           });
@@ -9815,14 +9831,20 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           // ★ 동기 가드: 같은 마일스톤은 첫 클릭 직후 추가 클릭 무시
                           if (claimingMilestonesRef.current.has(m)) return;
                           if ((student.tower?.claimedMilestones || []).includes(m)) return;
+                          const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
+                          // 🆕 보유 상한 — 종류별 최대 TICKET_CAP장. 가득 차면 수령 자체를 막아
+                          //    마일스톤을 아껴뒀다가 나중에 받을 수 있게 함(소멸 방지).
+                          if (isTicketFull(curTickets, kind)) {
+                            alert(`${kind === 'homework' ? '🎯 숙제' : '🛡️ 재시험'} 면제권은 최대 ${TICKET_CAP}장까지만 가질 수 있어요.\n\n보유한 면제권을 먼저 사용한 뒤에 받아주세요.\n(${m}층 보상은 사라지지 않고 그대로 기다립니다)`);
+                            return;
+                          }
                           claimingMilestonesRef.current.add(m);
                           setClaimingTick(t => t + 1); // 즉시 버튼 비활성화 표시
 
                           const claimed = [...(student.tower?.claimedMilestones || []), m];
                           const rewardName = kind === 'homework' ? '🎯 숙제 면제권' : '🛡️ 재시험 면제권';
                           const newHistory = [...(student.tower?.rewardHistory || []), { reward: rewardName + ' (' + m + '층)', cost: 0, date: new Date().toISOString() }];
-                          const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-                          const newTickets = { ...curTickets, [kind]: (curTickets[kind] || 0) + 1 };
+                          const newTickets = addTicketCapped(curTickets, kind);
                           const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...s.tower, claimedMilestones: claimed, rewardHistory: newHistory, tickets: newTickets } } : s);
                           saveStudents(updated);
                           alert((kind === 'homework' ? '🎯 숙제' : '🛡️ 재시험') + ' 1회 면제권이 보유함에 추가되었습니다! 사용 신청은 보유 면제권 카드에서 할 수 있어요.');
@@ -9905,9 +9927,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 <div className="bg-gradient-to-br from-amber-50 to-yellow-50 rounded-xl p-4 border border-amber-200 shadow">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="font-bold text-amber-800 flex items-center gap-2">🎫 보유 면제권</h3>
-                    {pendingReqs.length > 0 && (
-                      <span className="px-2 py-0.5 bg-orange-100 text-orange-700 rounded-full text-xs font-bold">⏳ 승인 대기 {pendingReqs.length}건</span>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-[10px] font-bold" title={`면제권은 종류별 최대 ${TICKET_CAP}장까지 보유할 수 있어요`}>최대 {TICKET_CAP}장</span>
+                      {pendingReqs.length > 0 && (
+                        <span className="px-2 py-0.5 bg-orange-100 text-orange-700 rounded-full text-xs font-bold">⏳ 승인 대기 {pendingReqs.length}건</span>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 mb-3">
                     <div className="bg-white rounded-lg p-3 text-center border border-blue-200">
@@ -9993,7 +10018,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   )}
 
                   {(tickets.homework || 0) === 0 && (tickets.retest || 0) === 0 && pendingReqs.length === 0 && (
-                    <p className="text-[11px] text-gray-400 text-center py-1">아직 보유한 면제권이 없어요. 10층 달성이나 보상 상점에서 받을 수 있어요!</p>
+                    <p className="text-[11px] text-gray-400 text-center py-1">아직 보유한 면제권이 없어요. 몰입의 탑 {TICKET_MILESTONE_FLOORS.join('·')}층 달성이나 보상 상점(숙제 50P·재시험 60P)에서 받을 수 있어요!</p>
                   )}
                 </div>
               );
@@ -10054,8 +10079,8 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 { name: '🖍️ 색연필', cost: 5 },
                 { name: '✏️ 형광펜', cost: 10 },
                 { name: '📓 노트/오답노트', cost: 15 },
-                { name: '🎯 숙제 면제권', cost: 20 },
-                { name: '🛡️ 재시험 면제권', cost: 25 },
+                { name: '🎯 숙제 면제권', cost: 50 },
+                { name: '🛡️ 재시험 면제권', cost: 60 },
                 { name: '☕ 휴식 +5분', cost: 30 },
               ];
               const rewardHistory = student.tower?.rewardHistory || [];
@@ -10072,14 +10097,18 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     {rewards.map((r, i) => (
                       <button key={i} disabled={myPoints < r.cost}
                         onClick={() => {
+                          // 🆕 보유 상한 검사 — 가득 차면 포인트를 쓰지 않고 교환 차단
+                          const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
+                          const buyKind = r.name.includes('숙제 면제권') ? 'homework' : r.name.includes('재시험 면제권') ? 'retest' : null;
+                          if (buyKind && isTicketFull(curTickets, buyKind)) {
+                            alert(`${r.name}은 최대 ${TICKET_CAP}장까지만 가질 수 있어요.\n\n보유한 면제권을 먼저 사용한 뒤에 교환해주세요. (포인트는 차감되지 않았어요)`);
+                            return;
+                          }
                           if (!confirm(`${r.name}을(를) ${r.cost}P로 교환할까요?`)) return;
                           const newBalance = myPoints - r.cost;
                           const newHistory = [...rewardHistory, { reward: r.name, cost: r.cost, date: new Date().toISOString() }];
-                          // 면제권 구매 시 잔액 증가
-                          const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-                          let newTickets = curTickets;
-                          if (r.name.includes('숙제 면제권')) newTickets = { ...curTickets, homework: (curTickets.homework || 0) + 1 };
-                          else if (r.name.includes('재시험 면제권')) newTickets = { ...curTickets, retest: (curTickets.retest || 0) + 1 };
+                          // 면제권 구매 시 잔액 증가 (상한 준수)
+                          const newTickets = buyKind ? addTicketCapped(curTickets, buyKind) : curTickets;
                           // ★ pointBalance만 차감, manualPoints(누적)는 그대로 유지 — 층수 보존
                           const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...s.tower, pointBalance: newBalance, rewardHistory: newHistory, tickets: newTickets } } : s);
                           saveStudents(updated);
