@@ -192,6 +192,23 @@ const mergeTowerOnSave = (incoming, existing) => {
   return { ...incoming, tower: merged };
 };
 
+// ⚡ 변경 감지용 안정 직렬화 — 키 순서에 무관하게 비교하고, 매번 달라지는 updatedAt은 제외.
+//    (Firestore 반환 객체와 로컬 객체의 키 순서가 달라도 내용이 같으면 같은 문자열이 되도록)
+const stableKey = (obj) => {
+  const norm = (v) => {
+    if (v === undefined) return null;
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(norm);
+    const out = {};
+    Object.keys(v).sort().forEach(k => {
+      if (k === 'updatedAt') return; // 저장 시각은 비교에서 제외
+      out[k] = norm(v[k]);
+    });
+    return out;
+  };
+  try { return JSON.stringify(norm(obj)); } catch (e) { return Math.random().toString(); } // 비교 불가 시 항상 저장
+};
+
 // ========== 학생 데이터 (개별 문서 저장 - 1MB 제한 해결) ==========
 export const saveStudentsToFirebase = async (students, academyId = 'default') => {
   if (!db) return false;
@@ -227,6 +244,7 @@ export const saveStudentsToFirebase = async (students, academyId = 'default') =>
 
     // ★ 각 학생을 개별 문서로 저장 (기존 문서 ID 재사용, 이름 기준)
     const savedNames = new Set();
+    let written = 0, skipped = 0;
     await Promise.all(students.map(student => {
       if (savedNames.has(student.name)) return Promise.resolve(); // 같은 이름 스킵
       savedNames.add(student.name);
@@ -236,12 +254,19 @@ export const saveStudentsToFirebase = async (students, academyId = 'default') =>
       // 🆕 tower 상태 격하 방지 병합 — stale 배열이 최신 처리 상태를 되돌리지 않도록
       const existingData = existingDocId ? existingById[existingDocId] : null;
       const toSave = mergeTowerOnSave(student, existingData);
+      const payload = { ...toSave, id: student.id }; // 원래 ID 유지
+      // ⚡ 변경 없는 학생은 쓰기 생략 — Firestore 무료 쓰기 할당량(일 20,000건) 보호.
+      //    기존에는 누가 무엇을 하든 전체 학생(수십 명)을 매번 덮어써 쓰기가 수십 배 증폭됐고,
+      //    할당량이 소진되면 쓰기가 RESOURCE_EXHAUSTED로 거부→무한 재시도되어 저장이 멈추고,
+      //    뒤늦게 flush된 stale 쓰기가 최신 데이터를 되돌리는 손상까지 유발했음.
+      if (existingData && stableKey(existingData) === stableKey(payload)) { skipped++; return Promise.resolve(); }
+      written++;
       return setDoc(doc(db, 'academies', academyId, 'students', docId), {
-        ...toSave,
-        id: student.id, // 원래 ID 유지
+        ...payload,
         updatedAt: new Date().toISOString()
       });
     }));
+    if (written > 0 || skipped > 0) console.log(`💾 학생 저장: 변경 ${written}명 기록 · ${skipped}명 생략(쓰기 절약)`);
 
     return true;
   } catch (e) {

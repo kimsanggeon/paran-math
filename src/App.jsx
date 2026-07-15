@@ -20874,8 +20874,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     if (!reportData.studentName || reportData.studentName.trim() === '') { setSaveStatus(''); return; }
     try {
       const dataToSave = JSON.stringify(reportData);
-      await window.storage.set(`report:${reportData.studentName.trim()}`, dataToSave, true);
-      await window.storage.set(`paran:report:${reportData.studentName.trim()}`, dataToSave, true);
+      // ⚡ 두 키(레거시 report: / paran:report:)를 병렬 저장 — 순차 대기 제거로 저장 체감 단축
+      await Promise.all([
+        window.storage.set(`report:${reportData.studentName.trim()}`, dataToSave, true),
+        window.storage.set(`paran:report:${reportData.studentName.trim()}`, dataToSave, true),
+      ]);
       
       // 오답노트 및 오답 문제 은행 자동 연동
       if (students && saveStudents) {

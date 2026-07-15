@@ -48,32 +48,30 @@ window.storage = {
   },
   
   async set(key, value) {
+    // ⚡ 항상 로컬에 먼저 백업 — 서버 쓰기가 지연/실패해도 데이터 보존
+    try { localStorage.setItem(key, value); } catch (le) { /* 용량 초과 무시 */ }
     try {
       const docId = keyToDocId(key);
       const docRef = doc(db, 'storage', docId);
-      await setDoc(docRef, { 
-        key, 
-        value, 
-        updatedAt: new Date().toISOString() 
-      });
-      
-      // localStorage에도 백업
-      try {
-        localStorage.setItem(key, value);
-      } catch (le) {
-        // localStorage 용량 초과 무시
+      // ⚡ 타임아웃 — Firestore는 할당량 초과(RESOURCE_EXHAUSTED)나 오프라인 시
+      //    쓰기를 무한 재시도하며 promise를 영원히 보류한다. 그러면 저장 버튼이
+      //    "저장 중..."에서 멈춘다. 12초 내 서버 확인이 없으면 대기를 끊고 진행하되,
+      //    쓰기 자체는 SDK 큐에 남아 연결/할당량 회복 시 자동 반영된다.
+      const ack = setDoc(docRef, { key, value, updatedAt: new Date().toISOString() });
+      let timer;
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('__TIMEOUT__'), 7000); });
+      const result = await Promise.race([ack.then(() => '__OK__'), timeout]);
+      clearTimeout(timer);
+      if (result === '__TIMEOUT__') {
+        console.warn('⏳ Firestore 쓰기 확인 지연 (할당량 초과/오프라인 가능) — 로컬 저장 후 진행:', key);
+        window.__paranWriteDeferred = (window.__paranWriteDeferred || 0) + 1;
+        ack.catch(() => {}); // 미처리 rejection 방지
+        return { key, value, deferred: true };
       }
-      
       return { key, value };
     } catch (e) {
       console.error('Firestore set error:', e);
-      // 오프라인 fallback: localStorage
-      try {
-        localStorage.setItem(key, value);
-        return { key, value };
-      } catch (le) {
-        return null;
-      }
+      return { key, value, localOnly: true }; // 로컬 백업은 위에서 완료
     }
   },
   
