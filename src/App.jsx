@@ -358,6 +358,22 @@ const getMonthlyLimitInfo = (student, kind) => {
   return { ...cfg, used, remaining: Math.max(0, cfg.limit - used), exceeded: used >= cfg.limit };
 };
 
+// 🆕 ========== 🎁 포인트 보상 상점 (단일 정의) ==========
+//   ⚠️ 이 배열 하나만 고치면 학생 화면·선생님 화면·안내 문서에 모두 반영된다.
+//      (예전에는 3곳에 따로 하드코딩돼 가격이 서로 어긋나 있었음)
+//   구성 방침(원장 결정): 문구류 대신 '학습 특권'과 '명예·인정' 중심 — 비용 0원이면서
+//   중학생 동기부여 효과가 큼. 5P부터 시작해 현재 포인트로도 바로 쓸 수 있게 배치.
+const REWARD_SHOP_ITEMS = [
+  { name: '🪑 자리 선택권',      cost: 5,  desc: '하루 동안 원하는 자리에 앉기' },
+  { name: '⏰ 숙제 하루 연장권',  cost: 10, desc: '숙제 제출 기한 1일 연장' },
+  { name: '📱 학부모 칭찬 문자',  cost: 15, desc: '부모님께 선생님 칭찬 메시지 발송' },
+  { name: '🎵 음악 자습권',      cost: 20, desc: '자습 시간에 음악 들으며 공부' },
+  { name: '🏆 명예의 전당 등재',  cost: 25, desc: '학원 게시판에 이름 등재' },
+  { name: '☕ 휴식 +5분',        cost: 30, desc: '쉬는 시간 5분 추가' },
+  { name: '🎯 숙제 면제권',      cost: 50, desc: '숙제 1회 면제 (월 2회 한도)' },
+  { name: '🛡️ 재시험 면제권',    cost: 60, desc: '재시험 1회 면제 (월 1회 한도)' },
+];
+
 // 🆕 ========== 🏰 탑 층수 차감 사유 프리셋 ==========
 //   선생님이 숙제 미제출·부분 미제출·태도 등으로 즉시 차감할 때 쓰는 표준 사유.
 //   amount는 권장 기본값이며, 모달에서 자유롭게 바꿀 수 있다.
@@ -10235,14 +10251,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               const myPoints = (student.tower?.pointBalance !== undefined && student.tower?.pointBalance !== null)
                 ? student.tower.pointBalance
                 : lifetimePoints;
-              const rewards = [
-                { name: '🖍️ 색연필', cost: 5 },
-                { name: '✏️ 형광펜', cost: 10 },
-                { name: '📓 노트/오답노트', cost: 15 },
-                { name: '🎯 숙제 면제권', cost: 50 },
-                { name: '🛡️ 재시험 면제권', cost: 60 },
-                { name: '☕ 휴식 +5분', cost: 30 },
-              ];
+              const rewards = REWARD_SHOP_ITEMS; // 🆕 단일 정의 사용 (모든 화면·문서 자동 동기화)
               const rewardHistory = student.tower?.rewardHistory || [];
               return (
                 <div className="bg-white rounded-xl shadow p-4">
@@ -10264,7 +10273,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                             alert(`${r.name}은 최대 ${TICKET_CAP}장까지만 가질 수 있어요.\n\n보유한 면제권을 먼저 사용한 뒤에 교환해주세요. (포인트는 차감되지 않았어요)`);
                             return;
                           }
-                          if (!confirm(`${r.name}을(를) ${r.cost}P로 교환할까요?`)) return;
+                          if (!confirm(`${r.name}을(를) ${r.cost}P로 교환할까요?\n\n${r.desc || ''}\n\n교환 후 선생님께 보여드리면 적용돼요.`)) return;
                           const newBalance = myPoints - r.cost;
                           const newHistory = [...rewardHistory, { reward: r.name, cost: r.cost, date: new Date().toISOString() }];
                           // 면제권 구매 시 잔액 증가 (상한 준수)
@@ -33829,18 +33838,13 @@ function GamificationTab({ students, saveStudents }) {
         {/* 보상 상점 안내 */}
         <div className="bg-white rounded-xl shadow-lg p-4">
           <h3 className="font-bold text-gray-800 text-sm flex items-center gap-2 mb-3">🎁 보상 상점</h3>
-          <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
-            {[
-              { name: '🖍️ 색연필', cost: 5 },
-              { name: '✏️ 형광펜', cost: 10 },
-              { name: '📓 노트', cost: 15 },
-              { name: '🎯 숙제면제', cost: 20 },
-              { name: '🛡️ 재시험면제', cost: 25 },
-              { name: '☕ 휴식+5분', cost: 30 },
-            ].map((item, i) => (
+          {/* 🆕 REWARD_SHOP_ITEMS 단일 정의 사용 — 학생 화면·문서와 항상 동일 */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {REWARD_SHOP_ITEMS.map((item, i) => (
               <div key={i} className="bg-gradient-to-br from-amber-50 to-yellow-50 border border-amber-200 rounded-lg p-2 text-center">
                 <p className="font-bold text-xs">{item.name}</p>
                 <p className="text-amber-600 font-bold text-[10px] mt-0.5">⭐{item.cost}P</p>
+                {item.desc && <p className="text-[9px] text-gray-500 mt-0.5 leading-tight">{item.desc}</p>}
               </div>
             ))}
           </div>
@@ -34803,7 +34807,7 @@ function getThisWeekKey() {
 // ── 누적 자습 마일스톤 정의 (단위: 분) ───────────────────────
 const STUDY_MILESTONES = [
   { mins: 600,    label: '⏱ 10시간 달성',  reward: '+5P',                bonus: 5,  icon: '⏱' },
-  { mins: 3000,   label: '🌱 50시간 달성',  reward: '+10P · 색연필 면제권', bonus: 10, icon: '🌱' },
+  { mins: 3000,   label: '🌱 50시간 달성',  reward: '+10P · 자리 선택권', bonus: 10, icon: '🌱' },
   { mins: 6000,   label: '🌿 100시간 달성', reward: '+20P · 숙제 면제권',  bonus: 20, icon: '🌿' },
   { mins: 12000,  label: '🌳 200시간 달성', reward: '+50P · 재시험 면제권', bonus: 50, icon: '🌳' },
   { mins: 30000,  label: '🏅 500시간 — 자습 마스터', reward: '+100P · 칭호', bonus: 100, icon: '🏅' },
@@ -46388,24 +46392,20 @@ function downloadTowerGuideDoc() {
     <div class="two-col">
       <div class="col">
         <table class="shop">
-          <tr><td class="item">🖍️ 색연필</td><td class="price">5 P</td></tr>
-          <tr><td class="item">✏️ 형광펜</td><td class="price">10 P</td></tr>
-          <tr><td class="item">📓 노트 / 오답노트</td><td class="price">15 P</td></tr>
+          ${REWARD_SHOP_ITEMS.slice(0, Math.ceil(REWARD_SHOP_ITEMS.length / 2)).map(it => `<tr><td class="item">${it.name}${it.desc ? `<br><span style="font-size:9pt;color:#888">${it.desc}</span>` : ''}</td><td class="price">${it.cost} P</td></tr>`).join('')}
         </table>
       </div>
       <div class="col">
         <table class="shop">
-          <tr><td class="item">🎯 숙제 면제권</td><td class="price">20 P</td></tr>
-          <tr><td class="item">🛡️ 재시험 면제권</td><td class="price">25 P</td></tr>
-          <tr><td class="item">☕ 휴식 +5분</td><td class="price">30 P</td></tr>
+          ${REWARD_SHOP_ITEMS.slice(Math.ceil(REWARD_SHOP_ITEMS.length / 2)).map(it => `<tr><td class="item">${it.name}${it.desc ? `<br><span style="font-size:9pt;color:#888">${it.desc}</span>` : ''}</td><td class="price">${it.cost} P</td></tr>`).join('')}
         </table>
       </div>
     </div>
 
     <h2>💡 자주 묻는 질문</h2>
     <div class="qa">
-      <p><span class="q">Q.</span> 보상 상점에서 색연필을 사면 탑 층수가 떨어지나요?</p>
-      <p><span class="a">A. 아닙니다. 누적 P(층수 기여)는 그대로 유지되고 잔액 P만 5 차감됩니다.</span></p>
+      <p><span class="q">Q.</span> 보상 상점에서 물건을 교환하면 탑 층수가 떨어지나요?</p>
+      <p><span class="a">A. 아닙니다. 누적 P(층수 기여)는 그대로 유지되고 잔액 P만 차감됩니다.</span></p>
       <p style="margin-top:3pt;"><span class="q">Q.</span> 결석한 날도 방어 패널티가 있나요?</p>
       <p><span class="a">A. 결석 회차에는 시험이 없으므로 직접 패널티는 없습니다. 다만 결석 누적은 학습 태도에 반영되어 간접 영향이 있을 수 있습니다.</span></p>
       <p style="margin-top:3pt;"><span class="q">Q.</span> 시작 시점이 언제인가요?</p>
