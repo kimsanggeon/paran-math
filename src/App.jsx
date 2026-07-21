@@ -221,10 +221,16 @@ function getTreeState(student) {
   if (attitudeForcedWilt && (wiltState === 'healthy' || wiltState === 'thirsty' || wiltState === 'seed')) {
     wiltState = 'wilting';
   }
+  // 🆕 선생님이 태도 불량으로 강제 시들게 한 경우 — 물방울은 유지하되 상태만 시듦으로 표시
+  //    ('회복' 버튼으로 해제 가능. 자연 상태가 더 나쁘면(dying) 그대로 둔다)
+  const teacherForcedWilt = tree.forcedWilt === true;
+  if (teacherForcedWilt && wiltState !== 'dying') {
+    wiltState = 'wilting';
+  }
   const progressToNext = nextStage
     ? Math.min(1, (waters - currentStage.waters) / (nextStage.waters - currentStage.waters))
     : 1;
-  return { ...tree, waters, stage: currentStage, nextStage, wiltState, daysSinceWater: daysSince, progressToNext, attitudeAvg: attAvg > 0 ? attAvg : null, attitudeForcedWilt };
+  return { ...tree, waters, stage: currentStage, nextStage, wiltState, daysSinceWater: daysSince, progressToNext, attitudeAvg: attAvg > 0 ? attAvg : null, attitudeForcedWilt, teacherForcedWilt };
 }
 
 // 🆕 ========== 🎁 미스터리 박스 (일일 가챠) ==========
@@ -312,6 +318,44 @@ const AppRefreshButton = ({ className = '', label = '앱 새로고침', compact 
       {!compact && <span>{busy ? '새로고침 중...' : label}</span>}
     </button>
   );
+};
+
+// 🆕 ========== 🗓️ 면제권 월 사용 한도 ==========
+//   원장 방침: 숙제 면제권 월 2회, 재시험 면제권 월 1회, CT 면제권 월 1회.
+//   보상 '보유'와 별개로 '사용(신청)' 횟수를 같은 달 기준으로 제한한다.
+const MONTHLY_USE_LIMITS = {
+  'homework-exempt': { limit: 2, label: '숙제 면제권' },
+  'retest-exempt':   { limit: 1, label: '재시험 면제권' },
+  'ct-exempt':       { limit: 1, label: 'CT 면제권' },
+  // 보유 면제권(티켓) 신청도 동일 한도 적용
+  homework:          { limit: 2, label: '숙제 면제권' },
+  retest:            { limit: 1, label: '재시험 면제권' },
+};
+const monthKey = (d) => (d ? new Date(d) : new Date()).toISOString().slice(0, 7); // 'YYYY-MM'
+// 이번 달 사용 횟수 — 탑 보상(rewards.usedAt) + 보유면제권 신청(ticketRequests.requestedAt) 양쪽 집계.
+// 거절(denied/cancelled)된 건은 사용으로 세지 않는다.
+const countMonthlyUses = (student, kind, ym = monthKey()) => {
+  const t = student?.tower || {};
+  const isHw = kind === 'homework-exempt' || kind === 'homework';
+  const isRt = kind === 'retest-exempt' || kind === 'retest';
+  let n = 0;
+  (t.rewards || []).forEach(r => {
+    if (r.status !== 'used' || !r.usedAt) return;
+    if (monthKey(r.usedAt) !== ym) return;
+    if (r.type === kind || (isHw && r.type === 'homework-exempt') || (isRt && r.type === 'retest-exempt')) n++;
+  });
+  (t.ticketRequests || []).forEach(r => {
+    if (r.status === 'denied' || r.status === 'cancelled') return;
+    if (!r.requestedAt || monthKey(r.requestedAt) !== ym) return;
+    if ((isHw && r.type === 'homework') || (isRt && r.type === 'retest')) n++;
+  });
+  return n;
+};
+const getMonthlyLimitInfo = (student, kind) => {
+  const cfg = MONTHLY_USE_LIMITS[kind];
+  if (!cfg) return null;
+  const used = countMonthlyUses(student, kind);
+  return { ...cfg, used, remaining: Math.max(0, cfg.limit - used), exceeded: used >= cfg.limit };
 };
 
 // 🆕 ========== ⚠️ 벌칙(연속 미통과) 적용 시작일 ==========
@@ -9156,6 +9200,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       {(treeState.gardenCount || 0) > 0 && (
                         <p className="text-[9px] text-amber-600 mt-0.5">🏆 정원 완성 {treeState.gardenCount}회</p>
                       )}
+                      {/* 🆕 선생님이 태도 불량으로 시들게 한 경우 사유 표시 */}
+                      {treeState.teacherForcedWilt && (
+                        <p className="text-[9px] text-orange-700 mt-1 bg-orange-100 rounded px-2 py-1 font-bold">
+                          🥀 {treeState.forcedWiltReason || '학습 태도 불량'} — 태도를 개선하면 회복돼요
+                        </p>
+                      )}
                     </div>
                     {treeState.nextStage && (
                       <div className="mt-2">
@@ -9395,6 +9445,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   alert(`⚠️ 아직 사용할 수 없어요!\n\n이 보상은 사용 시 몰입의 탑이 -${cost}층 차감되는데,\n현재 탑이 ${curFloor}층이라 차감할 층수가 부족해요.\n\n💡 탑을 ${cost}층 이상 쌓은 뒤에 사용할 수 있어요.\n   (차감이 더 적은 낮은 층수 보상부터 사용해 보세요!)`);
                   return;
                 }
+                // 🆕 월 사용 한도 — 숙제 월 2회 · 재시험 월 1회 · CT 월 1회
+                const limitInfo = getMonthlyLimitInfo(student, targetR.type);
+                if (limitInfo && limitInfo.exceeded) {
+                  alert(`🗓️ 이번 달 사용 한도를 모두 썼어요!\n\n${limitInfo.label}은 한 달에 ${limitInfo.limit}번까지만 사용할 수 있어요.\n(이번 달 사용: ${limitInfo.used}번)\n\n💡 다음 달 1일에 다시 사용할 수 있어요.\n   보상은 사라지지 않고 보관함에 그대로 있어요!`);
+                  return;
+                }
                 // 🆕 면제형 보상(숙제/재시험)은 적용할 날짜를 먼저 물어봄 — 승인 시 그 날짜 세션에 면제 적용
                 const isExemptType = targetR.type === 'homework-exempt' || targetR.type === 'retest-exempt';
                 let sessionDate = new Date().toISOString().slice(0, 10);
@@ -9630,6 +9686,24 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     </button>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* 🆕 ⚠️ 선생님 태도 조정(탑 층수 차감) 안내 — 최근 3건 */}
+            {(student.tower?.attitudePenalties || []).length > 0 && (
+              <div className="bg-rose-50 border-l-4 border-rose-500 rounded-xl p-4 shadow">
+                <p className="font-bold text-rose-800 text-sm mb-2">⚠️ 학습 태도로 탑 층수가 차감되었어요</p>
+                <div className="space-y-1">
+                  {(student.tower.attitudePenalties || []).slice(-3).reverse().map((p, i) => (
+                    <div key={i} className="flex items-center justify-between bg-white rounded px-2 py-1.5">
+                      <span className="text-xs text-gray-700">{p.reason || '학습 태도 불량'}</span>
+                      <span className="text-xs font-bold text-rose-600 whitespace-nowrap ml-2">
+                        -{p.amount}층 · {(p.date || '').slice(5, 10)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-rose-600 mt-2">💡 수업 태도를 개선하면 다시 층수를 쌓을 수 있어요!</p>
               </div>
             )}
 
@@ -9978,8 +10052,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       </div>
                       <div className="pt-1 border-t border-indigo-600">
                         <p className="text-amber-300">🏆 <strong>보상!</strong></p>
-                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호 + 등극 보너스 (숙제·재시험 면제권 +1장씩)</p>
-                        <p>🔟 10층 달성마다 → 재시험 or 숙제 면제권 택1</p>
+                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호 + 등극 보너스 (숙제 면제권 +1장, 30일에 1번)</p>
+                        <p>🔟 <strong>{TICKET_MILESTONE_FLOORS.join('·')}층</strong> 달성 시 → 재시험 or 숙제 면제권 택1 (보유 최대 {TICKET_CAP}장)</p>
+                        <p className="text-orange-300">🗓️ <strong>월 사용 한도</strong> → 숙제 {MONTHLY_USE_LIMITS['homework-exempt'].limit}번 · 재시험 {MONTHLY_USE_LIMITS['retest-exempt'].limit}번 · CT {MONTHLY_USE_LIMITS['ct-exempt'].limit}번</p>
                         <p>📊 주간/월간 1위 → 명예의 전당 등극!</p>
                       </div>
                     </div>
@@ -12545,6 +12620,13 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               <button
                 onClick={async () => {
                   if (!ticketRequestDate) { alert('날짜를 선택해 주세요.'); return; }
+                  // 🆕 월 사용 한도 — 숙제 월 2회 · 재시험 월 1회 (보유 장수와 별개)
+                  const limitInfo = getMonthlyLimitInfo(student, ticketRequestModal.type);
+                  if (limitInfo && limitInfo.exceeded) {
+                    alert(`🗓️ 이번 달 사용 한도를 모두 썼어요!\n\n${limitInfo.label}은 한 달에 ${limitInfo.limit}번까지만 사용할 수 있어요.\n(이번 달 사용: ${limitInfo.used}번)\n\n💡 다음 달 1일에 다시 신청할 수 있어요.\n   보유한 면제권은 그대로 남아 있어요!`);
+                    setTicketRequestModal(null);
+                    return;
+                  }
                   const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
                   const balance = curTickets[ticketRequestModal.type] || 0;
                   if (balance < 1) { alert('보유 면제권이 부족해요.'); setTicketRequestModal(null); return; }
@@ -33341,6 +33423,77 @@ function GamificationTab({ students, saveStudents }) {
             } catch (e) {}
             saveStudents(updated);
           };
+
+          // 🆕 공통 저장 헬퍼 — id 실패 시 이름 매칭 + 전역 캐시 즉시 갱신 (giftWater와 동일 패턴)
+          const applyTowerPatch = (studentObj, patchFn, okMsg) => {
+            const matchesTarget = (s) => s.id === studentObj.id || (s.name && s.name === studentObj.name);
+            let touched = false;
+            const updated = students.map(s => {
+              if (matchesTarget(s)) { touched = true; return { ...s, tower: patchFn(s.tower || {}) }; }
+              return s;
+            });
+            if (!touched) { alert('학생 레코드를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.'); return; }
+            try {
+              if (window.__paranStudents) {
+                window.__paranStudents = window.__paranStudents.map(s => matchesTarget(s) ? { ...s, tower: patchFn(s.tower || {}) } : s);
+              }
+            } catch (e) {}
+            saveStudents(updated);
+            if (okMsg) alert(okMsg);
+          };
+
+          // 🆕 태도 불량 → 몰입의 탑 층수 차감 (manualPoints 음수 가산 + 이력 기록)
+          const penalizeTower = (studentObj, amount) => {
+            const reason = window.prompt(
+              `⚠️ ${studentObj.name} 학생의 몰입의 탑을 ${amount}층 내립니다.\n\n차감 사유 (학생·학부모 화면에 표시됩니다):`,
+              '학습 태도 불량'
+            );
+            if (reason === null) return; // 취소
+            applyTowerPatch(studentObj, (t) => ({
+              ...t,
+              // 층수 계산에 반영되는 수동 포인트를 음수로 가산 (재계산해도 유지됨)
+              manualPoints: Math.round(((Number(t.manualPoints) || 0) - amount) * 10) / 10,
+              attitudePenalties: [...(t.attitudePenalties || []), {
+                amount, reason: reason || '학습 태도 불량',
+                date: new Date().toISOString(), by: '선생님',
+              }].slice(-30),
+            }), `🏰 ${studentObj.name} 학생의 탑을 ${amount}층 내렸어요.\n사유: ${reason || '학습 태도 불량'}`);
+          };
+
+          // 🆕 태도 불량 → 나무 강제 시들게 (물방울은 차감하지 않음 — 회복 가능)
+          const wiltTree = (studentObj) => {
+            const reason = window.prompt(
+              `🥀 ${studentObj.name} 학생의 나무를 시들게 합니다.\n(물방울은 차감되지 않고, '회복' 버튼으로 되돌릴 수 있어요)\n\n사유 (학생에게 표시됩니다):`,
+              '학습 태도 불량'
+            );
+            if (reason === null) return;
+            applyTowerPatch(studentObj, (t) => ({
+              ...t,
+              tree: {
+                ...(t.tree || {}),
+                forcedWilt: true,
+                forcedWiltReason: reason || '학습 태도 불량',
+                forcedWiltAt: new Date().toISOString(),
+              },
+            }), `🥀 ${studentObj.name} 학생의 나무가 시들었어요.\n사유: ${reason || '학습 태도 불량'}`);
+          };
+
+          // 🆕 나무 시듦 해제 (회복)
+          const reviveTree = (studentObj) => {
+            if (!window.confirm(`💚 ${studentObj.name} 학생의 나무 시듦 상태를 해제할까요?`)) return;
+            applyTowerPatch(studentObj, (t) => {
+              const tree = { ...(t.tree || {}) };
+              delete tree.forcedWilt;
+              delete tree.forcedWiltReason;
+              delete tree.forcedWiltAt;
+              // 태도로 인한 시듦도 함께 해제
+              if (tree.lastAttitudeAvg && tree.lastAttitudeAvg <= 2.5) {
+                tree.lastAttitudeAvg = null;
+                tree.lastAttitudeLabel = null;
+              }
+              return { ...t, tree };
+            }, `💚 ${studentObj.name} 학생의 나무가 회복되었어요.`);
+          };
           return (
             <div className="bg-gradient-to-br from-emerald-50 to-purple-50 border-2 border-emerald-300 rounded-2xl p-4 shadow">
               <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -33406,11 +33559,49 @@ function GamificationTab({ students, saveStudents }) {
                           </p>
                         );
                       })()}
+
+                      {/* 🆕 태도 불량 조정 — 탑 층수 차감 / 나무 시들게 하기 */}
+                      <div className="mt-2 pt-2 border-t border-rose-100">
+                        <p className="text-[9px] font-bold text-rose-600 mb-1">⚠️ 태도 불량 조정</p>
+                        <div className="grid grid-cols-3 gap-1">
+                          {[1, 3, 5].map(amt => (
+                            <button key={amt}
+                              onClick={() => penalizeTower(s, amt)}
+                              title={`${s.name} 학생의 몰입의 탑을 ${amt}층 내립니다`}
+                              className="text-[10px] bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold py-1 rounded border border-rose-200 active:scale-95 transition-all">
+                              🏰-{amt}층
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 mt-1">
+                          <button
+                            onClick={() => wiltTree(s)}
+                            title={`${s.name} 학생의 나무를 시들게 합니다 (물방울 차감 없음)`}
+                            className="text-[10px] bg-orange-100 hover:bg-orange-200 text-orange-700 font-bold py-1 rounded border border-orange-200 active:scale-95 transition-all">
+                            🥀 시들게
+                          </button>
+                          <button
+                            onClick={() => reviveTree(s)}
+                            title={`${s.name} 학생의 나무 시듦 상태를 해제합니다`}
+                            className="text-[10px] bg-emerald-100 hover:bg-emerald-200 text-emerald-700 font-bold py-1 rounded border border-emerald-200 active:scale-95 transition-all">
+                            💚 회복
+                          </button>
+                        </div>
+                        {(s.tower?.attitudePenalties || []).length > 0 && (
+                          <p className="text-[9px] text-rose-600 mt-1 text-center">
+                            🏰 누적 차감 {(s.tower.attitudePenalties || []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)}층 ({s.tower.attitudePenalties.length}회)
+                          </p>
+                        )}
+                        {s.tower?.tree?.forcedWilt && (
+                          <p className="text-[9px] text-orange-600 mt-1 text-center font-bold">🥀 시듦 상태 (선생님 조정)</p>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
               <p className="text-[10px] text-emerald-700 mt-2">💡 물방울 선물: 학생 공부·태도 우수 시 즉시 격려 → 나무가 자라고 시들기도 회복돼요!</p>
+              <p className="text-[10px] text-rose-700 mt-1">⚠️ 태도 불량 조정: 탑 층수 차감(사유 기록·학생에게 표시) / 나무 시들게 하기 — 물방울은 차감되지 않아요.</p>
             </div>
           );
         })()}
