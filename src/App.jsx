@@ -264,6 +264,56 @@ const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
 // 🆕 ========== 🎫 보유 면제권(숙제/재시험) 지급 조건 — 강화 정책 ==========
 //   기존: 10층마다 1장 · 보유 무제한 · 상점 20P/25P · 영주 등극마다 각 +1(반복 수령 가능)
 //   강화: 30층마다 1장 · 각 2장 상한 · 상점 50P/60P · 영주 보너스 30일 1회 & 숙제만 +1
+// 🆕 ========== 🔄 앱 새로고침(캐시 초기화) 버튼 ==========
+//   학생·학부모가 옛 버전 화면에 갇히는 것을 스스로 해결할 수 있게 하는 버튼.
+//   서비스워커 등록 해제 + 캐시 삭제 + 강제 새로고침을 한 번에 수행한다.
+//   ※ 로그인 정보(paran:auth:session)와 학습 데이터는 서버(Firestore)에 있으므로
+//     캐시를 지워도 사라지지 않는다. 안전하게 최신 버전만 다시 받는다.
+const AppRefreshButton = ({ className = '', label = '앱 새로고침', compact = false }) => {
+  const [busy, setBusy] = React.useState(false);
+  const handleRefresh = async () => {
+    if (busy) return;
+    const ok = window.confirm(
+      '🔄 앱을 최신 버전으로 새로고침할까요?\n\n' +
+      '• 화면이 예전 상태로 보이거나 기능이 안 보일 때 사용하세요\n' +
+      '• 저장된 학습 기록은 사라지지 않아요 (서버에 안전하게 보관)\n' +
+      '• 잠시 후 화면이 자동으로 새로 열립니다'
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      // 1) 서비스워커 등록 해제 — 옛 버전을 붙잡고 있는 주범
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r => r.unregister().catch(() => {})));
+      }
+      // 2) 캐시 스토리지 전체 삭제 (앱 번들 캐시)
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k).catch(() => {})));
+      }
+    } catch (e) {
+      console.warn('캐시 초기화 중 오류(무시하고 새로고침):', e);
+    }
+    // 3) 캐시를 우회하도록 쿼리스트링을 붙여 강제 새로고침
+    //    (로그인 세션은 localStorage에 남아 있어 그대로 유지됨)
+    const url = new URL(window.location.href);
+    url.searchParams.set('fresh', Date.now().toString());
+    window.location.replace(url.toString());
+  };
+  return (
+    <button
+      onClick={handleRefresh}
+      disabled={busy}
+      title="화면이 예전 버전으로 보일 때 눌러주세요 (학습 기록은 안전합니다)"
+      className={className || `flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-colors ${busy ? 'bg-white/10 text-white/50 cursor-wait' : 'bg-white/20 hover:bg-white/30 text-white'}`}
+    >
+      <span className={busy ? 'inline-block animate-spin' : ''}>🔄</span>
+      {!compact && <span>{busy ? '새로고침 중...' : label}</span>}
+    </button>
+  );
+};
+
 // 🆕 ========== ⚠️ 벌칙(연속 미통과) 적용 시작일 ==========
 //   테스트 3회 연속 미통과 → 벌칙 30문제 / 5회 연속 → 보충.
 //   원장 방침: 이 날짜(수업일 기준) 이후에 형성된 벌칙만 유효 — 그 이전 것은
@@ -5880,13 +5930,17 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
               <p className="text-green-100 text-xs md:text-sm truncate">{student.name} 학부모님</p>
             </div>
           </div>
-          <button
-            onClick={onLogout}
-            className="flex items-center gap-1 px-3 py-2 bg-white/20 hover:bg-white/30 rounded-lg transition-colors flex-shrink-0"
-          >
-            <LogOut size={16} />
-            <span className="text-sm whitespace-nowrap">로그아웃</span>
-          </button>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {/* 🆕 앱 새로고침 — 옛 화면에 갇혔을 때 학부모가 직접 최신 버전으로 갱신 */}
+            <AppRefreshButton compact />
+            <button
+              onClick={onLogout}
+              className="flex items-center gap-1 px-3 py-2 bg-white/20 hover:bg-white/30 rounded-lg transition-colors flex-shrink-0"
+            >
+              <LogOut size={16} />
+              <span className="text-sm whitespace-nowrap">로그아웃</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -7831,7 +7885,11 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     const tower = calculateTowerFloor(reportData, student);
     const currentSaved = student.tower?.currentFloor;
     // 🆕 페널티 이벤트 자동 등록 (중복 방지)
-    const existingPenalties = student.tower?.pendingPenalties || [];
+    //   🆕 자가 정리(self-healing): PENALTY_START_DATE 이전 옛 벌칙은 저장 시점에 제거한다.
+    //      (옛 버전 기기가 재생성해 되살아나도, 최신 버전 기기가 접속하면 자동으로 정리됨)
+    const rawExistingPenalties = student.tower?.pendingPenalties || [];
+    const existingPenalties = rawExistingPenalties.filter(p => (p.sessionDate || '') >= PENALTY_START_DATE);
+    const prunedOldPenalties = rawExistingPenalties.length - existingPenalties.length;
     const existingKeys = new Set(existingPenalties.map(p => `${p.type}-${p.sessionDate}`));
     const newPenalties = (tower.penaltyEvents || []).filter(p => !existingKeys.has(`${p.type}-${p.sessionDate}`));
     const updatedPenalties = newPenalties.length > 0
@@ -7902,7 +7960,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     const hasClaimedChange = newClaimed.length !== claimedMilestones.length; // 🆕 미도달 정리 감지
 
     // 층수 변경, 새 페널티, 새 보상, claimed 정리 발생 시 저장
-    if (tower.floor !== currentSaved || !student.tower?.lastUpdated || newPenalties.length > 0 || hasNewRewards || hasNewPicks || hasClaimedChange) {
+    if (tower.floor !== currentSaved || !student.tower?.lastUpdated || newPenalties.length > 0 || hasNewRewards || hasNewPicks || hasClaimedChange || prunedOldPenalties > 0) {
       const prevHighest = student.tower?.highestFloor || 0;
       const updatedTower = {
         ...(student.tower || {}),
@@ -9004,12 +9062,16 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               <p className="text-cyan-100 text-sm">Lv.{level} | {student.grade}</p>
             </div>
           </div>
-          <button
-            onClick={onLogout}
-            className="flex items-center gap-2 px-4 py-2 bg-white/20 hover:bg-white/30 rounded-lg transition-colors"
-          >
-            <LogOut size={18} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {/* 🆕 앱 새로고침 — 옛 화면에 갇혔을 때 학생이 직접 최신 버전으로 갱신 */}
+            <AppRefreshButton />
+            <button
+              onClick={onLogout}
+              className="flex items-center gap-2 px-4 py-2 bg-white/20 hover:bg-white/30 rounded-lg transition-colors"
+            >
+              <LogOut size={18} />
+            </button>
+          </div>
         </div>
       </div>
 
