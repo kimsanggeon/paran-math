@@ -358,6 +358,20 @@ const getMonthlyLimitInfo = (student, kind) => {
   return { ...cfg, used, remaining: Math.max(0, cfg.limit - used), exceeded: used >= cfg.limit };
 };
 
+// 🆕 ========== 🏰 탑 층수 차감 사유 프리셋 ==========
+//   선생님이 숙제 미제출·부분 미제출·태도 등으로 즉시 차감할 때 쓰는 표준 사유.
+//   amount는 권장 기본값이며, 모달에서 자유롭게 바꿀 수 있다.
+const DEDUCT_REASONS = [
+  { icon: '📚', label: '숙제 미제출',      amount: 2,   desc: '숙제를 전혀 안 해옴' },
+  { icon: '📝', label: '숙제 일부 미제출',  amount: 1,   desc: '숙제를 조금씩 빠뜨림' },
+  { icon: '🔁', label: '오답노트 미작성',   amount: 1,   desc: '오답노트를 안 해옴' },
+  { icon: '🎒', label: '준비물 미지참',     amount: 0.5, desc: '교재·필기구 등 미지참' },
+  { icon: '⏰', label: '지각',             amount: 0.5, desc: '수업 지각' },
+  { icon: '😐', label: '학습 태도 불량',    amount: 3,   desc: '수업 방해·불성실' },
+  { icon: '✏️', label: '기타',             amount: 1,   desc: '직접 입력' },
+];
+const DEDUCT_AMOUNTS = [0.5, 1, 2, 3, 5, 10];
+
 // 🆕 ========== ⚠️ 벌칙(연속 미통과) 적용 시작일 ==========
 //   테스트 3회 연속 미통과 → 벌칙 30문제 / 5회 연속 → 보충.
 //   원장 방침: 이 날짜(수업일 기준) 이후에 형성된 벌칙만 유효 — 그 이전 것은
@@ -32851,6 +32865,44 @@ function GamificationTab({ students, saveStudents }) {
   const [teacherTerritories, setTeacherTerritories] = useState({});
   // ⭐ 포인트 지급 모달 (소수점 지원 + 누적 안전성)
   const [grantModal, setGrantModal] = useState(null); // { studentId, studentName, amount, reason }
+  // 🆕 탑 층수 차감 모달 — 숙제 미제출·일부 미제출·태도 등 사유를 골라 차감
+  const [deductModal, setDeductModal] = useState(null); // { student, amount, reason, custom }
+
+  // 🆕 공통 저장 헬퍼 — id 실패 시 이름 매칭 + 전역 캐시 즉시 갱신 (giftWater와 동일 패턴)
+  //    카드 버튼과 차감 모달 양쪽에서 쓰므로 컴포넌트 최상위에 정의한다.
+  const applyTowerPatch = (studentObj, patchFn, okMsg) => {
+    const matchesTarget = (s) => s.id === studentObj.id || (s.name && s.name === studentObj.name);
+    let touched = false;
+    const updated = students.map(s => {
+      if (matchesTarget(s)) { touched = true; return { ...s, tower: patchFn(s.tower || {}) }; }
+      return s;
+    });
+    if (!touched) { alert('학생 레코드를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.'); return; }
+    try {
+      if (window.__paranStudents) {
+        window.__paranStudents = window.__paranStudents.map(s => matchesTarget(s) ? { ...s, tower: patchFn(s.tower || {}) } : s);
+      }
+    } catch (e) {}
+    saveStudents(updated);
+    if (okMsg) alert(okMsg);
+  };
+
+  // 🆕 몰입의 탑 층수 차감 — 숙제 미제출·부분 미제출·태도 등 (manualPoints 음수 가산 + 이력 기록)
+  //    사유·금액은 차감 모달에서 선택받아 인자로 전달된다.
+  const penalizeTower = (studentObj, amount, reason) => {
+    const amt = Number(amount) || 0;
+    if (amt <= 0) { alert('차감할 층수를 선택해 주세요.'); return; }
+    const finalReason = (reason || '').trim() || '학습 태도 불량';
+    applyTowerPatch(studentObj, (t) => ({
+      ...t,
+      // 층수 계산에 반영되는 수동 포인트를 음수로 가산 (재계산해도 유지됨)
+      manualPoints: Math.round(((Number(t.manualPoints) || 0) - amt) * 10) / 10,
+      attitudePenalties: [...(t.attitudePenalties || []), {
+        amount: amt, reason: finalReason,
+        date: new Date().toISOString(), by: '선생님',
+      }].slice(-30),
+    }), `🏰 ${studentObj.name} 학생의 탑을 ${amt}층 내렸어요.\n사유: ${finalReason}`);
+  };
   // 🆕 마일스톤 보상 사용 승인 큐 (글로벌 신청함 중 source==='milestone')
   const [rewardQueue, setRewardQueue] = useState([]);
   const loadRewardQueue = React.useCallback(async () => {
@@ -33424,42 +33476,6 @@ function GamificationTab({ students, saveStudents }) {
             saveStudents(updated);
           };
 
-          // 🆕 공통 저장 헬퍼 — id 실패 시 이름 매칭 + 전역 캐시 즉시 갱신 (giftWater와 동일 패턴)
-          const applyTowerPatch = (studentObj, patchFn, okMsg) => {
-            const matchesTarget = (s) => s.id === studentObj.id || (s.name && s.name === studentObj.name);
-            let touched = false;
-            const updated = students.map(s => {
-              if (matchesTarget(s)) { touched = true; return { ...s, tower: patchFn(s.tower || {}) }; }
-              return s;
-            });
-            if (!touched) { alert('학생 레코드를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.'); return; }
-            try {
-              if (window.__paranStudents) {
-                window.__paranStudents = window.__paranStudents.map(s => matchesTarget(s) ? { ...s, tower: patchFn(s.tower || {}) } : s);
-              }
-            } catch (e) {}
-            saveStudents(updated);
-            if (okMsg) alert(okMsg);
-          };
-
-          // 🆕 태도 불량 → 몰입의 탑 층수 차감 (manualPoints 음수 가산 + 이력 기록)
-          const penalizeTower = (studentObj, amount) => {
-            const reason = window.prompt(
-              `⚠️ ${studentObj.name} 학생의 몰입의 탑을 ${amount}층 내립니다.\n\n차감 사유 (학생·학부모 화면에 표시됩니다):`,
-              '학습 태도 불량'
-            );
-            if (reason === null) return; // 취소
-            applyTowerPatch(studentObj, (t) => ({
-              ...t,
-              // 층수 계산에 반영되는 수동 포인트를 음수로 가산 (재계산해도 유지됨)
-              manualPoints: Math.round(((Number(t.manualPoints) || 0) - amount) * 10) / 10,
-              attitudePenalties: [...(t.attitudePenalties || []), {
-                amount, reason: reason || '학습 태도 불량',
-                date: new Date().toISOString(), by: '선생님',
-              }].slice(-30),
-            }), `🏰 ${studentObj.name} 학생의 탑을 ${amount}층 내렸어요.\n사유: ${reason || '학습 태도 불량'}`);
-          };
-
           // 🆕 태도 불량 → 나무 강제 시들게 (물방울은 차감하지 않음 — 회복 가능)
           const wiltTree = (studentObj) => {
             const reason = window.prompt(
@@ -33562,17 +33578,13 @@ function GamificationTab({ students, saveStudents }) {
 
                       {/* 🆕 태도 불량 조정 — 탑 층수 차감 / 나무 시들게 하기 */}
                       <div className="mt-2 pt-2 border-t border-rose-100">
-                        <p className="text-[9px] font-bold text-rose-600 mb-1">⚠️ 태도 불량 조정</p>
-                        <div className="grid grid-cols-3 gap-1">
-                          {[1, 3, 5].map(amt => (
-                            <button key={amt}
-                              onClick={() => penalizeTower(s, amt)}
-                              title={`${s.name} 학생의 몰입의 탑을 ${amt}층 내립니다`}
-                              className="text-[10px] bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold py-1 rounded border border-rose-200 active:scale-95 transition-all">
-                              🏰-{amt}층
-                            </button>
-                          ))}
-                        </div>
+                        <p className="text-[9px] font-bold text-rose-600 mb-1">⚠️ 미제출 · 태도 조정</p>
+                        <button
+                          onClick={() => setDeductModal({ student: s, amount: 2, reason: '숙제 미제출', custom: '' })}
+                          title={`${s.name} 학생의 탑 층수를 차감합니다 (사유 선택)`}
+                          className="w-full text-[10px] bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold py-1.5 rounded border border-rose-200 active:scale-95 transition-all">
+                          🏰 층수 차감 (사유 선택)
+                        </button>
                         <div className="grid grid-cols-2 gap-1 mt-1">
                           <button
                             onClick={() => wiltTree(s)}
@@ -34467,6 +34479,86 @@ function GamificationTab({ students, saveStudents }) {
 
       {/* ========== 🏆 자습 영웅 뷰 ========== */}
       {gamifView === 'studyhero' && <SelfStudyHeroView students={students} saveStudents={saveStudents} />}
+
+      {/* 🆕 🏰 탑 층수 차감 모달 — 숙제 미제출·부분 미제출·태도 등 사유 선택 */}
+      {deductModal && (() => {
+        const s = deductModal.student;
+        const cur = students.find(x => x.id === s.id || x.name === s.name) || s;
+        const curFloor = Number(cur.tower?.currentFloor) || 0;
+        const amt = Number(deductModal.amount) || 0;
+        const isEtc = deductModal.reason === '기타';
+        const finalReason = isEtc ? (deductModal.custom || '').trim() : deductModal.reason;
+        const canSubmit = amt > 0 && (!isEtc || finalReason.length > 0);
+        const afterFloor = Math.max(0, Math.round((curFloor - amt) * 10) / 10);
+        return (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => setDeductModal(null)}>
+            <div className="bg-white rounded-2xl p-5 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between mb-1">
+                <h3 className="font-black text-rose-800 text-lg">🏰 탑 층수 차감</h3>
+                <button onClick={() => setDeductModal(null)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+              </div>
+              <p className="text-xs text-gray-500 mb-3">
+                <strong className="text-gray-700">{s.name}</strong> · 현재 {curFloor}층 → 차감 후 <strong className="text-rose-600">{afterFloor}층</strong>
+              </p>
+
+              {/* 사유 선택 */}
+              <p className="text-xs font-bold text-gray-600 mb-1.5">📋 차감 사유</p>
+              <div className="grid grid-cols-2 gap-1.5 mb-3">
+                {DEDUCT_REASONS.map(r => {
+                  const active = deductModal.reason === r.label;
+                  return (
+                    <button key={r.label}
+                      onClick={() => setDeductModal(m => ({ ...m, reason: r.label, amount: r.amount }))}
+                      className={`text-left px-2 py-1.5 rounded-lg border text-[11px] transition-all ${active ? 'bg-rose-500 text-white border-rose-500 font-bold' : 'bg-white border-gray-200 text-gray-700 hover:border-rose-300'}`}>
+                      <div>{r.icon} {r.label}</div>
+                      <div className={`text-[9px] ${active ? 'text-rose-100' : 'text-gray-400'}`}>{r.desc} · 기본 {r.amount}층</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 기타 직접 입력 */}
+              {isEtc && (
+                <input type="text" autoFocus value={deductModal.custom}
+                  onChange={e => setDeductModal(m => ({ ...m, custom: e.target.value }))}
+                  placeholder="차감 사유를 입력하세요 (학생에게 표시됩니다)"
+                  className="w-full p-2 border border-rose-200 rounded-lg text-sm mb-3" />
+              )}
+
+              {/* 차감 층수 */}
+              <p className="text-xs font-bold text-gray-600 mb-1.5">🏰 차감 층수</p>
+              <div className="grid grid-cols-6 gap-1 mb-2">
+                {DEDUCT_AMOUNTS.map(a => (
+                  <button key={a}
+                    onClick={() => setDeductModal(m => ({ ...m, amount: a }))}
+                    className={`py-1.5 rounded-lg text-xs font-bold border transition-all ${amt === a ? 'bg-rose-500 text-white border-rose-500' : 'bg-white border-gray-200 text-gray-700 hover:border-rose-300'}`}>
+                    {a}
+                  </button>
+                ))}
+              </div>
+              <input type="number" step="0.5" min="0.5" value={deductModal.amount}
+                onChange={e => setDeductModal(m => ({ ...m, amount: e.target.value }))}
+                placeholder="직접 입력 (예: 1.5)"
+                className="w-full p-2 border rounded-lg text-sm mb-3" />
+
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-[11px] text-amber-700 mb-3">
+                💡 차감 사유와 층수는 <strong>학생·학부모 화면에 그대로 표시</strong>됩니다. 왜 내려갔는지 알려주어 개선을 유도해요.
+              </div>
+
+              <div className="flex gap-2">
+                <button onClick={() => setDeductModal(null)}
+                  className="flex-1 py-2.5 bg-gray-100 text-gray-600 rounded-lg font-bold text-sm">취소</button>
+                <button
+                  disabled={!canSubmit}
+                  onClick={() => { penalizeTower(s, amt, finalReason); setDeductModal(null); }}
+                  className={`flex-1 py-2.5 rounded-lg font-bold text-sm text-white ${canSubmit ? 'bg-rose-500 hover:bg-rose-600' : 'bg-gray-300 cursor-not-allowed'}`}>
+                  🏰 {amt}층 차감
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ⭐ 포인트 지급 모달 — 소수점 지원 + 누적 안전성 */}
       {grantModal && (() => {
