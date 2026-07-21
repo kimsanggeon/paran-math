@@ -330,6 +330,7 @@ const MONTHLY_USE_LIMITS = {
   // 보유 면제권(티켓) 신청도 동일 한도 적용
   homework:          { limit: 2, label: '숙제 면제권' },
   retest:            { limit: 1, label: '재시험 면제권' },
+  passEase:          { limit: 1, label: '일일테스트 통과 완화권' }, // 🆕 월 1회
 };
 const monthKey = (d) => (d ? new Date(d) : new Date()).toISOString().slice(0, 7); // 'YYYY-MM'
 // 이번 달 사용 횟수 — 탑 보상(rewards.usedAt) + 보유면제권 신청(ticketRequests.requestedAt) 양쪽 집계.
@@ -338,6 +339,7 @@ const countMonthlyUses = (student, kind, ym = monthKey()) => {
   const t = student?.tower || {};
   const isHw = kind === 'homework-exempt' || kind === 'homework';
   const isRt = kind === 'retest-exempt' || kind === 'retest';
+  const isPe = kind === 'passEase' || kind === 'pass-ease'; // 🆕 일일테스트 통과 완화권
   let n = 0;
   (t.rewards || []).forEach(r => {
     if (r.status !== 'used' || !r.usedAt) return;
@@ -347,7 +349,7 @@ const countMonthlyUses = (student, kind, ym = monthKey()) => {
   (t.ticketRequests || []).forEach(r => {
     if (r.status === 'denied' || r.status === 'cancelled') return;
     if (!r.requestedAt || monthKey(r.requestedAt) !== ym) return;
-    if ((isHw && r.type === 'homework') || (isRt && r.type === 'retest')) n++;
+    if ((isHw && r.type === 'homework') || (isRt && r.type === 'retest') || (isPe && r.type === 'pass-ease')) n++;
   });
   return n;
 };
@@ -454,6 +456,9 @@ function calculateTowerFloor(reportData, student = {}) {
   const approvedTickets = (student.tower?.ticketRequests || []).filter(r => r.status === 'approved');
   const homeworkExemptDates = new Set(approvedTickets.filter(r => r.type === 'homework').map(r => r.sessionDate));
   const retestExemptDates = new Set(approvedTickets.filter(r => r.type === 'retest').map(r => r.sessionDate));
+  // 🆕 일일테스트 통과 완화권 — 승인된 날짜의 '일일테스트'만 통과 기준을 1개 더 허용
+  //    (원래 5개까지 통과 → 6개 틀려도 통과 인정). 다른 시험 종류에는 적용되지 않는다.
+  const passEaseDates = new Set(approvedTickets.filter(r => r.type === 'pass-ease').map(r => r.sessionDate));
 
   sessions.forEach(session => {
     const tests = [
@@ -466,7 +471,11 @@ function calculateTowerFloor(reportData, student = {}) {
       const wrong = answers.filter(a => a === false).length;
       const correct = answers.filter(a => a === true).length;
       const total = answers.filter(a => a !== null && a !== undefined).length;
-      const passed = total > 0 ? wrong <= passThreshold : false;
+      // 🆕 통과 완화권이 승인된 날짜의 일일테스트는 기준 +1 (5개 → 6개까지 통과)
+      const effThreshold = (test.testType === '일일테스트' && passEaseDates.has(session.date))
+        ? passThreshold + 1
+        : passThreshold;
+      const passed = total > 0 ? wrong <= effThreshold : false;
 
       // ── 체킹누적테스트 (단계별) ──
       if (test.testType === '체킹누적테스트' && passed) {
@@ -7788,11 +7797,16 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         const lt = student.tower || {};
         const ft = freshMe.tower;
         let changed = false;
-        const absorbed = { ...lt };
+        // 🆕 변경된 항목만 모은다 — 로컬 tower 전체를 통째로 되쓰면 그 사이 학생이 한
+        //    구매·사용 같은 최신 변경이 낡은 값으로 덮여 사라진다(상점 교환 롤백 원인).
+        const absorbed = {};
         // 1) 페널티: 선생님이 승인(given)·삭제한 결과 반영 (시그니처 다르면 fresh 채택)
+        //    🆕 PENALTY_START_DATE 이전 옛 벌칙은 제외 — 앱이 지운 것을 서버에서 다시
+        //    끌어와 되살리는 무한 루프(지움↔되살림)를 끊는다.
         const penSig = (arr) => JSON.stringify((arr || []).map(p => `${p.type}-${p.sessionDate}:${p.status}`).sort());
-        if (penSig(lt.pendingPenalties) !== penSig(ft.pendingPenalties)) {
-          absorbed.pendingPenalties = ft.pendingPenalties || [];
+        const ftActivePenalties = (ft.pendingPenalties || []).filter(isPenaltyActive);
+        if (penSig((lt.pendingPenalties || []).filter(isPenaltyActive)) !== penSig(ftActivePenalties)) {
+          absorbed.pendingPenalties = ftActivePenalties;
           changed = true;
         }
         // 2) 물방울 선물/타기기 물주기: fresh가 더 최근이면 tree 채택
@@ -7802,15 +7816,26 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         }
         // 3) 선생님 포인트 지급: pointHistory가 늘었으면 포인트 3종 채택 (지급은 append-only라 안전)
         if ((ft.pointHistory?.length || 0) > (lt.pointHistory?.length || 0)) {
+          // 🆕 새로 지급된 분(delta)만 로컬 잔액에 더한다 — 서버 잔액으로 통째 덮어쓰면
+          //    그 사이 학생이 상점에서 쓴 포인트가 되살아나 교환이 무효가 된다.
+          const grantedDelta = (ft.pointHistory || []).slice((lt.pointHistory || []).length)
+            .reduce((sum, h) => sum + (Number(h.amount) || 0), 0);
+          const localBal = (lt.pointBalance !== undefined && lt.pointBalance !== null) ? Number(lt.pointBalance) : Number(lt.manualPoints) || 0;
           absorbed.manualPoints = ft.manualPoints;
-          absorbed.pointBalance = ft.pointBalance;
           absorbed.pointHistory = ft.pointHistory;
+          absorbed.pointBalance = Math.round((localBal + grantedDelta) * 10) / 10;
           changed = true;
         }
         if (changed && typeof saveStudents === 'function') {
-          const updated = (students || []).map(s => s.id === student.id ? { ...s, tower: absorbed } : s);
+          // 🆕 항상 '가장 최신' 학생 목록 위에, 바뀐 항목만 덧씌운다.
+          //    (렌더 시점에 캡처된 낡은 students/tower로 통째 덮어쓰면 방금 한 구매·사용이 사라짐)
+          const base = (typeof window !== 'undefined' && Array.isArray(window.__paranStudents) && window.__paranStudents.length)
+            ? window.__paranStudents
+            : (students || []);
+          const matchesMe = (s) => s.id === student.id || (s.name && s.name === student.name);
+          const updated = base.map(s => matchesMe(s) ? { ...s, tower: { ...(s.tower || {}), ...absorbed } } : s);
           saveStudents(updated);
-          console.log('🔄 선생님 처리 결과 흡수 완료:', student.name);
+          console.log('🔄 선생님 처리 결과 흡수 완료:', student.name, Object.keys(absorbed).join(','));
         }
       } catch (e) { /* 폴링 실패 시 다음 주기에 재시도 */ }
     };
@@ -10143,6 +10168,29 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     </div>
                   </div>
 
+                  {/* 🆕 일일테스트 통과 완화권 — 보유 시에만 표시 */}
+                  {(tickets.passEase || 0) > 0 && (
+                    <div className="bg-white rounded-lg p-3 text-center border border-teal-200 mb-3">
+                      <div className="flex items-center justify-center gap-2 mb-1">
+                        <span className="text-2xl">📝</span>
+                        <div className="text-left">
+                          <p className="text-[11px] text-gray-500">일일테스트 통과 완화권</p>
+                          <p className="text-[10px] text-teal-600">6개 틀려도 통과 인정</p>
+                        </div>
+                        <p className="text-2xl font-black text-teal-600 ml-1">{tickets.passEase}<span className="text-sm font-normal text-gray-500">장</span></p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setTicketRequestModal({ type: 'passEase' });
+                          setTicketRequestDate(new Date().toISOString().split('T')[0]);
+                          setTicketRequestReason('');
+                        }}
+                        className="w-full py-1.5 rounded text-xs font-bold bg-teal-500 hover:bg-teal-600 text-white">
+                        사용 신청
+                      </button>
+                    </div>
+                  )}
+
                   {/* 진행 중 신청 */}
                   {pendingReqs.length > 0 && (
                     <div className="mb-2">
@@ -10150,14 +10198,16 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       {pendingReqs.map(r => (
                         <div key={r.id} className="flex items-center justify-between bg-orange-50 rounded p-1.5 mb-1 text-xs">
                           <span className="text-gray-700">
-                            {r.type === 'homework' ? '🎯 숙제' : '🛡️ 재시험'} · {r.sessionDate}
+                            {r.type === 'homework' ? '🎯 숙제' : r.type === 'pass-ease' ? '📝 통과완화' : '🛡️ 재시험'} · {r.sessionDate}
                             {r.reason && <span className="text-gray-400 ml-1">({r.reason.slice(0, 12)}{r.reason.length > 12 ? '…' : ''})</span>}
                           </span>
                           <button
                             onClick={async () => {
                               if (!confirm('이 신청을 취소할까요? 면제권은 다시 보유함으로 돌아옵니다.')) return;
                               const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-                              const restored = { ...curTickets, [r.type]: (curTickets[r.type] || 0) + 1 };
+                              // 🆕 'pass-ease' 신청은 보유함 키가 'passEase'이므로 되돌려 매핑
+                              const restoreKey = r.type === 'pass-ease' ? 'passEase' : r.type;
+                              const restored = { ...curTickets, [restoreKey]: (curTickets[restoreKey] || 0) + 1 };
                               const updatedReqs = allRequests.filter(x => x.id !== r.id);
                               const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...s.tower, tickets: restored, ticketRequests: updatedReqs } } : s);
                               saveStudents(updated);
@@ -10186,7 +10236,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       <p className="text-[11px] font-bold text-gray-600 mb-1">최근 처리</p>
                       {recentResolved.map(r => (
                         <div key={r.id} className={`text-[11px] px-2 py-1 rounded mb-0.5 ${r.status === 'approved' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
-                          {r.status === 'approved' ? '✅ 승인' : '❌ 거절'} · {r.type === 'homework' ? '🎯 숙제' : '🛡️ 재시험'} · {r.sessionDate}
+                          {r.status === 'approved' ? '✅ 승인' : '❌ 거절'} · {r.type === 'homework' ? '🎯 숙제' : r.type === 'pass-ease' ? '📝 통과완화' : '🛡️ 재시험'} · {r.sessionDate}
                           {r.resolvedNote && <span className="text-gray-500 ml-1">({r.resolvedNote})</span>}
                         </div>
                       ))}
@@ -10268,7 +10318,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                         onClick={() => {
                           // 🆕 보유 상한 검사 — 가득 차면 포인트를 쓰지 않고 교환 차단
                           const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-                          const buyKind = r.name.includes('숙제 면제권') ? 'homework' : r.name.includes('재시험 면제권') ? 'retest' : null;
+                          const buyKind = r.name.includes('숙제 면제권') ? 'homework'
+                            : r.name.includes('재시험 면제권') ? 'retest'
+                            : r.name.includes('통과 완화권') ? 'passEase' : null; // 🆕 일일테스트 통과 완화권
                           if (buyKind && isTicketFull(curTickets, buyKind)) {
                             alert(`${r.name}은 최대 ${TICKET_CAP}장까지만 가질 수 있어요.\n\n보유한 면제권을 먼저 사용한 뒤에 교환해주세요. (포인트는 차감되지 않았어요)`);
                             return;
@@ -12615,7 +12667,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
           <div className="bg-white rounded-2xl w-full max-w-sm p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-lg flex items-center gap-2">
-                {ticketRequestModal.type === 'homework' ? '🎯 숙제 면제권' : '🛡️ 재시험 면제권'} 사용 신청
+                {ticketRequestModal.type === 'homework' ? '🎯 숙제 면제권' : ticketRequestModal.type === 'passEase' ? '📝 일일테스트 통과 완화권' : '🛡️ 재시험 면제권'} 사용 신청
               </h3>
               <button onClick={() => setTicketRequestModal(null)} className="text-gray-400 text-xl">×</button>
             </div>
@@ -12625,7 +12677,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 <input type="date" value={ticketRequestDate} onChange={e => setTicketRequestDate(e.target.value)}
                   className="w-full p-2 border rounded text-sm" />
                 <p className="text-[10px] text-gray-400 mt-1">
-                  {ticketRequestModal.type === 'homework' ? '이 날짜의 숙제가 면제 대상이에요.' : '이 날짜의 시험이 재시험 면제 대상이에요.'}
+                  {ticketRequestModal.type === 'homework' ? '이 날짜의 숙제가 면제 대상이에요.'
+                    : ticketRequestModal.type === 'passEase' ? '이 날짜의 일일테스트가 6개 틀려도 통과로 인정돼요.'
+                    : '이 날짜의 시험이 재시험 면제 대상이에요.'}
                 </p>
               </div>
               <div>
@@ -12651,14 +12705,17 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     return;
                   }
                   const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
-                  const balance = curTickets[ticketRequestModal.type] || 0;
+                  const ticketKey = ticketRequestModal.type; // 보유함 키: homework | retest | passEase
+                  // 🆕 신청 타입 — 통과 완화권은 승인 후 층수 계산에서 'pass-ease'로 식별
+                  const reqType = ticketKey === 'passEase' ? 'pass-ease' : ticketKey;
+                  const balance = curTickets[ticketKey] || 0;
                   if (balance < 1) { alert('보유 면제권이 부족해요.'); setTicketRequestModal(null); return; }
-                  const newTickets = { ...curTickets, [ticketRequestModal.type]: balance - 1 };
+                  const newTickets = { ...curTickets, [ticketKey]: balance - 1 };
                   const newReq = {
                     id: 'TR-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
                     studentId: student.id,
                     studentName: student.name,
-                    type: ticketRequestModal.type,
+                    type: reqType,
                     sessionDate: ticketRequestDate,
                     reason: ticketRequestReason.trim(),
                     status: 'pending',
@@ -36022,9 +36079,10 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
       alert(`❌ ${st.name} 학생의 보상 사용을 거절했습니다.\n보상이 보관함으로 복원되고 차감된 층수도 되돌아갑니다.`);
       return;
     }
-    // 거절 시 보유 잔액 환원
+    // 거절 시 보유 잔액 환원 (🆕 'pass-ease' 신청은 보유함 키가 'passEase')
     const curTickets = st.tower?.tickets || { homework: 0, retest: 0 };
-    const restored = { ...curTickets, [req.type]: (curTickets[req.type] || 0) + 1 };
+    const restoreKey = req.type === 'pass-ease' ? 'passEase' : req.type;
+    const restored = { ...curTickets, [restoreKey]: (curTickets[restoreKey] || 0) + 1 };
     const newRequests = (st.tower?.ticketRequests || []).map(r =>
       r.id === req.id ? { ...r, status: 'denied', resolvedAt, resolvedNote } : r
     );
@@ -36129,7 +36187,7 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
                     <span className="font-bold text-gray-800">{req.student.name}</span>
                     <span className="text-[11px] text-gray-500">{req.student.className || ''} {req.student.grade || ''}</span>
                     <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${req.type === 'homework' ? 'bg-blue-100 text-blue-700' : req.type === 'retest' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'}`}>
-                      {req.type === 'homework' ? '🎯 숙제 면제권' : req.type === 'retest' ? '🛡️ 재시험 면제권' : `${req.rewardIcon || '🎁'} ${req.rewardName || '마일스톤 보상'}`}
+                      {req.type === 'homework' ? '🎯 숙제 면제권' : req.type === 'retest' ? '🛡️ 재시험 면제권' : req.type === 'pass-ease' ? '📝 일일테스트 통과 완화권 (6개까지 통과)' : `${req.rewardIcon || '🎁'} ${req.rewardName || '마일스톤 보상'}`}
                     </span>
                     {/* 🆕 마일스톤 보상 사용 표시 */}
                     {req.source === 'milestone' && (
