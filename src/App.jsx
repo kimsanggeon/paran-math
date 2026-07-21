@@ -264,6 +264,13 @@ const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
 // 🆕 ========== 🎫 보유 면제권(숙제/재시험) 지급 조건 — 강화 정책 ==========
 //   기존: 10층마다 1장 · 보유 무제한 · 상점 20P/25P · 영주 등극마다 각 +1(반복 수령 가능)
 //   강화: 30층마다 1장 · 각 2장 상한 · 상점 50P/60P · 영주 보너스 30일 1회 & 숙제만 +1
+// 🆕 ========== ⚠️ 벌칙(연속 미통과) 적용 시작일 ==========
+//   테스트 3회 연속 미통과 → 벌칙 30문제 / 5회 연속 → 보충.
+//   원장 방침: 이 날짜(수업일 기준) 이후에 형성된 벌칙만 유효 — 그 이전 것은
+//   생성하지도, 승인 대기·학생·학부모 화면에 표시하지도 않는다.
+const PENALTY_START_DATE = '2026-07-20';
+const isPenaltyActive = (p) => !!p && (p.sessionDate || '') >= PENALTY_START_DATE;
+
 const TICKET_MILESTONE_FLOORS = [30, 60, 90]; // 보유 면제권을 주는 층 (30층 단위)
 const TICKET_CAP = 2;                          // 종류별 최대 보유 장수
 const CONQUEROR_BONUS_COOLDOWN_DAYS = 30;      // 몰입영주 등극 보너스 재수령 최소 간격
@@ -380,9 +387,11 @@ function calculateTowerFloor(reportData, student = {}) {
             // 🆕 연속 미통과 카운트 (난이도 무관) → 3회+: 벌칙 30문제, 5회+: 보충
             if (test.testType === '주간테스트' || test.testType === '일일테스트') {
               consecutiveTestFails++;
-              if (consecutiveTestFails === 3) {
+              // 🆕 PENALTY_START_DATE 이후 수업분만 벌칙 생성 (연속 카운트는 그대로 이어감)
+              const penaltyActive = (session.date || '') >= PENALTY_START_DATE;
+              if (consecutiveTestFails === 3 && penaltyActive) {
                 penaltyEvents.push({ type: '30problems', sessionDate: session.date, consecutiveCount: 3, testType: test.testType });
-              } else if (consecutiveTestFails === 5) {
+              } else if (consecutiveTestFails === 5 && penaltyActive) {
                 penaltyEvents.push({ type: 'remedial', sessionDate: session.date, consecutiveCount: 5, testType: test.testType });
               }
             }
@@ -6429,10 +6438,10 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
           </div>
         </div>
 
-        {/* 🆕 ⚠️ 자녀 페널티·보충 안내 (학부모용) */}
-        {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').length > 0 && (
+        {/* 🆕 ⚠️ 자녀 페널티·보충 안내 (학부모용) — PENALTY_START_DATE 이후 형성된 것만 */}
+        {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).length > 0 && (
           <div className="space-y-2">
-            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').slice(-5).map((p, idx) => (
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
               <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
                 <div className="flex items-start gap-2">
                   <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
@@ -9562,10 +9571,10 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               </div>
             )}
 
-            {/* 🆕 ⚠️ 벌칙·보충 안내 (3회+ 미통과 → 30문제 / 5회+ → 보충) */}
-            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').length > 0 && (
+            {/* 🆕 ⚠️ 벌칙·보충 안내 (3회+ 미통과 → 30문제 / 5회+ → 보충) — PENALTY_START_DATE 이후만 */}
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).length > 0 && (
               <div className="space-y-2">
-                {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed').slice(-5).map((p, idx) => (
+                {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
                   <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
                     <div className="flex items-start gap-2">
                       <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
@@ -33387,7 +33396,8 @@ function GamificationTab({ students, saveStudents }) {
         {(() => {
           const pendingList = [];
           students.forEach(s => {
-            (s.tower?.pendingPenalties || []).filter(p => p.status === 'pending').forEach(p => pendingList.push({ student: s, penalty: p }));
+            // 🆕 PENALTY_START_DATE 이후 형성된 벌칙만 승인 대기에 표시 (그 이전 잔여 벌칙은 숨김)
+            (s.tower?.pendingPenalties || []).filter(p => p.status === 'pending' && isPenaltyActive(p)).forEach(p => pendingList.push({ student: s, penalty: p }));
           });
           if (pendingList.length === 0) return null;
           return (
