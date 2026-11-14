@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="800" fill="#F8FAFC"/>
+  <text x="640" y="50" font-size="26" font-weight="900" text-anchor="middle" fill="#0E1B3D">중1 수학 교재 5선 — 한눈에 비교</text>
+  <text x="640" y="80" font-size="14" text-anchor="middle" fill="#64748B">일산 학부모님이 가장 많이 묻는 5종 — 개념·유형·심화·문제 수·난이도까지 정리</text>
+
+  <!-- 표 헤더 -->
+  <g transform="translate(60, 120)">
+    <rect width="1160" height="50" rx="10" fill="#0E1B3D"/>
+    <text x="120" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">교재명</text>
+    <text x="335" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">개념 설명</text>
+    <text x="510" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">유형 다양성</text>
+    <text x="685" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">심화 수준</text>
+    <text x="860" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">문제 수</text>
+    <text x="1050" y="32" font-size="14" font-weight="900" text-anchor="middle" fill="#FFFFFF">추천 유형</text>
+  </g>
+
+  <!-- 행 1: 개념원리 -->
+  <g transform="translate(60, 180)">
+    <rect width="1160" height="90" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect width="240" height="90" fill="#EFF6FF"/>
+    <text x="120" y="38" font-size="16" font-weight="900" text-anchor="middle" fill="#1E40AF">개념원리</text>
+    <text x="120" y="60" font-size="12" text-anchor="middle" fill="#64748B">RPM 시리즈</text>
+    <text x="120" y="78" font-size="11" text-anchor="middle" fill="#94A3B8">기본 + 시리즈 분리</text>
+
+    <text x="335" y="50" font-size="18" text-anchor="middle" fill="#059669">★★★★★</text>
+    <text x="510" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★☆☆</text>
+    <text x="685" y="50" font-size="18" text-anchor="middle" fill="#94A3B8">★★☆☆☆</text>
+    <text x="860" y="50" font-size="14" font-weight="700" text-anchor="middle" fill="#0E1B3D">중간</text>
+    <text x="1050" y="50" font-size="12" text-anchor="middle" fill="#475569">개념 잡기 좋은</text>
+    <text x="1050" y="68" font-size="12" text-anchor="middle" fill="#475569">기초~중하위권</text>
+  </g>
+
+  <!-- 행 2: 쎈 -->
+  <g transform="translate(60, 270)">
+    <rect width="1160" height="90" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect width="240" height="90" fill="#FEF3C7"/>
+    <text x="120" y="38" font-size="16" font-weight="900" text-anchor="middle" fill="#92400E">쎈</text>
+    <text x="120" y="60" font-size="12" text-anchor="middle" fill="#64748B">A·B·C 단계 구성</text>
+    <text x="120" y="78" font-size="11" text-anchor="middle" fill="#94A3B8">기본 + 유형 풍부</text>
+
+    <text x="335" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★☆☆</text>
+    <text x="510" y="50" font-size="18" text-anchor="middle" fill="#059669">★★★★★</text>
+    <text x="685" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★☆☆</text>
+    <text x="860" y="50" font-size="14" font-weight="700" text-anchor="middle" fill="#DC2626">많음 (1500+)</text>
+    <text x="1050" y="50" font-size="12" text-anchor="middle" fill="#475569">유형 훈련 필수</text>
+    <text x="1050" y="68" font-size="12" text-anchor="middle" fill="#475569">중간~상위권 모두</text>
+  </g>
+
+  <!-- 행 3: 일품 -->
+  <g transform="translate(60, 360)">
+    <rect width="1160" height="90" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect width="240" height="90" fill="#FCE7F3"/>
+    <text x="120" y="38" font-size="16" font-weight="900" text-anchor="middle" fill="#9D174D">일품</text>
+    <text x="120" y="60" font-size="12" text-anchor="middle" fill="#64748B">필수 / 발전 / 최상위</text>
+    <text x="120" y="78" font-size="11" text-anchor="middle" fill="#94A3B8">고난도 문제 위주</text>
+
+    <text x="335" y="50" font-size="18" text-anchor="middle" fill="#94A3B8">★★☆☆☆</text>
+    <text x="510" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★☆☆</text>
+    <text x="685" y="50" font-size="18" text-anchor="middle" fill="#059669">★★★★★</text>
+    <text x="860" y="50" font-size="14" font-weight="700" text-anchor="middle" fill="#0E1B3D">적음 (정제)</text>
+    <text x="1050" y="50" font-size="12" text-anchor="middle" fill="#475569">상위권 심화</text>
+    <text x="1050" y="68" font-size="12" text-anchor="middle" fill="#475569">특목고·경시 준비</text>
+  </g>
+
+  <!-- 행 4: 수학의 바이블 -->
+  <g transform="translate(60, 450)">
+    <rect width="1160" height="90" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect width="240" height="90" fill="#EDE9FE"/>
+    <text x="120" y="36" font-size="16" font-weight="900" text-anchor="middle" fill="#5B21B6">수학의 바이블</text>
+    <text x="120" y="58" font-size="12" text-anchor="middle" fill="#64748B">개념·유형 분리</text>
+    <text x="120" y="76" font-size="11" text-anchor="middle" fill="#94A3B8">자세한 풀이 해설</text>
+
+    <text x="335" y="50" font-size="18" text-anchor="middle" fill="#059669">★★★★★</text>
+    <text x="510" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★★☆</text>
+    <text x="685" y="50" font-size="18" text-anchor="middle" fill="#0EA5E9">★★★☆☆</text>
+    <text x="860" y="50" font-size="14" font-weight="700" text-anchor="middle" fill="#0E1B3D">중간</text>
+    <text x="1050" y="50" font-size="12" text-anchor="middle" fill="#475569">개념·유형 모두</text>
+    <text x="1050" y="68" font-size="12" text-anchor="middle" fill="#475569">자기주도 학생</text>
+  </g>
+
+  <!-- 행 5: 블랙라벨 -->
+  <g transform="translate(60, 540)">
+    <rect width="1160" height="90" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect width="240" height="90" fill="#FEE2E2"/>
+    <text x="120" y="36" font-size="16" font-weight="900" text-anchor="middle" fill="#991B1B">블랙라벨</text>
+    <text x="120" y="58" font-size="12" text-anchor="middle" fill="#64748B">최상위 심화</text>
+    <text x="120" y="76" font-size="11" text-anchor="middle" fill="#94A3B8">킬러문항·경시 대비</text>
+
+    <text x="335" y="50" font-size="18" text-anchor="middle" fill="#94A3B8">★★☆☆☆</text>
+    <text x="510" y="50" font-size="18" text-anchor="middle" fill="#94A3B8">★★☆☆☆</text>
+    <text x="685" y="50" font-size="18" text-anchor="middle" fill="#059669">★★★★★</text>
+    <text x="860" y="50" font-size="14" font-weight="700" text-anchor="middle" fill="#0E1B3D">적음 (선별)</text>
+    <text x="1050" y="50" font-size="12" text-anchor="middle" fill="#475569">최상위권 / 경시</text>
+    <text x="1050" y="68" font-size="12" text-anchor="middle" fill="#475569">완성도 검증용</text>
+  </g>
+
+  <!-- 하단 메시지 -->
+  <g transform="translate(80, 670)">
+    <rect width="1120" height="100" rx="12" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="1.5"/>
+    <text x="40" y="32" font-size="15" font-weight="900" fill="#0E1B3D">📌 어떤 순서로 풀어야 할까요?</text>
+    <text x="40" y="60" font-size="13" fill="#334155">▸ <tspan font-weight="900" fill="#1E40AF">기초 학생</tspan>: 개념원리 → 쎈 A·B → (필요시) 일품 필수편</text>
+    <text x="40" y="82" font-size="13" fill="#334155">▸ <tspan font-weight="900" fill="#5B21B6">중상위권</tspan>: 수학의 바이블 → 쎈 B·C → 일품 발전편 → 블랙라벨 (선별)</text>
+  </g>
+
+  <text x="640" y="794" font-size="11" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

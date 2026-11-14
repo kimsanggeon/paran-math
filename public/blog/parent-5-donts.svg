@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#FFF7ED"/>
+  <text x="640" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#7C2D12">사춘기 자녀, 수학을 못한다고 느낄 때</text>
+  <text x="640" y="96" font-size="22" font-weight="900" text-anchor="middle" fill="#9A3412">부모가 절대 하지 말아야 할 5가지</text>
+  <text x="640" y="128" font-size="14" text-anchor="middle" fill="#9A3412">'좋은 의도'로 한 말이 오히려 자녀를 멀어지게 할 수 있습니다</text>
+
+  <!-- 5개 그리드 -->
+  <!-- ❌ 1 -->
+  <g transform="translate(60, 170)">
+    <rect width="380" height="160" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+    <circle cx="55" cy="55" r="32" fill="#FEE2E2"/>
+    <text x="55" y="68" font-size="36" text-anchor="middle">🚫</text>
+    <text x="105" y="40" font-size="13" font-weight="900" fill="#DC2626">금지 ①</text>
+    <text x="105" y="65" font-size="17" font-weight="900" fill="#0E1B3D">"옆집 누구는 100점이래"</text>
+    <text x="105" y="92" font-size="13" fill="#475569">다른 아이와 비교 — 자녀는</text>
+    <text x="105" y="110" font-size="13" fill="#475569">자존감만 무너집니다</text>
+    <text x="20" y="146" font-size="12" font-style="italic" fill="#991B1B">✅ 대신: "어제의 너보다 나아진 게 뭐야?"</text>
+  </g>
+
+  <!-- ❌ 2 -->
+  <g transform="translate(450, 170)">
+    <rect width="380" height="160" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+    <circle cx="55" cy="55" r="32" fill="#FEE2E2"/>
+    <text x="55" y="68" font-size="36" text-anchor="middle">🚫</text>
+    <text x="105" y="40" font-size="13" font-weight="900" fill="#DC2626">금지 ②</text>
+    <text x="105" y="65" font-size="17" font-weight="900" fill="#0E1B3D">"이런 것도 모르냐?"</text>
+    <text x="105" y="92" font-size="13" fill="#475569">기본 개념 무시·조롱 —</text>
+    <text x="105" y="110" font-size="13" fill="#475569">질문 자체를 멈춥니다</text>
+    <text x="20" y="146" font-size="12" font-style="italic" fill="#991B1B">✅ 대신: "이 부분이 헷갈리는 거 맞지?"</text>
+  </g>
+
+  <!-- ❌ 3 -->
+  <g transform="translate(840, 170)">
+    <rect width="380" height="160" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+    <circle cx="55" cy="55" r="32" fill="#FEE2E2"/>
+    <text x="55" y="68" font-size="36" text-anchor="middle">🚫</text>
+    <text x="105" y="40" font-size="13" font-weight="900" fill="#DC2626">금지 ③</text>
+    <text x="105" y="65" font-size="17" font-weight="900" fill="#0E1B3D">"답이 이렇게 쉬운데"</text>
+    <text x="105" y="92" font-size="13" fill="#475569">정답을 직접 알려주기 —</text>
+    <text x="105" y="110" font-size="13" fill="#475569">사고 과정을 빼앗습니다</text>
+    <text x="20" y="146" font-size="12" font-style="italic" fill="#991B1B">✅ 대신: 힌트 한 줄, 답은 본인이</text>
+  </g>
+
+  <!-- ❌ 4 -->
+  <g transform="translate(60, 360)">
+    <rect width="380" height="160" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+    <circle cx="55" cy="55" r="32" fill="#FEE2E2"/>
+    <text x="55" y="68" font-size="36" text-anchor="middle">🚫</text>
+    <text x="105" y="40" font-size="13" font-weight="900" fill="#DC2626">금지 ④</text>
+    <text x="105" y="65" font-size="17" font-weight="900" fill="#0E1B3D">"수학 안 되면 인생 끝"</text>
+    <text x="105" y="92" font-size="13" fill="#475569">공포·불안 자극 — 시험</text>
+    <text x="105" y="110" font-size="13" fill="#475569">불안만 키웁니다</text>
+    <text x="20" y="146" font-size="12" font-style="italic" fill="#991B1B">✅ 대신: "한 단원씩 정복해 보자"</text>
+  </g>
+
+  <!-- ❌ 5 -->
+  <g transform="translate(450, 360)">
+    <rect width="380" height="160" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+    <circle cx="55" cy="55" r="32" fill="#FEE2E2"/>
+    <text x="55" y="68" font-size="36" text-anchor="middle">🚫</text>
+    <text x="105" y="40" font-size="13" font-weight="900" fill="#DC2626">금지 ⑤</text>
+    <text x="105" y="65" font-size="17" font-weight="900" fill="#0E1B3D">"엄마가 다 봐줄게"</text>
+    <text x="105" y="92" font-size="13" fill="#475569">학습 책임 대신 짊어지기 —</text>
+    <text x="105" y="110" font-size="13" fill="#475569">자기주도성을 잃습니다</text>
+    <text x="20" y="146" font-size="12" font-style="italic" fill="#991B1B">✅ 대신: 환경을 만들고 책임은 본인</text>
+  </g>
+
+  <!-- 핵심 메시지 박스 -->
+  <g transform="translate(840, 360)">
+    <rect width="380" height="160" rx="14" fill="#7C2D12"/>
+    <text x="190" y="42" font-size="16" font-weight="900" text-anchor="middle" fill="#FFFFFF">💛 핵심</text>
+    <text x="190" y="76" font-size="20" font-weight="900" text-anchor="middle" fill="#FFFFFF">사춘기 자녀는</text>
+    <text x="190" y="104" font-size="20" font-weight="900" text-anchor="middle" fill="#FFFFFF">'평가받는다'고 느끼면</text>
+    <text x="190" y="138" font-size="18" font-weight="900" text-anchor="middle" fill="#FCD34D">즉시 마음의 문을 닫습니다</text>
+  </g>
+
+  <!-- 하단 -->
+  <g transform="translate(140, 580)">
+    <rect width="1000" height="100" rx="14" fill="#FFFFFF" stroke="#7C2D12" stroke-width="2.5"/>
+    <text x="40" y="40" font-size="17" font-weight="900" fill="#0E1B3D">🤝 부모의 역할은 '코치'가 아니라 '응원자'입니다</text>
+    <text x="40" y="68" font-size="14" fill="#334155">평가는 시험이 하고, 분석은 학원이 하고, 부모는 옆에 있어주는 것이 가장 큰 힘입니다.</text>
+    <text x="40" y="90" font-size="14" fill="#334155">"오늘 어떤 단원 공부했어?" 정도의 관심 — 그게 가장 좋은 동기가 됩니다.</text>
+  </g>
+
+  <text x="640" y="710" font-size="12" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

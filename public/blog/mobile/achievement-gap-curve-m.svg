@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 900" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="900" fill="#FFFFFF"/>
+  <text x="360" y="60" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">자유학년제 1년 동안</text>
+  <text x="360" y="100" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">학력 격차는 이렇게 벌어집니다</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#475569">시험이 없는 1년 — 중2 첫 시험에서 차이가 폭발</text>
+
+  <!-- 차트 -->
+  <g transform="translate(80, 200)">
+    <!-- 축 -->
+    <line x1="0" y1="380" x2="560" y2="380" stroke="#94A3B8" stroke-width="2.5"/>
+    <line x1="0" y1="0" x2="0" y2="380" stroke="#94A3B8" stroke-width="2.5"/>
+    <!-- Y label -->
+    <text x="-12" y="12" font-size="18" text-anchor="end" fill="#64748B">상위</text>
+    <text x="-12" y="200" font-size="18" text-anchor="end" fill="#64748B">중위</text>
+    <text x="-12" y="386" font-size="18" text-anchor="end" fill="#64748B">하위</text>
+
+    <!-- 시기 마커 (간소화: 3개만) -->
+    <g font-size="17" text-anchor="middle">
+      <line x1="0" y1="380" x2="0" y2="390" stroke="#94A3B8"/>
+      <text x="0" y="416" fill="#0E1B3D" font-weight="700">중1 입학</text>
+      <line x1="280" y1="380" x2="280" y2="390" stroke="#94A3B8"/>
+      <text x="280" y="416" fill="#0E1B3D" font-weight="700">자유학년</text>
+      <line x1="280" y1="430" x2="280" y2="440" stroke="#94A3B8" stroke-width="0"/>
+      <text x="280" y="438" fill="#0E1B3D">기간</text>
+      <line x1="560" y1="380" x2="560" y2="390" stroke="#DC2626" stroke-width="3"/>
+      <text x="560" y="416" fill="#DC2626" font-weight="900">중2 첫 시험!</text>
+    </g>
+
+    <!-- 상위권 곡선 -->
+    <path d="M 0 150 Q 200 100 400 60 T 560 30"
+          fill="none" stroke="#059669" stroke-width="5"/>
+    <circle cx="0" cy="150" r="9" fill="#059669"/>
+    <circle cx="560" cy="30" r="11" fill="#059669" stroke="#fff" stroke-width="3"/>
+
+    <!-- 중위권 곡선 -->
+    <path d="M 0 230 Q 280 225 560 225"
+          fill="none" stroke="#0EA5E9" stroke-width="5"/>
+    <circle cx="0" cy="230" r="9" fill="#0EA5E9"/>
+    <circle cx="560" cy="225" r="11" fill="#0EA5E9" stroke="#fff" stroke-width="3"/>
+
+    <!-- 하위권 곡선 -->
+    <path d="M 0 260 Q 280 285 560 330"
+          fill="none" stroke="#DC2626" stroke-width="5" stroke-dasharray="10,5"/>
+    <circle cx="0" cy="260" r="9" fill="#DC2626"/>
+    <circle cx="560" cy="330" r="11" fill="#DC2626" stroke="#fff" stroke-width="3"/>
+
+    <!-- 격차 표시 -->
+    <line x1="560" y1="30" x2="560" y2="330" stroke="#F59E0B" stroke-width="2.5" stroke-dasharray="6,4"/>
+  </g>
+
+  <!-- 범례 (세로) -->
+  <g transform="translate(80, 690)">
+    <rect width="560" height="180" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="2"/>
+    <g transform="translate(24, 30)">
+      <line x1="0" y1="14" x2="60" y2="14" stroke="#059669" stroke-width="5"/>
+      <text x="76" y="20" font-size="22" font-weight="900" fill="#059669">상위권 — 가속</text>
+      <text x="76" y="48" font-size="17" fill="#047857">선행·심화로 더 앞서감</text>
+    </g>
+    <g transform="translate(24, 80)">
+      <line x1="0" y1="14" x2="60" y2="14" stroke="#0EA5E9" stroke-width="5"/>
+      <text x="76" y="20" font-size="22" font-weight="900" fill="#0EA5E9">중위권 — 정체</text>
+      <text x="76" y="48" font-size="17" fill="#0369A1">시험이 없어 동기 약화</text>
+    </g>
+    <g transform="translate(24, 130)">
+      <line x1="0" y1="14" x2="60" y2="14" stroke="#DC2626" stroke-width="5" stroke-dasharray="10,5"/>
+      <text x="76" y="20" font-size="22" font-weight="900" fill="#DC2626">하위권 — 퇴보</text>
+      <text x="76" y="48" font-size="17" fill="#991B1B">기초가 누적되어 더 어려워짐</text>
+    </g>
+  </g>
+
+  <text x="360" y="894" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

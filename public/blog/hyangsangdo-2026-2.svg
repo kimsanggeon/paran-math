@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/><stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="barUs" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="barOth" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#334155"/><stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bg)"/>
+
+  <!-- 제목 -->
+  <text x="80" y="96" font-size="27" font-weight="700" fill="#93C5FD">2026년 1학기 기말 → 2학기 중간 · 316명 실측 비교</text>
+  <text x="80" y="158" font-size="52" font-weight="900" fill="#FFFFFF">한 학기 만에 무슨 일이 있었나</text>
+  <text x="80" y="216" font-size="38" font-weight="800" fill="#FBBF24">몰입관 학생 75%의 순위가 올랐습니다</text>
+  <rect x="80" y="248" width="120" height="5" rx="2.5" fill="#FBBF24"/>
+
+  <!-- 좌측: 막대 그래프 (순위 상승폭) -->
+  <g transform="translate(80,300)">
+    <text x="0" y="0" font-size="20" font-weight="700" fill="#CBD5E1">팀별 순위 상승폭 (백분위)</text>
+    <!-- 기준선 -->
+    <line x1="0" y1="250" x2="600" y2="250" stroke="#475569" stroke-width="2"/>
+    <text x="608" y="256" font-size="15" fill="#64748B">0</text>
+
+    <!-- 몰입관 +18.5 -->
+    <rect x="18" y="65" width="86" height="185" rx="6" fill="url(#barUs)"/>
+    <text x="61" y="52" font-size="30" font-weight="900" fill="#FBBF24" text-anchor="middle">+18.5</text>
+    <text x="61" y="278" font-size="18" font-weight="800" fill="#FBBF24" text-anchor="middle">몰입관</text>
+
+    <!-- 2위 +3.1 -->
+    <rect x="152" y="219" width="86" height="31" rx="6" fill="url(#barOth)"/>
+    <text x="195" y="206" font-size="21" font-weight="700" fill="#94A3B8" text-anchor="middle">+3.1</text>
+    <text x="195" y="278" font-size="16" fill="#94A3B8" text-anchor="middle">B팀</text>
+
+    <!-- 3위 +2.2 -->
+    <rect x="286" y="228" width="86" height="22" rx="6" fill="url(#barOth)"/>
+    <text x="329" y="215" font-size="21" font-weight="700" fill="#94A3B8" text-anchor="middle">+2.2</text>
+    <text x="329" y="278" font-size="16" fill="#94A3B8" text-anchor="middle">C팀</text>
+
+    <!-- 4위 -0.7 -->
+    <rect x="420" y="250" width="86" height="8" rx="4" fill="#7F1D1D"/>
+    <text x="463" y="284" font-size="21" font-weight="700" fill="#F87171" text-anchor="middle">-0.7</text>
+    <text x="463" y="308" font-size="16" fill="#94A3B8" text-anchor="middle">D팀</text>
+
+    <!-- 5위 -23.4 -->
+    <rect x="554" y="250" width="86" height="120" rx="6" fill="#7F1D1D"/>
+    <text x="597" y="392" font-size="21" font-weight="700" fill="#F87171" text-anchor="middle">-23.4</text>
+    <text x="597" y="416" font-size="16" fill="#94A3B8" text-anchor="middle">E팀</text>
+  </g>
+
+  <!-- 우측: 핵심 수치 카드 -->
+  <g transform="translate(800,300)">
+    <rect x="0" y="0" width="400" height="112" rx="14" fill="#FFFFFF" fill-opacity="0.07" stroke="#FBBF24" stroke-width="2"/>
+    <text x="28" y="46" font-size="44" font-weight="900" fill="#FBBF24">75%</text>
+    <text x="150" y="38" font-size="19" font-weight="700" fill="#E2E8F0">성적이 오른 학생</text>
+    <text x="150" y="64" font-size="16" fill="#94A3B8">전체 평균 51.6%</text>
+    <text x="28" y="88" font-size="15" fill="#94A3B8">몰입관 28명 중 21명</text>
+
+    <rect x="0" y="130" width="400" height="112" rx="14" fill="#FFFFFF" fill-opacity="0.07" stroke="#60A5FA" stroke-width="2"/>
+    <text x="28" y="176" font-size="44" font-weight="900" fill="#60A5FA">+17.2</text>
+    <text x="176" y="168" font-size="19" font-weight="700" fill="#E2E8F0">평균 점수 상승</text>
+    <text x="176" y="194" font-size="16" fill="#94A3B8">그 외 팀 +1.6점</text>
+    <text x="28" y="218" font-size="15" fill="#94A3B8">5개 팀 중 향상도 1위</text>
+
+    <rect x="0" y="260" width="400" height="112" rx="14" fill="#FFFFFF" fill-opacity="0.07" stroke="#34D399" stroke-width="2"/>
+    <text x="28" y="306" font-size="44" font-weight="900" fill="#34D399">+13.8</text>
+    <text x="176" y="298" font-size="19" font-weight="700" fill="#E2E8F0">논서술형 상승</text>
+    <text x="176" y="324" font-size="16" fill="#94A3B8">타 3개 팀은 하락</text>
+    <text x="28" y="348" font-size="15" fill="#94A3B8">풀이 과정을 쓰는 문제</text>
+  </g>
+
+  <!-- 하단 바 -->
+  <rect x="0" y="656" width="1280" height="64" fill="#000000" fill-opacity="0.25"/>
+  <text x="80" y="696" font-size="20" font-weight="700" fill="#CBD5E1">파란수학학원 몰입관 · 실제 성적 데이터 기반 분석</text>
+  <text x="1200" y="696" font-size="17" fill="#64748B" text-anchor="end">절대 점수는 아직 평균 이하 — 본문에서 함께 공개</text>
+</svg>

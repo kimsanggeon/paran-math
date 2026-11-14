@@ -1,8 +1,12 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "cleanUrls": true,
+  "trailingSlash": false,
   "rewrites": [
+    { "source": "/api/r/:token", "destination": "/api/report?token=:token" },
+    { "source": "/api/ri/:token", "destination": "/api/report?token=:token&img=1" },
     { "source": "/api/:path*", "destination": "/api/:path*" },
-    { "source": "/(.*)",       "destination": "/index.html"  }
+    { "source": "/(.*)",       "destination": "/" }
   ]
 }

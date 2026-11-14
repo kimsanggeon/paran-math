@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#F8FAFC"/>
+  <text x="640" y="48" font-size="22" font-weight="900" text-anchor="middle" fill="#0E1B3D">오답 원인 4가지 분류 — 원인별 대응법</text>
+  <text x="640" y="76" font-size="14" text-anchor="middle" fill="#64748B">"왜 틀렸는지"를 먼저 알아야 같은 실수를 다시 하지 않습니다</text>
+
+  <!-- 2x2 grid -->
+  <g>
+    <!-- 1: 개념 부족 -->
+    <g transform="translate(80, 120)">
+      <rect width="560" height="240" fill="#FFFFFF" stroke="#FB923C" stroke-width="2" rx="14"/>
+      <rect width="6" height="240" fill="#FB923C" rx="3"/>
+      <circle cx="80" cy="80" r="42" fill="#FFEDD5"/>
+      <text x="80" y="92" font-size="36" text-anchor="middle">📚</text>
+      <text x="150" y="62" font-size="20" font-weight="900" fill="#0E1B3D">① 개념 부족</text>
+      <text x="150" y="92" font-size="14" fill="#9A3412" font-weight="700">"공식·정의를 헷갈렸어요"</text>
+      <text x="150" y="130" font-size="14" fill="#475569">▸ 해당 단원 교과서·개념서 다시 정독</text>
+      <text x="150" y="156" font-size="14" fill="#475569">▸ '왜 그런지' 자기 말로 노트에 정리</text>
+      <text x="150" y="182" font-size="14" fill="#475569">▸ 같은 단원 기본 유형 3~5문제 다시 풀기</text>
+      <text x="150" y="216" font-size="13" fill="#9A3412" font-style="italic">가정 코멘트: 정답이 아니라 '개념 설명'을 요청해 보세요</text>
+    </g>
+
+    <!-- 2: 계산 실수 -->
+    <g transform="translate(680, 120)">
+      <rect width="560" height="240" fill="#FFFFFF" stroke="#EC4899" stroke-width="2" rx="14"/>
+      <rect width="6" height="240" fill="#EC4899" rx="3"/>
+      <circle cx="80" cy="80" r="42" fill="#FCE7F3"/>
+      <text x="80" y="92" font-size="36" text-anchor="middle">🧮</text>
+      <text x="150" y="62" font-size="20" font-weight="900" fill="#0E1B3D">② 계산 실수</text>
+      <text x="150" y="92" font-size="14" fill="#9D174D" font-weight="700">"부호·이항·약분에서 틀렸어요"</text>
+      <text x="150" y="130" font-size="14" fill="#475569">▸ 풀이 한 줄도 생략하지 않고 적기</text>
+      <text x="150" y="156" font-size="14" fill="#475569">▸ 끝나면 반드시 '검토 5분'</text>
+      <text x="150" y="182" font-size="14" fill="#475569">▸ 매일 5분 연산 훈련 누적</text>
+      <text x="150" y="216" font-size="13" fill="#9D174D" font-style="italic">가정 코멘트: "실수도 실력이다" — 가볍게 넘기지 않기</text>
+    </g>
+
+    <!-- 3: 문제 이해 -->
+    <g transform="translate(80, 400)">
+      <rect width="560" height="240" fill="#FFFFFF" stroke="#0891B2" stroke-width="2" rx="14"/>
+      <rect width="6" height="240" fill="#0891B2" rx="3"/>
+      <circle cx="80" cy="80" r="42" fill="#CFFAFE"/>
+      <text x="80" y="92" font-size="36" text-anchor="middle">🤔</text>
+      <text x="150" y="62" font-size="20" font-weight="900" fill="#0E1B3D">③ 문제 이해</text>
+      <text x="150" y="92" font-size="14" fill="#155E75" font-weight="700">"조건을 잘못 읽었어요"</text>
+      <text x="150" y="130" font-size="14" fill="#475569">▸ 문제를 천천히 두 번 읽기</text>
+      <text x="150" y="156" font-size="14" fill="#475569">▸ 조건에 밑줄, 구하는 것에 동그라미</text>
+      <text x="150" y="182" font-size="14" fill="#475569">▸ 그림·표·식으로 시각화하기</text>
+      <text x="150" y="216" font-size="13" fill="#155E75" font-style="italic">가정 코멘트: "이 문제가 묻는 게 뭐야?" 한 마디로 충분</text>
+    </g>
+
+    <!-- 4: 풀이 전략 -->
+    <g transform="translate(680, 400)">
+      <rect width="560" height="240" fill="#FFFFFF" stroke="#7C3AED" stroke-width="2" rx="14"/>
+      <rect width="6" height="240" fill="#7C3AED" rx="3"/>
+      <circle cx="80" cy="80" r="42" fill="#EDE9FE"/>
+      <text x="80" y="92" font-size="36" text-anchor="middle">🎯</text>
+      <text x="150" y="62" font-size="20" font-weight="900" fill="#0E1B3D">④ 풀이 전략</text>
+      <text x="150" y="92" font-size="14" fill="#5B21B6" font-weight="700">"접근 방법을 못 찾았어요"</text>
+      <text x="150" y="130" font-size="14" fill="#475569">▸ 1~2분 '계획 세우기' 먼저</text>
+      <text x="150" y="156" font-size="14" fill="#475569">▸ 유사 유형 예제 다시 풀이</text>
+      <text x="150" y="182" font-size="14" fill="#475569">▸ "다른 방법으로도 풀리나?" 점검</text>
+      <text x="150" y="216" font-size="13" fill="#5B21B6" font-style="italic">가정 코멘트: 답을 알려주지 말고 힌트만 한 줄로</text>
+    </g>
+  </g>
+
+  <text x="640" y="700" font-size="12" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

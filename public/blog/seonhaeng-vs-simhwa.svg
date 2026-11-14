@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#FAF5FF"/>
+  <text x="640" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#0E1B3D">선행이냐 심화냐 — 중1 수학의 진짜 우선순위</text>
+  <text x="640" y="86" font-size="14" text-anchor="middle" fill="#475569">"우리 아이는 어느 쪽이 맞을까요?" 학원장이 말하는 판단 기준</text>
+
+  <!-- 좌측: 선행 -->
+  <g transform="translate(60, 130)">
+    <rect width="380" height="500" rx="18" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="3"/>
+    <rect width="380" height="80" rx="18" fill="#0EA5E9"/>
+    <text x="190" y="42" font-size="24" font-weight="900" text-anchor="middle" fill="#FFFFFF">⏩ 선행</text>
+    <text x="190" y="66" font-size="13" text-anchor="middle" fill="#E0F2FE">진도를 앞서가는 학습</text>
+
+    <g transform="translate(30, 110)">
+      <text x="0" y="0" font-size="15" font-weight="900" fill="#0369A1">📌 무엇을?</text>
+      <text x="0" y="24" font-size="13" fill="#334155">현재 학기보다 앞 단원을</text>
+      <text x="0" y="46" font-size="13" fill="#334155">미리 학습하는 방식</text>
+
+      <line x1="0" y1="66" x2="320" y2="66" stroke="#E0F2FE"/>
+
+      <text x="0" y="94" font-size="15" font-weight="900" fill="#0369A1">✅ 장점</text>
+      <text x="0" y="118" font-size="13" fill="#334155">• 수업이 복습이 되어 여유</text>
+      <text x="0" y="138" font-size="13" fill="#334155">• 시간 압박 시 대응 가능</text>
+      <text x="0" y="158" font-size="13" fill="#334155">• 자신감 ↑</text>
+
+      <line x1="0" y1="176" x2="320" y2="176" stroke="#E0F2FE"/>
+
+      <text x="0" y="204" font-size="15" font-weight="900" fill="#DC2626">⚠️ 함정</text>
+      <text x="0" y="228" font-size="13" fill="#334155">• "눈으로 보면 안다"의</text>
+      <text x="0" y="246" font-size="13" fill="#334155">  착각 — 실제 풀이는 못 함</text>
+      <text x="0" y="268" font-size="13" fill="#334155">• 현재 단원 구멍 방치 시</text>
+      <text x="0" y="286" font-size="13" fill="#334155">  결국 무너짐</text>
+      <text x="0" y="306" font-size="13" fill="#334155">• 깊이 없이 빨리만 가는 함정</text>
+
+      <rect x="0" y="328" width="320" height="50" rx="10" fill="#F0F9FF"/>
+      <text x="20" y="350" font-size="12" font-weight="900" fill="#0369A1">👤 추천 학생</text>
+      <text x="20" y="368" font-size="12" fill="#475569">현재 단원 90점 이상 안정적</text>
+    </g>
+  </g>
+
+  <!-- 우측: 심화 -->
+  <g transform="translate(840, 130)">
+    <rect width="380" height="500" rx="18" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="380" height="80" rx="18" fill="#7C3AED"/>
+    <text x="190" y="42" font-size="24" font-weight="900" text-anchor="middle" fill="#FFFFFF">🔬 심화</text>
+    <text x="190" y="66" font-size="13" text-anchor="middle" fill="#EDE9FE">현재 단원을 깊이 파는 학습</text>
+
+    <g transform="translate(30, 110)">
+      <text x="0" y="0" font-size="15" font-weight="900" fill="#5B21B6">📌 무엇을?</text>
+      <text x="0" y="24" font-size="13" fill="#334155">같은 단원의 응용·심화·</text>
+      <text x="0" y="46" font-size="13" fill="#334155">킬러문제까지 연습</text>
+
+      <line x1="0" y1="66" x2="320" y2="66" stroke="#F3E8FF"/>
+
+      <text x="0" y="94" font-size="15" font-weight="900" fill="#5B21B6">✅ 장점</text>
+      <text x="0" y="118" font-size="13" fill="#334155">• 사고력·응용력 폭발적 향상</text>
+      <text x="0" y="138" font-size="13" fill="#334155">• 변형·신유형에 강함</text>
+      <text x="0" y="158" font-size="13" fill="#334155">• 다음 학년 자동 대비</text>
+
+      <line x1="0" y1="176" x2="320" y2="176" stroke="#F3E8FF"/>
+
+      <text x="0" y="204" font-size="15" font-weight="900" fill="#DC2626">⚠️ 함정</text>
+      <text x="0" y="228" font-size="13" fill="#334155">• 시간이 많이 들어</text>
+      <text x="0" y="246" font-size="13" fill="#334155">  진도 부담 ↑</text>
+      <text x="0" y="268" font-size="13" fill="#334155">• 너무 어려운 문제 강요 시</text>
+      <text x="0" y="286" font-size="13" fill="#334155">  좌절·흥미 상실</text>
+      <text x="0" y="306" font-size="13" fill="#334155">• 단순 풀이 반복은 효과 X</text>
+
+      <rect x="0" y="328" width="320" height="50" rx="10" fill="#FAF5FF"/>
+      <text x="20" y="350" font-size="12" font-weight="900" fill="#5B21B6">👤 추천 학생</text>
+      <text x="20" y="368" font-size="12" fill="#475569">기본 유형 90% 정확히 풀 때</text>
+    </g>
+  </g>
+
+  <!-- 중앙 답 박스 -->
+  <g transform="translate(490, 200)">
+    <rect width="300" height="380" rx="18" fill="#0E1B3D"/>
+    <text x="150" y="44" font-size="13" font-weight="900" text-anchor="middle" fill="#FCD34D">학원장의 결론</text>
+    <text x="150" y="86" font-size="22" font-weight="900" text-anchor="middle" fill="#FFFFFF">"선행보다</text>
+    <text x="150" y="118" font-size="22" font-weight="900" text-anchor="middle" fill="#FFFFFF">심화가 먼저"</text>
+
+    <line x1="40" y1="146" x2="260" y2="146" stroke="rgba(255,255,255,0.2)"/>
+
+    <text x="150" y="180" font-size="13" text-anchor="middle" fill="#E2E8F0">중1에서는</text>
+    <text x="150" y="204" font-size="13" text-anchor="middle" fill="#E2E8F0">진도를 빨리 빼는 것보다</text>
+    <text x="150" y="228" font-size="13" font-weight="900" text-anchor="middle" fill="#FCD34D">'현재 단원의 완성도'</text>
+    <text x="150" y="252" font-size="13" text-anchor="middle" fill="#E2E8F0">가 압도적으로 중요</text>
+
+    <line x1="40" y1="278" x2="260" y2="278" stroke="rgba(255,255,255,0.2)"/>
+
+    <text x="150" y="304" font-size="12" text-anchor="middle" fill="#94A3B8">단, 90점대 안정화 이후엔</text>
+    <text x="150" y="324" font-size="12" font-weight="900" text-anchor="middle" fill="#FCD34D">선행도 병행 가능</text>
+    <text x="150" y="350" font-size="11" text-anchor="middle" fill="#94A3B8">(단원 완성 → 한 학기 선행 사이클)</text>
+  </g>
+
+  <!-- 하단 -->
+  <g transform="translate(140, 660)">
+    <text x="500" y="0" font-size="13" font-weight="900" text-anchor="middle" fill="#0E1B3D">💡 1년 만에 1년 진도 빼기 < 1년에 1단원 깊이 파기 — 후자가 결국 더 멀리 갑니다</text>
+  </g>
+
+  <text x="640" y="710" font-size="11" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

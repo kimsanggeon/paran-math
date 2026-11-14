@@ -36,6 +36,8 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         skipWaiting: true,
         clientsClaim: true,
+        // 서버 함수(/api/*)는 앱 화면(index.html)으로 바꿔치기하지 않는다
+        navigateFallbackDenylist: [/^\/api\//, /^\/r\//], // /r/ = 공개 보고서 링크 — 캐시된 앱 화면 대신 항상 서버에서 받는다
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
@@ -59,6 +61,8 @@ export default defineConfig({
       devOptions: { enabled: false }
     })
   ],
+  // 로컬 테스트: API_PROXY=http://127.0.0.1:3001 이면 /api 를 tests/dev-api-server.mjs 로 넘긴다
+  server: process.env.API_PROXY ? { proxy: { '/api': process.env.API_PROXY } } : undefined,
   build: {
     outDir: 'dist',
     sourcemap: false

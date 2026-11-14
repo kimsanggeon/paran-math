@@ -18,6 +18,10 @@ const app = initializeApp(FIREBASE_CONFIG);
 const db = getFirestore(app);
 const DRY = process.argv.includes('--dry');
 
+// 🏖️ 방학 기간 — 이 기간 마감 숙제는 미완료여도 벌칙 없음 (앱과 동일)
+const VACATION_PERIODS = [{ start: '2026-07-29', end: '2026-08-01' }];
+const isVacationDate = (d) => !!d && VACATION_PERIODS.some(v => d >= v.start && d <= v.end);
+
 const loadReport = async (name) => {
   try {
     const r = await getDoc(doc(db, 'storage', 'paran__report__' + name));
@@ -27,13 +31,14 @@ const loadReport = async (name) => {
 };
 
 function calculateTowerFloor(reportData, student = {}) {
-  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
+  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, treeBonus: 0, baselineAdjustment: 0 };
   const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used');
   const usedByMilestone = new Map();
   usedRewards.forEach(r => { if (!usedByMilestone.has(r.earnedFromMilestone)) usedByMilestone.set(r.earnedFromMilestone, Number(r.floorCost) || 0); });
   (student.tower?.usedMilestones || []).forEach(u => { if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0); });
   bd.rewardSpent = -[...usedByMilestone.values()].reduce((sum, c) => sum + c, 0);
   bd.mysteryBonus = Number(student.tower?.mysteryBonus) || 0;
+  bd.treeBonus = Number(student.tower?.treeBonus) || 0;
   bd.baselineAdjustment = Number(student.tower?.baselineAdjustment) || 0;
   const result = { floor: 0, breakdown: bd };
   if (!reportData?.sessions || reportData.sessions.length === 0) {
@@ -42,7 +47,7 @@ function calculateTowerFloor(reportData, student = {}) {
     const recentHw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7 * 86400000));
     if (recentHw.length >= 2 && recentHw.every(h => h.completed)) bd.homework += 1;
     bd.manualPoints = student.tower?.manualPoints || 0;
-    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
+    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints + bd.rewardSpent + bd.mysteryBonus + bd.treeBonus + bd.baselineAdjustment) * 2) / 2);
     return result;
   }
   const passThreshold = reportData.passThreshold ?? 5;
@@ -65,13 +70,14 @@ function calculateTowerFloor(reportData, student = {}) {
       if (test.testType === '체킹누적테스트' && passed) { const lv = test.checkingLevel || ''; if (lv === 'C') bd.checking += 1; else if (lv === 'B') bd.checking += 0.5; else bd.checking += 0.2; }
       else if (test.testType === '정기고사') { const rank = parseInt(test.testRank) || 999; if (rank <= 10) bd.exam += 10; else if (rank <= 20) bd.exam += 7; else if (rank <= 30) bd.exam += 5; else if (rank <= 50) bd.exam += 3; }
       else if (test.testType === '성취도평가') { const sc = parseFloat(test.testScore) || 0; const tt = parseFloat(test.testTotal) || 100; if ((sc / tt) * 100 >= 70) bd.exam += 2; }
+      else if (test.testType === '월말테스트') { const sc = parseFloat(test.testScore) || 0; const tt = parseFloat(test.testTotal) || 0; const p = tt > 0 ? (sc / tt) * 100 : 0; if (p >= 90) bd.exam += 20; else if (p >= 80) bd.exam += 10; else if (p >= 70) bd.exam += 5; else if (p >= 60) bd.exam += 3; }
       else if (total > 0) {
         if (passed) { if (test.difficulty === 'highest' || test.difficulty === 'high') bd.test += 2; else if (test.testType === '주간테스트') bd.test += 1; else bd.test += 0.5; if (test.testType === '주간테스트' || test.testType === '일일테스트') ctf = 0; }
         else { const ex = retestExemptDates.has(session.date) || session.testExempt === true; if (!ex) { if (test.testType === '주간테스트') bd.defense -= 1.0; else if (test.testType === '일일테스트') bd.defense -= 0.7; if (test.testType === '주간테스트' || test.testType === '일일테스트') ctf++; } }
       }
       answers.forEach(a => { if (a === true) { cc++; if (cc >= 5) { bd.combo += 0.5; cc = 0; } } else if (a === false) cc = 0; });
       const isMid = test.difficulty === 'medium' || test.difficulty === 'medium-low';
-      const isReg = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가';
+      const isReg = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가' && test.testType !== '월말테스트';
       if (total > 0 && isMid && isReg) bd.participation += 0.1;
       const scope = test.testScope || '';
       if (scope && total > 0 && isMid && isReg) { const pct = Math.round((answers.filter(a => a === true).length / total) * 100); const pb = unitBestPct[scope] || 0; if (pb > 0 && pct >= pb + 10) bd.grit += 0.5; unitBestPct[scope] = Math.max(pb, pct); scopeAttemptCount[scope] = (scopeAttemptCount[scope] || 0) + 1; }
@@ -81,14 +87,14 @@ function calculateTowerFloor(reportData, student = {}) {
     const sm = parseInt(session.studyTime) || 0; if (sm >= 60) bd.studyTime += 0.5; else if (sm >= 30) bd.studyTime += 0.3;
   });
   const hw = student.homework || [];
-  hw.forEach(h => { if (h.completed) { bd.homework += 0.3; chm = 0; } else if (h.dueDate && homeworkExemptDates.has(h.dueDate)) { chm = 0; } else { bd.defense -= 0.5; chm++; if (chm >= 2) bd.defense -= 1.0; } });
+  hw.forEach(h => { if (h.completed) { bd.homework += 0.3; chm = 0; } else if (h.dueDate && (homeworkExemptDates.has(h.dueDate) || isVacationDate(h.dueDate))) { chm = 0; } else { bd.defense -= 0.5; chm++; if (chm >= 2) bd.defense -= 1.0; } });
   const rhw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7 * 86400000));
   if (rhw.length >= 2 && rhw.every(h => h.completed)) bd.homework += 1;
   Object.values(scopeAttemptCount).forEach(c => { if (c >= 5) bd.grit += 1.5; else if (c >= 3) bd.grit += 1.0; });
   bd.manualPoints = student.tower?.manualPoints || 0;
   if (student.tower?.defenseOverride !== undefined && student.tower?.defenseOverride !== null) bd.defense = Number(student.tower.defenseOverride) || 0;
   else if (student.tower?.manualDefense !== undefined && student.tower?.manualDefense !== null) bd.defense += Number(student.tower.manualDefense) || 0;
-  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
+  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.treeBonus + bd.baselineAdjustment) * 2) / 2);
   return result;
 }
 

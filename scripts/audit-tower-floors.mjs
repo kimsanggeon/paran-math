@@ -17,6 +17,9 @@ const app = initializeApp(FIREBASE_CONFIG);
 const db = getFirestore(app);
 
 const PENALTY_START_DATE = '2026-07-20';
+// 🏖️ 방학 기간 — 이 기간 마감 숙제는 미완료여도 벌칙 없음 (앱과 동일)
+const VACATION_PERIODS = [{ start: '2026-07-29', end: '2026-08-01' }];
+const isVacationDate = (d) => !!d && VACATION_PERIODS.some(v => d >= v.start && d <= v.end);
 
 const loadReport = async (name) => {
   try {
@@ -28,13 +31,16 @@ const loadReport = async (name) => {
 
 // ── App.jsx calculateTowerFloor 완전 포팅 (2026-07 최신) ──
 function calculateTowerFloor(reportData, student = {}) {
-  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
-  const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used');
+  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, treeBonus: 0, baselineAdjustment: 0 };
+  // 🆕 되돌림(revokedAt)·복원(restoredAt) 반영 — App.jsx 최신 규칙과 동일
+  const revokedMs = new Set((student.tower?.usedMilestones || []).filter(u => u && u.revokedAt).map(u => u.m));
+  const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used' && !r.restoredAt && !revokedMs.has(r.earnedFromMilestone));
   const usedByMilestone = new Map();
   usedRewards.forEach(r => { if (!usedByMilestone.has(r.earnedFromMilestone)) usedByMilestone.set(r.earnedFromMilestone, Number(r.floorCost) || 0); });
-  (student.tower?.usedMilestones || []).forEach(u => { if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0); });
+  (student.tower?.usedMilestones || []).forEach(u => { if (u?.revokedAt) return; if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0); });
   bd.rewardSpent = -[...usedByMilestone.values()].reduce((sum, c) => sum + c, 0);
   bd.mysteryBonus = Number(student.tower?.mysteryBonus) || 0;
+  bd.treeBonus = Number(student.tower?.treeBonus) || 0;
   bd.baselineAdjustment = Number(student.tower?.baselineAdjustment) || 0;
   const result = { floor: 0, breakdown: bd };
   if (!reportData?.sessions || reportData.sessions.length === 0) {
@@ -43,7 +49,7 @@ function calculateTowerFloor(reportData, student = {}) {
     const recentHw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7 * 86400000));
     if (recentHw.length >= 2 && recentHw.every(h => h.completed)) bd.homework += 1;
     bd.manualPoints = student.tower?.manualPoints || 0;
-    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
+    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints + bd.rewardSpent + bd.mysteryBonus + bd.treeBonus + bd.baselineAdjustment) * 2) / 2);
     return result;
   }
   const passThreshold = reportData.passThreshold ?? 5;
@@ -77,6 +83,9 @@ function calculateTowerFloor(reportData, student = {}) {
       } else if (test.testType === '성취도평가') {
         const score = parseFloat(test.testScore) || 0; const testTotal = parseFloat(test.testTotal) || 100;
         if ((score / testTotal) * 100 >= 70) bd.exam += 2;
+      } else if (test.testType === '월말테스트') {
+        const sc = parseFloat(test.testScore) || 0; const tt = parseFloat(test.testTotal) || 0; const p = tt > 0 ? (sc / tt) * 100 : 0;
+        if (p >= 90) bd.exam += 20; else if (p >= 80) bd.exam += 10; else if (p >= 70) bd.exam += 5; else if (p >= 60) bd.exam += 3;
       } else if (total > 0) {
         if (passed) {
           if (test.difficulty === 'highest' || test.difficulty === 'high') bd.test += 2;
@@ -92,7 +101,7 @@ function calculateTowerFloor(reportData, student = {}) {
       }
       answers.forEach(a => { if (a === true) { consecutiveCorrect++; if (consecutiveCorrect >= 5) { bd.combo += 0.5; consecutiveCorrect = 0; } } else if (a === false) consecutiveCorrect = 0; });
       const isMidDifficulty = test.difficulty === 'medium' || test.difficulty === 'medium-low';
-      const isRegularTest = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가';
+      const isRegularTest = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가' && test.testType !== '월말테스트';
       if (total > 0 && isMidDifficulty && isRegularTest) bd.participation += 0.1;
       const scope = test.testScope || '';
       if (scope && total > 0 && isMidDifficulty && isRegularTest) {
@@ -119,7 +128,7 @@ function calculateTowerFloor(reportData, student = {}) {
   const hw = student.homework || [];
   hw.forEach(h => {
     if (h.completed) { bd.homework += 0.3; consecutiveHwMiss = 0; }
-    else if (h.dueDate && homeworkExemptDates.has(h.dueDate)) { consecutiveHwMiss = 0; }
+    else if (h.dueDate && (homeworkExemptDates.has(h.dueDate) || isVacationDate(h.dueDate))) { consecutiveHwMiss = 0; }
     else { bd.defense -= 0.5; consecutiveHwMiss++; if (consecutiveHwMiss >= 2) bd.defense -= 1.0; }
   });
   const recentHw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7 * 86400000));
@@ -131,17 +140,27 @@ function calculateTowerFloor(reportData, student = {}) {
   if (student.tower?.defenseOverride !== undefined && student.tower?.defenseOverride !== null) bd.defense = Number(student.tower.defenseOverride) || 0;
   else if (student.tower?.manualDefense !== undefined && student.tower?.manualDefense !== null) bd.defense += Number(student.tower.manualDefense) || 0;
 
-  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
+  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.treeBonus + bd.baselineAdjustment) * 2) / 2);
   return result;
 }
 
 const main = async () => {
   console.log('========= 🏰 전 학생 몰입의 탑 층수 정밀 전수 점검 =========\n');
   const snap = await getDocs(collection(db, 'academies', 'default', 'students'));
-  const students = [];
+  const allDocs = [];
   const nameCount = {};
-  snap.forEach(d => { const s = { docId: d.id, ...d.data() }; students.push(s); nameCount[s.name] = (nameCount[s.name] || 0) + 1; });
-  console.log(`대상 학생: ${students.length}명\n`);
+  snap.forEach(d => { const s = { docId: d.id, ...d.data() }; allDocs.push(s); nameCount[s.name] = (nameCount[s.name] || 0) + 1; });
+  // 🆕 순위·점검은 활성 학생만 (퇴원·전원은 랭킹에서 제외되므로)
+  const students = allDocs.filter(s => s.status !== 'withdrawn' && s.status !== 'transferred');
+  console.log(`대상 학생: ${students.length}명 (전체 ${allDocs.length}명 중 퇴원·전원 ${allDocs.length - students.length}명 제외)\n`);
+
+  // 🆕 채널 D(블롭 — 학생 앱이 읽는 소스)도 로드해 순위 대조
+  let blobList = [];
+  try {
+    const b = await getDoc(doc(db, 'storage', 'paran__students'));
+    if (b.exists()) { const v = b.data().value; blobList = typeof v === 'string' ? JSON.parse(v) : v; }
+  } catch (e) {}
+  const blobByName = new Map((Array.isArray(blobList) ? blobList : []).map(s => [s.name, s]));
 
   const mismatches = [];
   const integrity = [];
@@ -190,8 +209,36 @@ const main = async () => {
   if (integrity.length === 0) console.log('  ✅ 이상 없음 (음수·highestFloor 역전/과대·mysteryBonus 이상·보상 유실 없음)');
   else integrity.forEach(x => console.log(`  ⚠️ ${x}`));
 
+  // ── 🆕 순위 점검: 랭킹 기준(highestFloor)으로 채널 A vs 블롭(학생 앱) 대조 ──
+  console.log('\n━━━ 🏆 몰입의 탑 순위 (랭킹 기준 = highestFloor) ━━━');
+  const rankRows = students.map(s => {
+    const aHigh = Number(s.tower?.highestFloor) || 0;
+    const blob = blobByName.get(s.name);
+    const dHigh = blob ? (Number(blob.tower?.highestFloor) || 0) : null;
+    return { name: s.name, className: s.className || '-', aHigh, dHigh, cur: Number(s.tower?.currentFloor) || 0 };
+  }).sort((x, y) => y.aHigh - x.aHigh);
+
+  const chMismatch = [];
+  rankRows.forEach((r, i) => {
+    const dMark = r.dHigh === null ? ' (블롭 없음!)' : Math.abs(r.dHigh - r.aHigh) >= 0.05 ? ` ⚠️ 블롭=${r.dHigh}` : '';
+    if (dMark && r.dHigh !== null) chMismatch.push({ ...r });
+    if (r.dHigh === null) chMismatch.push({ ...r });
+    console.log(`  ${String(i + 1).padStart(2)}위  ${r.name.padEnd(5)} ${String(r.aHigh).padStart(6)}층  (현재 ${r.cur})${dMark}`);
+  });
+
+  // 블롭 기준 순위와 순서가 달라지는 학생 검출
+  const blobOrder = [...rankRows].sort((x, y) => (y.dHigh ?? -1) - (x.dHigh ?? -1)).map(r => r.name);
+  const aOrder = rankRows.map(r => r.name);
+  const orderDiff = aOrder.filter((n, i) => blobOrder[i] !== n);
+  console.log('\n━━━ 🔀 채널 간 순위 어긋남 ━━━');
+  if (chMismatch.length === 0 && orderDiff.length === 0) console.log('  ✅ 원장 화면과 학생 앱의 순위가 동일');
+  else {
+    chMismatch.forEach(m => console.log(`  ⚠️ ${m.name}: 원장측 ${m.aHigh}층 vs 학생앱측 ${m.dHigh ?? '(없음)'}층`));
+    if (orderDiff.length) console.log(`  ⚠️ 순서가 달라지는 위치: ${orderDiff.length}곳`);
+  }
+
   console.log('\n═══ 요약 ═══');
-  console.log(`  동명이인: ${dupNames.length}건 · 층수 불일치: ${mismatches.length}건 · 무결성 이상: ${integrity.length}건`);
+  console.log(`  동명이인: ${dupNames.length}건 · 층수 불일치: ${mismatches.length}건 · 무결성 이상: ${integrity.length}건 · 채널 간 순위 어긋남: ${chMismatch.length}건`);
   process.exit(0);
 };
 main().catch(e => { console.error(e); process.exit(1); });

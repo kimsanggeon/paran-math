@@ -63,6 +63,7 @@ import {
   testFirebaseConnection,
   saveStudentsToFirebase,
   loadStudentsFromFirebase,
+  mergeTowerOnSave,
   saveTeachersToFirebase,
   loadTeachersFromFirebase,
   saveSettingsToFirebase,
@@ -83,7 +84,31 @@ import {
   addBlogComment,
   loadBlogComments,
   deleteBlogComment,
+  loadLandingFromFirebase, saveLandingToFirebase, loadLandingEditors, saveLandingEditors,
 } from './firebase';
+// 🔐 서버 확인 로그인 (Firebase Authentication 커스텀 토큰)
+import { paranSignIn, paranSignOut, onParanAuth, setPasswordsOnServer, fetchTeacherNames, AuthUnavailableError } from './auth';
+import CommunityBoard from './CommunityBoard';
+// 🌳 몰입의 숲 캐릭터 아트 (직접 그린 SVG)
+import { ForestFriendArt, ForestFriendLocked, FOREST_PHOTO } from './ForestArt';
+// 🧾 강사용 수업체크 앱이 남긴 기록 (읽기 전용 카드) — 기록이 없으면 아무것도 그리지 않음
+import LessonCheckCard from './LessonCheckCard';
+import TestHistoryTab from './TestHistoryTab';
+// 🏝️ 학습 생존 게임(별도 사이트) 링크 카드 — 학생·학부모 화면
+import IslandGameCard, { IslandGuideLink } from './IslandGameCard';
+// 🔗 원장·최고관리자 화면의 연동 도구(수업체크 앱, 생존 섬 관리자 보기)
+import AdminLinks from './AdminLinks';
+import { isNoClassDay, noClassInfo, setClosures, CLOSURES_KEY, PUBLIC_HOLIDAYS } from './holidays';
+import LessonCheckEval, { NextPlanEditor } from './LessonCheckEval';
+import { TermSelect, BankLinkButton, BankBadge } from './WrongNoteBankLink';
+import { defaultTermFor, isBeforeCutoff } from './problemBank';
+import { slimNote, fitNotesToBudget, warnNoteBudget } from './wrongNoteSize';
+import WrongNoteCleanup from './WrongNoteCleanup';
+import { useHomeworkExemption, cancelHomeworkExemption, pushLessonContentToCheck, LESSON_CHECK_LAUNCH as LC_LAUNCH, saveSharedDoc } from './firebase';
+import { lcLists, applyLcRow, sessionToLc, sessionToLcScores, mergeLcItems, mergeLcScores, lcStamp, LC_LESSON_FIELDS, LC_ASSIGN_FIELDS } from './lessonContentSync';
+import SharedLessonReport from './SharedLessonReport';
+import { MOLIP_DEFAULTS, MolipNav, MolipGreeting, MolipGallery, MolipCurriculum, MolipNoticeSections, MolipConsult, MolipEventWidget } from './MolipSections';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 // ========== 통합 교재 목록 (선생님·학생 공통) ==========
 const TEXTBOOK_GROUPS = [
@@ -100,10 +125,6 @@ const TEXTBOOK_GROUPS = [
     books: ['쎈 공통수학1', '쎈 공통수학2', '쎈 대수', '쎈 미적분1', '쎈 미적분2', '쎈 확률과 통계']
   },
   {
-    group: '📕 수매씽 (고등)',
-    books: ['수매씽 공통수학1', '수매씽 공통수학2', '수매씽 대수', '수매씽 미적분1', '수매씽 미적분2', '수매씽 확률과 통계']
-  },
-  {
     group: '📒 일품 (고등)',
     books: ['일품 공통수학1', '일품 공통수학2', '일품 대수', '일품 미적분1', '일품 미적분2', '일품 확률과 통계']
   },
@@ -112,18 +133,15 @@ const TEXTBOOK_GROUPS = [
     books: ['개념원리 공통수학1', '개념원리 공통수학2', '개념원리 대수', '개념원리 미적분1']
   },
   {
-    group: '📔 수학의 바이블 (고등)',
-    books: ['수학의 바이블', '수학의 바이블 개념', '수학의 바이블 유형']
-  },
-  {
     group: '📚 중등 교재',
-    books: ['쎈', '일품', '라이트쎈', '개념쎈 중학', '블랙라벨', '고쟁이', '최강TOT', '체크체크 개념', '수학의 바이블 개념 (중등)', '수학의 바이블 유형 (중등)']
+    books: ['쎈', '일품', '라이트쎈', '개념쎈 중학', '블랙라벨', '고쟁이', '최강TOT', '수학의 바이블 개념 (중등)', '수학의 바이블 유형 (중등)']
   }
 ];
 
 // 중등 교재 그룹에 속하는 교재인지 확인
 const MIDDLE_TEXTBOOKS = TEXTBOOK_GROUPS.find(g => g.group.includes('중등 교재'))?.books || [];
-const isMiddleTextbook = (name) => MIDDLE_TEXTBOOKS.includes(name);
+// 목록에서 뺀 교재(체크체크 개념)도 예전 기록에서는 계속 중등 교재로 인식
+const isMiddleTextbook = (name) => MIDDLE_TEXTBOOKS.includes(name) || name === '체크체크 개념';
 
 // 교재 그룹 optgroup 렌더링 헬퍼 (기타 직접입력 옵션 포함)
 function _pct(a, b) { return b > 0 ? Math.round(a * 100 / b) : 0; }
@@ -193,6 +211,268 @@ const TREE_STAGES = [
   { level: 6, name: '열매 나무',  emoji: '🍎', waters: 100, desc: '🏆 열매가 열렸어요! (완성)' },
 ];
 
+// 🆕 ========== 🏖️ 학원 방학 기간 — 이 기간엔 몰입의 탑·나무에 벌칙/시듦이 적용되지 않음 ==========
+//    (새 방학은 여기에 { start, end } 한 줄 추가하면 자동 반영됨)
+const VACATION_PERIODS = [
+  { start: '2026-07-29', end: '2026-08-01' }, // 여름 방학
+];
+const isVacationDate = (dateStr) => !!dateStr && VACATION_PERIODS.some(v => dateStr >= v.start && dateStr <= v.end);
+// 두 시각 사이(fromExclusive, toInclusive]에 포함된 방학 '일수' — 나무 시듦 계산에서 제외
+const countVacationDaysBetween = (fromDate, toDate) => {
+  if (!fromDate || !toDate) return 0;
+  let count = 0;
+  const seen = new Set();
+  VACATION_PERIODS.forEach(v => {
+    const e = new Date(v.end + 'T00:00:00');
+    for (let d = new Date(v.start + 'T00:00:00'); d <= e; d.setDate(d.getDate() + 1)) {
+      if (d > fromDate && d <= toDate) { count++; seen.add(d.toDateString()); }
+    }
+  });
+  // 🎌 공휴일·일요일·학원 휴원일도 수업이 없는 날 — 시듦 일수에서 뺀다 (방학과 겹치면 한 번만)
+  //    하루씩 확인한다 (최대 400일 — 그보다 오래된 구간은 시듦 계산에 영향이 없다)
+  const startMs = Math.max(new Date(fromDate).getTime(), new Date(toDate).getTime() - 400 * 86400000);
+  for (let d = new Date(startMs); d <= toDate; d.setDate(d.getDate() + 1)) {
+    if (!(d > fromDate)) continue;
+    const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (isNoClassDay(ds) && !seen.has(d.toDateString())) count++;
+  }
+  return count;
+};
+
+// 🆕 ========== 🍎 나무 완성(100회) 처리 — 모든 물주기 경로 공통 ==========
+//    자동 물주기 · 미스터리 박스 · 선생님 물방울 선물이 전부 이 함수를 쓴다.
+//    (예전엔 자동 물주기에만 완성 처리가 있어, 박스·선물로 100을 넘기면 열매 상태로 영구 정지했다)
+//    · 100회 도달/초과 → 정원에 저장 + gardenCount+1 + 새 씨앗 심기(초과분은 새 나무로 이월)
+//    · 완성 보상 → 몰입의 탑 층수 보너스(treeBonus 누적)
+//    · amount=0 으로 호출하면 '이미 100을 넘긴 채 멈춘 나무'의 자가회복용으로 쓸 수 있다.
+const TREE_COMPLETE_WATERS = 100;
+const TREE_COMPLETE_FLOOR_BONUS = 5;
+
+// 시듦 단계 판정 (방학 제외) — 물주기 시점에 '직전 상태'를 기록하는 데 쓴다
+const WILT_RANK = { seed: 0, healthy: 0, thirsty: 1, wilting: 2, dying: 3 };
+const wiltLevelFrom = (lastWateredAt, nowDate = new Date()) => {
+  if (!lastWateredAt) return 'seed';
+  const last = new Date(lastWateredAt);
+  const raw = Math.floor((nowDate - last) / 86400000);
+  const eff = Math.max(0, raw - countVacationDaysBetween(last, nowDate));
+  if (eff >= 7) return 'dying';
+  if (eff >= 4) return 'wilting';
+  if (eff >= 2) return 'thirsty';
+  return 'healthy';
+};
+
+// 🆕 물주기 — 100회에 도달하면 '수확 대기(열매)' 상태로 두고, 실제 수확은 학생이 버튼으로 한다.
+//    한 주기 동안의 성장 방식(cycle)을 함께 기록해 두었다가 수확 때 숲 친구를 결정한다.
+//    source: 'auto'(스스로 학습) | 'gift'(선생님 선물) | 'box'(미스터리 박스)
+const applyTreeWater = (tree = {}, amount = 0, extra = {}, source = 'auto') => {
+  const add = Number(amount) || 0;
+  const prev = Number(tree.waterCount) || 0;
+  const total = Math.round((prev + add) * 10) / 10;
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // ── 이번 주기 기록 갱신 ──
+  const cycle = { auto: 0, gift: 0, box: 0, worstWilt: 'healthy', vacationWater: 0, ...(tree.cycle || {}) };
+  if (!cycle.startedAt) cycle.startedAt = tree.plantedAt || nowIso;
+  // 🆕 주기 시작 층수 — 첫 나무(수확 전)는 기록이 없어 수확 때 '상승폭'을 잴 수 없다.
+  //    호출하는 쪽이 현재 층수를 넘겨주면 그때 한 번만 기록한다 (이미 있으면 유지).
+  const { cycleStartFloor, ...restExtra } = extra || {};
+  if (cycle.startFloor === undefined && typeof cycleStartFloor === 'number' && !isNaN(cycleStartFloor)) cycle.startFloor = cycleStartFloor;
+  extra = restExtra;
+  if (add > 0) {
+    const key = source === 'gift' ? 'gift' : source === 'box' ? 'box' : 'auto';
+    cycle[key] = Math.round(((Number(cycle[key]) || 0) + add) * 10) / 10;
+    // 물 주기 '직전'의 시듦 상태를 최악값으로 누적 → 되살린 학생(부활나비) 판정 근거
+    const before = wiltLevelFrom(tree.lastWateredAt, now);
+    if ((WILT_RANK[before] || 0) > (WILT_RANK[cycle.worstWilt] || 0)) cycle.worstWilt = before;
+    if (isVacationDate(kstDateStr(now))) cycle.vacationWater = (Number(cycle.vacationWater) || 0) + 1; // 🇰🇷 한국 날짜 기준
+  }
+
+  return {
+    tree: {
+      ...tree,
+      plantedAt: tree.plantedAt || nowIso,
+      waterCount: total,
+      ...(add > 0 ? { lastWateredAt: nowIso } : {}),
+      cycle,
+      ...extra,
+    },
+    readyToHarvest: total >= TREE_COMPLETE_WATERS,
+  };
+};
+
+// 🆕 ========== 🌳 몰입의 숲 — 열매에서 태어나는 친구들 ==========
+//    수확할 때 '그 나무를 어떻게 키웠는지'로 친구가 결정된다 (성적이 아니라 노력의 형태로 판정).
+const FOREST_TIERS = {
+  common:    { label: '일반',  ring: 'border-amber-300',   bg: 'from-amber-50 to-yellow-50',    text: 'text-amber-800' },
+  rare:      { label: '희귀',  ring: 'border-slate-400',   bg: 'from-slate-100 to-gray-100',    text: 'text-slate-700' },
+  epic:      { label: '영웅',  ring: 'border-yellow-500',  bg: 'from-yellow-100 to-amber-200',  text: 'text-amber-900' },
+  legendary: { label: '전설',  ring: 'border-fuchsia-500', bg: 'from-fuchsia-100 via-sky-100 to-emerald-100', text: 'text-fuchsia-700' },
+};
+
+const FOREST_FRIENDS = [
+  { id: 'ppiyak', emoji: '🐤', name: '새싹병아리 삐약',   tier: 'common', how: '첫 나무를 완성한 모두에게',        quote: '시작이 제일 어려웠어. 근데 너 해냈잖아!' },
+  { id: 'ddori',  emoji: '🐿️', name: '도토리다람쥐 또리', tier: 'common', how: '스스로 학습으로 꾸준히 채움',      quote: '하루에 하나씩. 그럼 백 개가 되더라.' },
+  { id: 'neugit', emoji: '🐢', name: '끈기거북 느긋',     tier: 'common', how: '느려도 한 번도 시들지 않음',        quote: '빠른 게 중요한 게 아니야. 멈추지 않는 거지.' },
+  { id: 'ggaegul',emoji: '🐸', name: '연산개구리 깨굴',   tier: 'common', how: '계산 실수가 적은 깔끔한 풀이',      quote: '계산은 실력이 아니라 습관이야.' },
+  { id: 'posi',   emoji: '🦊', name: '행운여우 포시',     tier: 'rare',   how: '미스터리 박스 물방울 비중 높음',    quote: '운도 매일 온 사람한테만 오더라?' },
+  { id: 'lumi',   emoji: '🦌', name: '집중사슴 루미',     tier: 'rare',   how: '수업 태도 평균 4.0 이상 유지',      quote: '앉아 있는 시간 말고, 몰입한 시간을 세.' },
+  { id: 'ppodeuk',emoji: '🐧', name: '한파펭귄 뽀득',     tier: 'rare',   how: '방학에도 쉬지 않고 물을 줌',        quote: '남들 쉴 때 한 걸음. 그게 격차야.' },
+  { id: 'kkachil',emoji: '🦔', name: '오답고슴도치 까칠', tier: 'rare',   how: '시험에 가장 많이 도전함',           quote: '틀린 만큼 알게 됐잖아. 그게 남는 거야.' },
+  { id: 'high',   emoji: '🦅', name: '도약매 하이',       tier: 'epic',   how: '이 나무 기간에 탑이 크게 상승',     quote: '어제의 나를 이겼으면 그날은 이긴 거야.' },
+  { id: 'molla',  emoji: '🐉', name: '몰입드래곤 몰라',   tier: 'epic',   how: '한 번도 시들지 않고 완벽 완성',     quote: '흔들리지 않는 하루가 모여 내가 됐어.' },
+  { id: 'dasi',   emoji: '🦋', name: '부활나비 다시',     tier: 'epic',   how: '시들었다가 스스로 되살려 완성',     quote: '무너진 적 있어? 나도. 근데 다시 왔잖아.' },
+  { id: 'paran',  emoji: '🦁', name: '숲의 수호자 파란',  tier: 'legendary', how: '정원 5그루 완성 — 학원의 전설', quote: '이제 네가 누군가의 숲을 지켜줄 차례야.' },
+];
+const FOREST_SET_BONUS_FLOORS = 30; // 도감 12종 완성 보너스
+
+// 🆕 캐릭터 카드를 이미지(PNG)로 저장 — 카카오톡 프사로 쓸 수 있게 (외부 라이브러리 없이 canvas만 사용)
+const downloadFriendCard = (friend, nickname = '', holo = false) => {
+  try {
+    const S = 600;
+    const cv = document.createElement('canvas');
+    cv.width = S; cv.height = S;
+    const g = cv.getContext('2d');
+    // 등급별 배경
+    const grad = g.createLinearGradient(0, 0, S, S);
+    if (friend.tier === 'legendary') { grad.addColorStop(0, '#fae8ff'); grad.addColorStop(0.5, '#e0f2fe'); grad.addColorStop(1, '#d1fae5'); }
+    else if (friend.tier === 'epic') { grad.addColorStop(0, '#fef9c3'); grad.addColorStop(1, '#fde68a'); }
+    else if (friend.tier === 'rare') { grad.addColorStop(0, '#f1f5f9'); grad.addColorStop(1, '#e2e8f0'); }
+    else { grad.addColorStop(0, '#fffbeb'); grad.addColorStop(1, '#fef3c7'); }
+    g.fillStyle = grad; g.fillRect(0, 0, S, S);
+    // 테두리
+    g.strokeStyle = friend.tier === 'legendary' ? '#d946ef' : friend.tier === 'epic' ? '#eab308' : friend.tier === 'rare' ? '#94a3b8' : '#fcd34d';
+    g.lineWidth = 14; g.strokeRect(7, 7, S - 14, S - 14);
+    g.textAlign = 'center';
+    // 등급 + 홀로
+    g.fillStyle = '#475569'; g.font = 'bold 26px sans-serif';
+    g.fillText(`${FOREST_TIERS[friend.tier]?.label || ''}${holo ? ' ✨홀로그램' : ''}`, S / 2, 62);
+
+    // 캐릭터 아트를 SVG → 이미지로 그려 넣기 (직접 그린 아트 그대로 저장)
+    const finish = () => {
+      g.fillStyle = '#0f172a'; g.font = 'bold 40px sans-serif';
+      g.fillText(nickname || friend.name, S / 2, 412);
+      if (nickname) { g.fillStyle = '#64748b'; g.font = '24px sans-serif'; g.fillText(friend.name, S / 2, 448); }
+      g.fillStyle = '#334155'; g.font = 'italic 22px sans-serif';
+      const q = friend.quote || '';
+      const cut = 22;
+      g.fillText(q.length > cut ? q.slice(0, cut) : q, S / 2, 500);
+      if (q.length > cut) g.fillText(q.slice(cut), S / 2, 530);
+      g.fillStyle = '#0e1b3d'; g.font = 'bold 21px sans-serif';
+      g.fillText('파란수학학원 몰입관 · 몰입의 숲', S / 2, 570);
+      const a = document.createElement('a');
+      a.href = cv.toDataURL('image/png');
+      a.download = `몰입의숲_${nickname || friend.name}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    const img = new Image();
+    img.onload = () => { g.drawImage(img, 150, 78, 300, 300); finish(); };
+    img.onerror = () => { finish(); }; // 아트 로드 실패해도 카드는 저장
+    if (FOREST_PHOTO[friend.id]) {
+      // 영웅·전설 3종은 실제 일러스트를 그대로 사용
+      img.src = FOREST_PHOTO[friend.id];
+    } else {
+      const markup = renderToStaticMarkup(<ForestFriendArt id={friend.id} size={300} />)
+        .replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+      img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(markup)));
+    }
+  } catch (e) { alert('이미지 저장에 실패했어요. 잠시 후 다시 시도해 주세요.'); }
+};
+
+// 성장 방식 → 친구 판정 (위에서부터 먼저 맞는 것)
+const determineForestFriend = (ctx = {}) => {
+  const {
+    gardenCountAfter = 1, worstWilt = 'healthy', vacationWater = 0,
+    auto = 0, gift = 0, box = 0, durationDays = 0,
+    attitudeAvg = null, floorDelta = 0, testCount = 0, calcErrorRatio = null,
+  } = ctx;
+  const totalWater = auto + gift + box;
+  const ratio = (v) => (totalWater > 0 ? v / totalWater : 0);
+  const pick = (id) => FOREST_FRIENDS.find(f => f.id === id);
+
+  if (gardenCountAfter >= 5) return pick('paran');
+  if ((WILT_RANK[worstWilt] || 0) >= 2) return pick('dasi');            // 시들었다 되살림
+  if (floorDelta >= 20) return pick('high');
+  if ((WILT_RANK[worstWilt] || 0) === 0 && durationDays > 0 && durationDays <= 45) return pick('molla');
+  if (attitudeAvg !== null && attitudeAvg >= 4.0) return pick('lumi');
+  if (vacationWater > 0) return pick('ppodeuk');
+  if (ratio(box) >= 0.25) return pick('posi');
+  if (testCount >= 8) return pick('kkachil');
+  if ((WILT_RANK[worstWilt] || 0) === 0 && durationDays > 45) return pick('neugit');
+  if (calcErrorRatio !== null && calcErrorRatio < 0.2 && testCount >= 3) return pick('ggaegul');
+  if (ratio(auto) >= 0.6) return pick('ddori');
+  return pick('ppiyak');
+};
+
+// 🍎 수확 — 정원 저장 + 새 씨앗(초과분 이월) + 숲 친구 획득 + 탑 보너스
+const harvestTree = (tree = {}, forest = {}, ctx = {}) => {
+  const nowIso = new Date().toISOString();
+  const cycle = tree.cycle || {};
+  let remain = Number(tree.waterCount) || 0;
+  if (remain < TREE_COMPLETE_WATERS) return null;
+
+  const garden = [...(tree.garden || [])];
+  let gardenCount = Number(tree.gardenCount) || 0;
+  let gardens = 0;
+  while (remain >= TREE_COMPLETE_WATERS) {
+    garden.push({ plantedAt: gardens === 0 ? (tree.plantedAt || nowIso) : nowIso, completedAt: nowIso, waters: TREE_COMPLETE_WATERS });
+    gardenCount += 1; gardens += 1;
+    remain = Math.round((remain - TREE_COMPLETE_WATERS) * 10) / 10;
+  }
+
+  const startedAt = cycle.startedAt || tree.plantedAt;
+  const durationDays = startedAt ? Math.max(1, Math.round((new Date(nowIso) - new Date(startedAt)) / 86400000)) : 0;
+  const friend = determineForestFriend({
+    gardenCountAfter: gardenCount,
+    worstWilt: cycle.worstWilt || 'healthy',
+    vacationWater: Number(cycle.vacationWater) || 0,
+    auto: Number(cycle.auto) || 0, gift: Number(cycle.gift) || 0, box: Number(cycle.box) || 0,
+    durationDays,
+    attitudeAvg: ctx.attitudeAvg ?? null,
+    // 🆕 시작 층수를 모르는 주기(첫 나무)는 상승폭 0으로 본다 — 예전엔 0층에서 시작한 것으로
+    //    계산돼, 탑이 20층만 넘으면 첫 수확이 전부 '도약매 하이(영웅)'로 나왔다.
+    floorDelta: cycle.startFloor === undefined || cycle.startFloor === null
+      ? 0
+      : (Number(ctx.currentFloor) || 0) - (Number(cycle.startFloor) || 0),
+    testCount: Number(ctx.testCount) || 0,
+    calcErrorRatio: ctx.calcErrorRatio ?? null,
+  });
+
+  // 도감에 추가 (중복이면 홀로그램으로 승급 — 손해가 아니라 업그레이드)
+  const friends = [...(forest.friends || [])];
+  const idx = friends.findIndex(f => f.id === friend.id);
+  let isNew = false, becameHolo = false;
+  if (idx >= 0) {
+    const dup = (Number(friends[idx].dupCount) || 0) + 1;
+    becameHolo = !friends[idx].holo;
+    friends[idx] = { ...friends[idx], dupCount: dup, holo: true };
+  } else {
+    isNew = true;
+    friends.push({ id: friend.id, gotAt: nowIso, fromGarden: gardenCount, nickname: '', holo: false, dupCount: 0 });
+  }
+
+  // 도감 완성 보너스
+  const complete = FOREST_FRIENDS.every(f => friends.some(x => x.id === f.id));
+  const setBonusNow = complete && !forest.setCompleteBonusGiven;
+  const floorBonus = gardens * TREE_COMPLETE_FLOOR_BONUS + (setBonusNow ? FOREST_SET_BONUS_FLOORS : 0);
+
+  return {
+    tree: {
+      ...tree,
+      plantedAt: nowIso,
+      waterCount: remain,
+      lastWateredAt: remain > 0 ? nowIso : null,
+      garden: garden.slice(-20),
+      gardenCount,
+      forcedWilt: false,
+      // 새 주기 시작 — 시작 시점 층수를 기록해 다음 수확 때 상승폭 판정에 사용
+      cycle: { auto: 0, gift: 0, box: 0, worstWilt: 'healthy', vacationWater: 0, startedAt: nowIso, startFloor: Number(ctx.currentFloor) || 0 },
+    },
+    forest: { ...forest, friends, ...(setBonusNow ? { setCompleteBonusGiven: true } : {}) },
+    friend, isNew, becameHolo, gardens, floorBonus, setBonusNow, durationDays,
+  };
+};
+
 function getTreeState(student) {
   const tree = student?.tower?.tree || { plantedAt: null, waterCount: 0, lastWateredAt: null, gardenCount: 0, lastAttitudeAvg: null };
   const waters = tree.waterCount || 0;
@@ -206,10 +486,13 @@ function getTreeState(student) {
       break;
     }
   }
-  // 시들기 상태 결정 (마지막 물 준 날짜 기준)
+  // 시들기 상태 결정 (마지막 물 준 날짜 기준) — 🆕 방학 기간은 경과일에서 제외해 시들지 않게 함
   const now = new Date();
   const last = tree.lastWateredAt ? new Date(tree.lastWateredAt) : null;
-  const daysSince = last ? Math.floor((now - last) / 86400000) : 0;
+  const rawDaysSince = last ? Math.floor((now - last) / 86400000) : 0;
+  // 🆕 수호자(숲 친구) 배치 시 시듦 2일 유예
+  const guardianGrace = student?.tower?.forest?.guardianId ? 2 : 0;
+  const daysSince = last ? Math.max(0, rawDaysSince - countVacationDaysBetween(last, now) - guardianGrace) : 0;
   let wiltState = 'healthy';
   if (!last) wiltState = 'seed';
   else if (daysSince >= 7) wiltState = 'dying';
@@ -270,6 +553,7 @@ const ALL_REWARD_OPTIONS = Object.values(MILESTONE_REWARDS); // 70+ 선택용
 // 🆕 ========== 🎫 보유 면제권(숙제/재시험) 지급 조건 — 강화 정책 ==========
 //   기존: 10층마다 1장 · 보유 무제한 · 상점 20P/25P · 영주 등극마다 각 +1(반복 수령 가능)
 //   강화: 30층마다 1장 · 각 2장 상한 · 상점 50P/60P · 영주 보너스 30일 1회 & 숙제만 +1
+//   2026-10-30: 상점 교환·영주 보너스 지급 모두 중단 — 면제권은 탑 층수 도달로만 (원장 결정)
 // 🆕 ========== 🔄 앱 새로고침(캐시 초기화) 버튼 ==========
 //   학생·학부모가 옛 버전 화면에 갇히는 것을 스스로 해결할 수 있게 하는 버튼.
 //   서비스워커 등록 해제 + 캐시 삭제 + 강제 새로고침을 한 번에 수행한다.
@@ -332,7 +616,17 @@ const MONTHLY_USE_LIMITS = {
   retest:            { limit: 1, label: '재시험 면제권' },
   passEase:          { limit: 1, label: '일일테스트 통과 완화권' }, // 🆕 월 1회
 };
-const monthKey = (d) => (d ? new Date(d) : new Date()).toISOString().slice(0, 7); // 'YYYY-MM'
+// 🇰🇷 ========== 한국 시간(KST) 날짜 도우미 ==========
+//   toISOString()은 UTC 기준이라 한국의 자정~오전 9시 활동이 '전날'로 기록된다.
+//   "오늘이 며칠/몇 월인가"는 반드시 이 함수로 구한다.
+//   (저장용 타임스탬프 createdAt/requestedAt 등은 국제 표준 그대로 toISOString 유지)
+const kstDateStr = (d = new Date()) => {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt.getTime())) return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  return dt.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }); // 'sv-SE' → YYYY-MM-DD
+};
+const kstMonthStr = (d = new Date()) => kstDateStr(d).slice(0, 7);
+const monthKey = (d) => kstMonthStr(d ? new Date(d) : new Date()); // 'YYYY-MM'
 // 이번 달 사용 횟수 — 탑 보상(rewards.usedAt) + 보유면제권 신청(ticketRequests.requestedAt) 양쪽 집계.
 // 거절(denied/cancelled)된 건은 사용으로 세지 않는다.
 const countMonthlyUses = (student, kind, ym = monthKey()) => {
@@ -348,6 +642,7 @@ const countMonthlyUses = (student, kind, ym = monthKey()) => {
   });
   (t.ticketRequests || []).forEach(r => {
     if (r.status === 'denied' || r.status === 'cancelled') return;
+    if (r.viaReward || r.gift) return; // 수업체크: 탑 보상 경유(위 rewards에서 이미 셈) · 선생님 선물(한도 제외)
     if (!r.requestedAt || monthKey(r.requestedAt) !== ym) return;
     if ((isHw && r.type === 'homework') || (isRt && r.type === 'retest') || (isPe && r.type === 'pass-ease')) n++;
   });
@@ -360,21 +655,220 @@ const getMonthlyLimitInfo = (student, kind) => {
   return { ...cfg, used, remaining: Math.max(0, cfg.limit - used), exceeded: used >= cfg.limit };
 };
 
+// 🔁 ========== 오답 정복 (반복 재시험) ==========
+//   설계 원칙: 1회차(원시험) 오답은 '저장하지 않고' 시험 기록에서 매번 파생한다.
+//   재시험 결과만 보고서의 conquests[]에 쌓으므로 같은 사실이 두 곳에 존재하지 않는다.
+//   (면제권·나무에서 겪은 다중 채널 불일치 사고를 구조적으로 차단)
+//   보고서는 선생님만 쓰는 문서라 학생 기기의 stale 저장 문제도 없다.
+const CONQUEST_TEST_TYPES = ['일일테스트', '주간테스트', '월말테스트'];
+const CONQUEST_STREAK_TO_WIN = 2;  // 연속 2회 정답 → 정복 (찍어서 맞힌 것 배제)
+const CONQUEST_VERIFY_DAYS = 7;    // 정복 후 7일 뒤 확인 문제 (에빙하우스)
+
+// 날짜 문자열 + n일 (한국 날짜 기준, 정오 고정이라 경계 안전)
+const addDaysStr = (dateStr, n) => kstDateStr(new Date(dateStr + 'T03:00:00Z').getTime() + n * 86400000);
+// 카드 식별자 — 원시험 날짜 · 시험 순번 · 시험 종류 · 문제 번호로 결정적으로 생성
+const conquestKey = (date, testIdx, testType, no) => `${date}|${testIdx}|${testType}|${no}`;
+
+// 한 세션의 시험 목록 (본 시험 + 추가 시험) — 층수 계산과 같은 규칙
+const sessionTests = (s) => [
+  ...(s.testType ? [{ testType: s.testType, customTestName: s.customTestName, testAnswers: s.testAnswers, testErrorTypes: s.testErrorTypes, testScope: s.testScope }] : []),
+  ...(s.tests || []),
+];
+
+// 원시험에서 오답 문제를 뽑아낸다 (1회차 — 저장 없이 파생)
+function extractConquestSeeds(reportData) {
+  const out = [];
+  (reportData?.sessions || []).forEach(s => {
+    if (!s?.date) return;
+    sessionTests(s).forEach((t, testIdx) => {
+      if (!CONQUEST_TEST_TYPES.includes(t.testType)) return;
+      (t.testAnswers || []).forEach((a, i) => {
+        if (a !== false) return; // 오답만
+        out.push({
+          key: conquestKey(s.date, testIdx, t.testType, i + 1),
+          date: s.date,
+          testType: t.testType,
+          testName: t.customTestName || t.testType,
+          scope: t.testScope || '',
+          no: i + 1,
+          firstErrorType: (t.testErrorTypes || [])[i] || '',
+        });
+      });
+    });
+  });
+  return out;
+}
+
+// 시도 이력 → 현재 상태 판정
+function computeConquestStatus(attempts, today = kstDateStr()) {
+  let streak = 0;
+  for (let i = attempts.length - 1; i >= 0; i--) {
+    if (attempts[i].result === 'right') streak++; else break;
+  }
+  // 과거에 한 번이라도 정복선에 도달한 적이 있는가 (재발 판정용)
+  let everConquered = false, run = 0;
+  attempts.forEach(a => {
+    if (a.result === 'right') { run++; if (run >= CONQUEST_STREAK_TO_WIN) everConquered = true; }
+    else run = 0;
+  });
+  if (streak < CONQUEST_STREAK_TO_WIN) {
+    return { status: 'open', streak, everConquered, relapsed: everConquered };
+  }
+  const idx = attempts.length - streak + (CONQUEST_STREAK_TO_WIN - 1);
+  const conqueredAt = attempts[idx]?.date || attempts[attempts.length - 1].date;
+  const verifyDueDate = addDaysStr(conqueredAt, CONQUEST_VERIFY_DAYS);
+  const verified = attempts.some(a => a.date > conqueredAt); // 정복 이후 재확인 시도가 있었나
+  const status = (!verified && today >= verifyDueDate) ? 'verify' : 'conquered';
+  return { status, streak, conqueredAt, verifyDueDate, verified, everConquered: true, relapsed: false };
+}
+
+// 파생 오답 + 저장된 재시험 이력을 합쳐 '정복 카드' 목록을 만든다
+function buildConquestCards(reportData, today = kstDateStr()) {
+  const stored = new Map((reportData?.conquests || []).map(c => [c.key, c]));
+  return extractConquestSeeds(reportData).map(seed => {
+    const rec = stored.get(seed.key);
+    const attempts = [
+      { round: 1, date: seed.date, result: 'wrong', errorType: seed.firstErrorType },
+      ...((rec?.attempts || []).map((a, i) => ({ ...a, round: i + 2 }))),
+    ];
+    const st = computeConquestStatus(attempts, today);
+    const lastWrong = [...attempts].reverse().find(a => a.result === 'wrong');
+    return {
+      ...seed,
+      attempts,
+      rounds: attempts.length,
+      currentErrorType: lastWrong?.errorType || seed.firstErrorType || '',
+      // 🆕 오늘 채점한 결과 (목록에서 바로 채점할 때 현재값으로 쓴다)
+      todayResult: attempts.find(a => a.round > 1 && a.date === today)?.result || '',
+      note: rec?.note || '',
+      ...st,
+    };
+  });
+}
+
+// 재시험 결과를 conquests[]에 반영한 새 배열 반환 (보고서에 저장할 값)
+function appendConquestAttempts(reportData, results, date = kstDateStr()) {
+  const list = [...(reportData?.conquests || [])];
+  const byKey = new Map(list.map((c, i) => [c.key, i]));
+  results.forEach(({ key, result, errorType }) => {
+    if (!key || (result !== 'right' && result !== 'wrong')) return;
+    const attempt = { date, result, ...(result === 'wrong' && errorType ? { errorType } : {}) };
+    const idx = byKey.get(key);
+    if (idx === undefined) {
+      list.push({ key, attempts: [attempt] });
+      byKey.set(key, list.length - 1);
+    } else {
+      const prev = list[idx].attempts || [];
+      // 🆕 같은 날 다시 채점하면 덧붙이지 않고 그날 기록을 고친다.
+      //    (예전엔 매번 새 시도로 쌓여, 하루에 두 번 O를 누르면 '연속 2회 정답'으로
+      //     잘못 정복 처리될 수 있었다. 한 문제는 하루에 한 번만 푼다.)
+      const sameDay = prev.findIndex(a => a.date === date);
+      list[idx] = {
+        ...list[idx],
+        attempts: sameDay >= 0 ? prev.map((a, i) => (i === sameDay ? attempt : a)) : [...prev, attempt],
+      };
+    }
+  });
+  return list;
+}
+
+// 기간 통계 (주간·월간 리포트가 이 함수 하나만 쓰면 됨)
+function conquestStats(cards, fromDate, toDate) {
+  const inRange = (d) => !!d && d >= fromDate && d <= toDate;
+  let newWrong = 0, conquered = 0, retestSolved = 0, roundsSum = 0, roundsCnt = 0;
+  const byErrorType = {}, byUnit = {};
+  cards.forEach(c => {
+    if (inRange(c.date)) {
+      newWrong++;
+      const et = c.firstErrorType || '기타';
+      byErrorType[et] = (byErrorType[et] || 0) + 1;
+      const u = c.scope || '기타';
+      byUnit[u] = byUnit[u] || { total: 0, done: 0 };
+      byUnit[u].total++;
+    }
+    if (inRange(c.conqueredAt)) {
+      conquered++; roundsSum += c.rounds; roundsCnt++;
+      const u = c.scope || '기타';
+      byUnit[u] = byUnit[u] || { total: 0, done: 0 };
+      byUnit[u].done++;
+    }
+    c.attempts.forEach(a => { if (a.round > 1 && inRange(a.date)) retestSolved++; });
+  });
+  const open = cards.filter(c => c.status === 'open').length;
+  const relapsed = cards.filter(c => c.relapsed).length;
+  const totalConquered = cards.filter(c => c.status === 'conquered' || c.status === 'verify').length;
+  return {
+    newWrong, conquered, retestSolved, open, relapsed,
+    totalCards: cards.length, totalConquered,
+    conquestRate: cards.length ? Math.round((totalConquered / cards.length) * 100) : null,
+    avgRounds: roundsCnt ? Math.round((roundsSum / roundsCnt) * 10) / 10 : null,
+    byErrorType, byUnit,
+  };
+}
+
+// 📚 ========== 학습 보고서 공용 캐시 ==========
+//   문제: 여섯 화면이 각자 전 학생 보고서를 반복해서 읽는다. 보고서가 학생당 평균 160KB로 커져
+//         전 학생 1회 로드가 6.4MB인데, 반별 대시보드는 이를 30초마다 다시 읽고 있었다(시간당 768MB).
+//   해법: 메모리 캐시(TTL) + 병렬 로드를 공용화해, 짧은 시간 안의 중복 읽기를 없앤다.
+//         저장 직후에는 invalidateReport(이름)로 그 학생만 무효화해 최신성을 지킨다.
+const __reportCache = new Map(); // name -> { data, at }
+const REPORT_CACHE_TTL_MS = 90 * 1000;
+const invalidateReport = (name) => { if (name) __reportCache.delete(name); else __reportCache.clear(); };
+// 어디서든 보고서가 저장되면 그 학생 캐시를 즉시 버린다 (main.jsx의 window.storage.set이 알려 줌)
+if (typeof window !== 'undefined' && !window.__paranReportInvalidatorOn) {
+  window.__paranReportInvalidatorOn = true;
+  window.addEventListener('paran:reportSaved', (e) => { if (e?.detail) invalidateReport(e.detail); });
+}
+
+async function fetchStudentReport(name, { force = false } = {}) {
+  if (!name) return null;
+  const hit = __reportCache.get(name);
+  if (!force && hit && Date.now() - hit.at < REPORT_CACHE_TTL_MS) return hit.data;
+  let rd = null;
+  try {
+    if (typeof window !== 'undefined' && window.storage) {
+      const r = await window.storage.get(`paran:report:${name}`, true);
+      if (r?.value) rd = JSON.parse(r.value);
+      if (!rd) { const r2 = await window.storage.get(`report:${name}`, true); if (r2?.value) rd = JSON.parse(r2.value); }
+    }
+  } catch (e) { console.log('보고서 로드 오류:', name, e?.message || e); }
+  if (!rd) {
+    try {
+      const s = localStorage.getItem(`paran:report:${name}`) || localStorage.getItem(`report:${name}`);
+      if (s) rd = JSON.parse(s);
+    } catch (e) {}
+  }
+  __reportCache.set(name, { data: rd, at: Date.now() });
+  return rd;
+}
+
+// 여러 학생을 병렬로 읽는다 (동시 8개) — 41명 순차 로드의 대기 시간을 크게 줄인다
+async function fetchReportsFor(names, { force = false, concurrency = 8, onProgress } = {}) {
+  const list = [...new Set((names || []).filter(Boolean))];
+  const out = {};
+  let done = 0;
+  const queue = [...list];
+  const worker = async () => {
+    while (queue.length) {
+      const n = queue.shift();
+      out[n] = await fetchStudentReport(n, { force });
+      done++;
+      if (onProgress) onProgress(done, list.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) || 1 }, worker));
+  return out;
+}
+
 // 🆕 ========== 🎁 포인트 보상 상점 (단일 정의) ==========
 //   ⚠️ 이 배열 하나만 고치면 학생 화면·선생님 화면·안내 문서에 모두 반영된다.
 //      (예전에는 3곳에 따로 하드코딩돼 가격이 서로 어긋나 있었음)
 //   구성 방침(원장 결정): 문구류 대신 '학습 특권'과 '명예·인정' 중심 — 비용 0원이면서
 //   중학생 동기부여 효과가 큼. 5P부터 시작해 현재 포인트로도 바로 쓸 수 있게 배치.
-const REWARD_SHOP_ITEMS = [
-  { name: '🪑 자리 선택권',      cost: 5,  desc: '하루 동안 원하는 자리에 앉기' },
-  { name: '📱 학부모 칭찬 문자',  cost: 10, desc: '부모님께 선생님 칭찬 메시지 발송' },
-  { name: '🎵 음악 자습권',      cost: 15, desc: '자습 시간에 음악 들으며 공부' },
-  { name: '🏆 명예의 전당 등재',  cost: 20, desc: '학원 게시판에 이름 등재' },
-  { name: '📝 일일테스트 통과 완화권', cost: 25, desc: '일일테스트 통과 기준 완화 (틀린 문제 5개 → 6개, 1회)' },
-  { name: '☕ 휴식 +5분',        cost: 30, desc: '쉬는 시간 5분 추가' },
-  { name: '🎯 숙제 면제권',      cost: 50, desc: '숙제 1회 면제 (월 2회 한도)' },
-  { name: '🛡️ 재시험 면제권',    cost: 60, desc: '재시험 1회 면제 (월 1회 한도)' },
-];
+//   🆕 2026-10-30 원장 결정: 보상 상점 폐지 — 품목 전부 삭제. 혜택(면제권 등)은 오직 몰입의 탑 층수
+//      도달(TICKET_MILESTONE_FLOORS·MILESTONE_REWARDS)로만 받는다. 선생님 수동 포인트 지급은 그대로
+//      유지되며, 포인트는 층수(1P = 1층)로만 쓰인다. 배열이 비면 상점 화면·문서 섹션은 모두 숨겨진다.
+const REWARD_SHOP_ITEMS = [];
 
 // 🆕 ========== 🏰 탑 층수 차감 사유 프리셋 ==========
 //   선생님이 숙제 미제출·부분 미제출·태도 등으로 즉시 차감할 때 쓰는 표준 사유.
@@ -395,7 +889,22 @@ const DEDUCT_AMOUNTS = [0.5, 1, 2, 3, 5, 10];
 //   원장 방침: 이 날짜(수업일 기준) 이후에 형성된 벌칙만 유효 — 그 이전 것은
 //   생성하지도, 승인 대기·학생·학부모 화면에 표시하지도 않는다.
 const PENALTY_START_DATE = '2026-07-20';
+// 🆕 통과 미적용 (2026-11-06) — 보고서의 passNotAppliedFrom(YYYY-MM-DD) 이후 날짜 시험은 통과/재시험 판정을 하지 않는다.
+//    몰입의 탑에서 통과 보상(+)과 미통과 차감(−)·연속 미통과 벌칙이 모두 빠진다. 시작일 이전 시험은 그대로 계산(소급 없음).
+const isPassNotApplied = (reportData, date) => {
+  const from = reportData?.passNotAppliedFrom;
+  return !!from && !!date && String(date) >= String(from);
+};
 const isPenaltyActive = (p) => !!p && (p.sessionDate || '') >= PENALTY_START_DATE;
+
+// 🆕 회차 '숙제 면제' 사유 구분 — 만점 자동 / 선생님 수동 / 면제권 승인(승인 코드가 '…면제권 승인…'을 적음)
+//    사유가 없는 옛 데이터는 자동 면제로 본다 (만점이 아니게 되면 해제 대상)
+const HW_EXEMPT_AUTO_REASON = '🏆 만점 자동 면제';
+const HW_EXEMPT_MANUAL_REASON = '✋ 선생님 수동 면제';
+const isAutoHomeworkExempt = (session) => {
+  const r = String(session?.homeworkExemptReason || '');
+  return !r || r === HW_EXEMPT_AUTO_REASON || (session?._autoExempt === true && !/면제권/.test(r) && r !== HW_EXEMPT_MANUAL_REASON);
+};
 
 const TICKET_MILESTONE_FLOORS = [30, 60, 90]; // 보유 면제권을 주는 층 (30층 단위)
 const TICKET_CAP = 2;                          // 종류별 최대 보유 장수
@@ -407,22 +916,165 @@ const addTicketCapped = (tickets, kind) => {
 };
 const isTicketFull = (tickets, kind) => (Number(tickets?.[kind]) || 0) >= TICKET_CAP;
 
+
+// 🎫 ========== 수업체크 면제권 사용 정산 ==========
+//   수업체크 앱은 tower.lessonCheckExemptions 에 '사용 기록'만 남긴다. 실제 차감은 여기서, 기존 면제권 절차와 같은 방식으로 한다.
+//   · 숙제: 보유 면제권(tickets.homework)이 있으면 1장 차감, 없으면 탑 보상 '숙제 면제권'을 사용 처리(층수 차감)
+//           + 승인된 신청(ticketRequests)을 남겨 그 날짜 숙제 벌점이 면제되게 한다
+//   · 오답노트: 탑 보상 '오답노트 작성 면제권'을 사용 처리(층수 차감)
+//   한 번 정산한 기록은 tower.lessonCheckSettled 에 남겨 두 번 차감하지 않는다 (ticketRequests id 로도 이중 확인).
+function settleLessonCheckExemptions(students) {
+  let changed = false; const notes = [];
+  const list = (students || []).map(s => {
+    const tw = s?.tower; const uses = tw?.lessonCheckExemptions;
+    if (!tw || !uses || typeof uses !== 'object') return s;
+    const settled = { ...(tw.lessonCheckSettled || {}) };
+    const open = Object.values(uses).filter(u => u && u.id && !settled[u.id]).sort((a, b) => String(a.usedAt).localeCompare(String(b.usedAt)));
+    if (!open.length) return s;
+    let tickets = { ...(tw.tickets || {}) };
+    let requests = [...(tw.ticketRequests || [])];
+    let rewards = [...(tw.rewards || [])];
+    let ledger = [...(tw.usedMilestones || [])];
+    const now = new Date().toISOString();
+    const useReward = (type, u) => {
+      const i = rewards.findIndex(r => r && r.type === type && r.status === 'available');
+      if (i < 0) return null;
+      const r = rewards[i];
+      rewards[i] = { ...r, status: 'used', usedAt: u.usedAt || now, usedSessionDate: /^\d{4}-\d{2}-\d{2}$/.test(u.date) ? u.date : (u.lessonDate || ''), usedVia: 'lessonCheck' };
+      const entry = { m: r.earnedFromMilestone, floorCost: Number(r.floorCost) || 0, usedAt: u.usedAt || now, typeName: r.typeName || '' };
+      const ex = ledger.find(x => x.m === r.earnedFromMilestone);
+      ledger = !ex ? [...ledger, entry] : ex.revokedAt ? ledger.map(x => (x.m === r.earnedFromMilestone ? entry : x)) : ledger;
+      return r;
+    };
+    open.forEach(u => {
+      const sessionDate = /^\d{4}-\d{2}-\d{2}$/.test(u.date) ? u.date : (u.lessonDate || kstDateStr());
+      let via = 'none';
+      if (u.gift) {
+        // 🎁 선생님 선물 — 학생 면제권을 차감하지 않고, 그 날짜 숙제 벌점만 면제한다
+        via = 'gift';
+        if (u.type === 'homework' && !requests.some(r => r.id === u.id)) {
+          requests.push({ id: u.id, type: 'homework', sessionDate, reason: `🎁 선생님 선물 면제권 — ${u.reason || ''}${u.by ? ` · ${u.by}` : ''}`, status: 'approved', requestedAt: u.usedAt || now, resolvedAt: now, source: 'lessonCheck', gift: true, studentId: s.id, studentName: s.name });
+        }
+      } else if (u.type === 'homework') {
+        if (requests.some(r => r.id === u.id)) via = 'ticket'; // 이미 반영돼 있음 (정산 표식만 빠진 경우)
+        else if ((Number(tickets.homework) || 0) > 0) { tickets = { ...tickets, homework: (Number(tickets.homework) || 0) - 1 }; via = 'ticket'; }
+        else { const r = useReward('homework-exempt', u); if (r) via = `reward:${r.earnedFromMilestone}`; }
+        if (via !== 'none' && !requests.some(r => r.id === u.id)) {
+          requests.push({ id: u.id, type: 'homework', sessionDate, reason: `수업체크에서 사용${u.partial ? ' (일부 과제 면제)' : ''}${u.by ? ` · ${u.by}` : ''}`, status: 'approved', requestedAt: u.usedAt || now, resolvedAt: now, source: 'lessonCheck', ...(via.startsWith('reward') ? { viaReward: true } : {}), studentId: s.id, studentName: s.name });
+        }
+      } else if (u.type === 'wrongnote') {
+        const r = useReward('wrongnote-exempt', u); if (r) via = `reward:${r.earnedFromMilestone}`;
+      }
+      settled[u.id] = { at: now, via };
+      notes.push(`${s.name} ${u.type === 'homework' ? '숙제' : '오답노트'} 면제권 ${u.date} → ${via}`);
+    });
+    changed = true;
+    return { ...s, tower: { ...tw, tickets, ticketRequests: requests, rewards, usedMilestones: ledger, lessonCheckSettled: settled } };
+  });
+  return { list, changed, notes };
+}
+
+// 📅 몰입의 탑 — 층수 변화 일지 (학생 화면). calculateTowerFloor의 events를 날짜별로 묶어 보여 준다.
+//    학생이 '오늘 왜 올랐는지 / 왜 내렸는지'를 바로 알고 다음 행동을 고르도록 하는 것이 목적.
+function TowerChangeLog({ events }) {
+  const [open, setOpen] = React.useState(false);
+  const [showAll, setShowAll] = React.useState(false);
+  const days = React.useMemo(() => {
+    const m = new Map();
+    (events || []).forEach(e => {
+      if (!e?.date) return;
+      if (!m.has(e.date)) m.set(e.date, { date: e.date, net: 0, items: [] });
+      const d = m.get(e.date); d.net += e.amount; d.items.push(e);
+    });
+    return [...m.values()].sort((a, b) => b.date.localeCompare(a.date));
+  }, [events]);
+  if (!days.length) return null;
+  const fmt = (n) => `${n > 0 ? '+' : ''}${Math.round(n * 10) / 10}`;
+  const today = kstDateStr();
+  const latest = days[0];
+  const shown = showAll ? days : days.slice(0, 7);
+  const dayLabel = (d) => d === today ? '오늘' : `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  return (
+    <div className="mb-2 rounded-lg bg-white/10 border border-white/15 overflow-hidden">
+      <button type="button" onClick={() => setOpen(v => !v)} className="w-full flex items-center justify-between px-2.5 py-2 text-left">
+        <span className="text-[11px] text-indigo-100 font-bold">📅 층수 변화 일지</span>
+        <span className="flex items-center gap-2 text-[11px]">
+          <span className={`font-bold ${latest.net >= 0 ? 'text-green-300' : 'text-red-300'}`}>{dayLabel(latest.date)} {fmt(latest.net)}층</span>
+          <span className="text-indigo-300">{open ? '▲' : '▼'}</span>
+        </span>
+      </button>
+      {open && (
+        <div className="px-2.5 pb-2 space-y-1.5">
+          {shown.map(d => (
+            <div key={d.date} className="bg-black/20 rounded-md px-2 py-1.5">
+              <div className="flex items-center justify-between text-[11px] mb-0.5">
+                <span className="text-indigo-200 font-bold">{dayLabel(d.date)} <span className="font-normal text-indigo-300">{d.date}</span></span>
+                <span className={`font-bold ${d.net > 0 ? 'text-green-300' : d.net < 0 ? 'text-red-300' : 'text-indigo-300'}`}>{fmt(d.net)}층</span>
+              </div>
+              {d.items.map((e, i) => (
+                <div key={i} className="flex items-start justify-between gap-2 text-[10.5px] leading-snug">
+                  <span className="text-indigo-100">{e.amount > 0 ? '▲' : '▼'} {e.reason}</span>
+                  <span className={`shrink-0 ${e.amount > 0 ? 'text-green-300' : 'text-red-300'}`}>{fmt(e.amount)}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+          {days.length > 7 && (
+            <button type="button" onClick={() => setShowAll(v => !v)} className="w-full text-[10.5px] text-indigo-300 underline py-0.5">
+              {showAll ? '최근 7일만 보기' : `이전 기록 ${days.length - 7}일 더 보기`}
+            </button>
+          )}
+          <p className="text-[10px] text-indigo-300/80 pt-1">🏰 시험 통과·숙제 완료·좋은 태도·자습·질문·미스터리 박스·나무 수확이 층수를 올리고, 미통과·숙제 미완료·태도 저하·보상 사용이 층수를 내립니다.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ========== 🏰 몰입의 탑 — 층수 계산 함수 (v2) ==========
 function calculateTowerFloor(reportData, student = {}) {
-  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, baselineAdjustment: 0 };
+  const bd = { test: 0, checking: 0, exam: 0, homework: 0, attitude: 0, studyTime: 0, combo: 0, defense: 0, manualPoints: 0, participation: 0, grit: 0, rewardSpent: 0, mysteryBonus: 0, treeBonus: 0, lessonBonus: 0, baselineAdjustment: 0 };
   // 🆕 사용한 마일스톤 보상의 층수 차감 (음수)
   //    rewards 배열의 used + 내구 원장(usedMilestones) 합집합 기준 — 마일스톤별 1회 차감.
   //    (stale 저장으로 rewards가 유실·재발급돼도 usedMilestones 원장이 차감을 보존)
-  const usedRewards = (student.tower?.rewards || []).filter(r => r.status === 'used');
+  //    🆕 단, 원장이 '거절(되돌리기)'한 사용은 제외한다. 사용 기록은 유실 방지를 위해
+  //       배열에서 지우지 않고 revokedAt 표식만 남기므로, 차감 계산에서 걸러 준다.
+  //       (예전엔 배열에서 지웠는데, 병합이 union이라 다른 기기 저장 한 번에 되살아났다)
+  const revokedMs = new Set(
+    (student.tower?.usedMilestones || []).filter(u => u && u.revokedAt).map(u => u.m)
+  );
+  const usedRewards = (student.tower?.rewards || [])
+    .filter(r => r.status === 'used' && !r.restoredAt && !revokedMs.has(r.earnedFromMilestone));
   const usedByMilestone = new Map();
   usedRewards.forEach(r => { if (!usedByMilestone.has(r.earnedFromMilestone)) usedByMilestone.set(r.earnedFromMilestone, Number(r.floorCost) || 0); });
-  (student.tower?.usedMilestones || []).forEach(u => { if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0); });
+  (student.tower?.usedMilestones || []).forEach(u => {
+    if (u?.revokedAt) return; // 되돌린 사용은 차감하지 않음
+    if (!usedByMilestone.has(u.m)) usedByMilestone.set(u.m, Number(u.floorCost) || 0);
+  });
   bd.rewardSpent = -[...usedByMilestone.values()].reduce((sum, c) => sum + c, 0);
   // 🆕 미스터리 박스 누적 층수 보너스
   bd.mysteryBonus = Number(student.tower?.mysteryBonus) || 0;
+  // 🆕 몰입의 나무 완성(100회) 누적 층수 보너스 — 정원 1그루당 +5층
+  bd.treeBonus = Number(student.tower?.treeBonus) || 0;
+  // 🆕 수업체크 앱 — 질문·설명발표 1회당 +0.3층 (수업체크가 학생 문서 tower.lessonCheckBonus에 합산 기록)
+  bd.lessonBonus = Number(student.tower?.lessonCheckBonus) || 0;
   // 🆕 시스템 baseline 조정 (음수) — 이전 revert 스크립트로 설정된 기준선, 학생에게 안 보임
   bd.baselineAdjustment = Number(student.tower?.baselineAdjustment) || 0;
-  const result = { floor: 0, breakdown: bd, defenseStatus: 'safe', lastDefenseDate: null, defenseStreak: 0, milestones: [], unclaimedMilestones: [] };
+  // 🆕 층수 변화 일지 — 학생에게 '왜 올랐고 왜 내렸는지'를 날짜별로 보여 주기 위한 항목 로그
+  //    [{ date:'YYYY-MM-DD', amount:+0.5, reason:'일일테스트 통과', cat:'test' }]
+  const events = [];
+  const log = (date, amount, reason, cat) => { if (date && amount) events.push({ date: String(date).slice(0, 10), amount, reason, cat }); };
+  usedRewards.forEach(r => log(r.usedAt || r.usedSessionDate, -(Number(r.floorCost) || 0), `${r.name || MONTHLY_USE_LIMITS[r.type]?.label || r.type || '보상'} 사용 (${r.earnedFromMilestone}층 보상)`, 'reward'));
+  (student.tower?.pointHistory || []).forEach(h => log(h.date, Number(h.amount) || 0, h.reason || '선생님 포인트', 'manual'));
+  (student.tower?.bonusLog || []).forEach(h => log(h.date, Number(h.amount) || 0, h.reason || '보너스', h.cat || 'bonus'));
+  // 수업체크 질문·설명발표 보너스 — 수업체크 앱이 날짜별로 남긴 맵 { 'YYYY-MM-DD': { floors, question, explain } }
+  Object.entries(student.tower?.lessonCheckBonusByDate || {}).forEach(([d, v]) => {
+    const f = Number(typeof v === 'object' ? v.floors : v) || 0;
+    if (!f) return;
+    const q = Number(v?.question) || 0, x = Number(v?.explain) || 0;
+    log(d, f, `수업체크 — 질문 ${q}회${x ? ` · 설명·발표 ${x}회` : ''} (+0.3층/회)`, 'lesson');
+  });
+  const result = { floor: 0, breakdown: bd, defenseStatus: 'safe', lastDefenseDate: null, defenseStreak: 0, milestones: [], unclaimedMilestones: [], events };
   if (!reportData?.sessions || reportData.sessions.length === 0) {
     // 숙제+수동 포인트는 세션 없어도 계산
     const hw = student.homework || [];
@@ -430,7 +1082,10 @@ function calculateTowerFloor(reportData, student = {}) {
     const recentHw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7*86400000));
     if (recentHw.length >= 2 && recentHw.every(h => h.completed)) bd.homework += 1;
     bd.manualPoints = student.tower?.manualPoints || 0;
-    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints) * 2) / 2);
+    // 🆕 세션이 없어도 박스 보너스·보상 사용 차감·기준선 조정은 본 계산과 같은 규칙으로 반영
+    //    (예전엔 셋을 빼먹어, 보고서가 비어 있는 학생의 층수가 화면마다 달랐다)
+    result.floor = Math.max(0, Math.round((bd.homework + bd.manualPoints + bd.treeBonus + bd.mysteryBonus + bd.lessonBonus + bd.rewardSpent + bd.baselineAdjustment) * 2) / 2);
+    result.milestones = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].filter(m => result.floor >= m);
     return result;
   }
 
@@ -456,6 +1111,11 @@ function calculateTowerFloor(reportData, student = {}) {
   const approvedTickets = (student.tower?.ticketRequests || []).filter(r => r.status === 'approved');
   const homeworkExemptDates = new Set(approvedTickets.filter(r => r.type === 'homework').map(r => r.sessionDate));
   const retestExemptDates = new Set(approvedTickets.filter(r => r.type === 'retest').map(r => r.sessionDate));
+  // 🆕 보고서 세션에 직접 찍힌 숙제 면제(homeworkExempt)도 인정 — 탑 보상(마일스톤) 숙제 면제권은
+  //    승인 시 세션에만 표시되고 ticketRequests엔 남지 않아, 재시험(testExempt)과 달리 숙제 벌점이
+  //    그대로 깎이고 있었다. 재시험과 같은 규칙으로 맞춘다.
+  //    ※ 만점 자동 면제(상장)와 같은 플래그를 쓰므로, 사유에 '면제권'이 적힌 회차만 인정한다.
+  (reportData.sessions || []).forEach(s => { if (s?.homeworkExempt === true && s.date && /면제권/.test(String(s.homeworkExemptReason || ''))) homeworkExemptDates.add(s.date); });
   // 🆕 일일테스트 통과 완화권 — 승인된 날짜의 '일일테스트'만 통과 기준을 1개 더 허용
   //    (원래 5개까지 통과 → 6개 틀려도 통과 인정). 다른 시험 종류에는 적용되지 않는다.
   const passEaseDates = new Set(approvedTickets.filter(r => r.type === 'pass-ease').map(r => r.sessionDate));
@@ -467,6 +1127,7 @@ function calculateTowerFloor(reportData, student = {}) {
     ];
     tests.forEach(test => {
       if (!test.testType || test.testType === '기타') return;
+      if (test.fromLessonCheck) return; // 수업체크에서 가져온 시험은 아래 lessonCheckTestsByDate로 한 번만 계산
       const answers = test.testAnswers || [];
       const wrong = answers.filter(a => a === false).length;
       const correct = answers.filter(a => a === true).length;
@@ -476,36 +1137,44 @@ function calculateTowerFloor(reportData, student = {}) {
         ? passThreshold + 1
         : passThreshold;
       const passed = total > 0 ? wrong <= effThreshold : false;
+      // 🆕 통과 미적용 기간의 시험 — 통과 보상·미통과 차감·연속 미통과 카운트를 모두 건너뛴다
+      const noJudge = isPassNotApplied(reportData, session.date);
 
       // ── 체킹누적테스트 (단계별) ──
-      if (test.testType === '체킹누적테스트' && passed) {
+      if (test.testType === '체킹누적테스트' && noJudge) { /* 판정 없음 */ }
+      else if (test.testType === '체킹누적테스트' && passed) {
         const lv = test.checkingLevel || '';
-        if (lv === 'C') { bd.checking += 1; }
-        else if (lv === 'B') { bd.checking += 0.5; }
-        else if (lv === 'A') { bd.checking += 0.2; }
-        else { bd.checking += 0.2; }
+        const pts = lv === 'C' ? 1 : lv === 'B' ? 0.5 : 0.2;
+        bd.checking += pts; log(session.date, pts, `체킹누적테스트 ${lv || ''}단계 통과`, 'test');
       }
       // ── 정기고사 (등수 기반) ──
       else if (test.testType === '정기고사') {
         const rank = parseInt(test.testRank) || 999;
-        if (rank <= 10) bd.exam += 10;
-        else if (rank <= 20) bd.exam += 7;
-        else if (rank <= 30) bd.exam += 5;
-        else if (rank <= 50) bd.exam += 3;
+        const pts = rank <= 10 ? 10 : rank <= 20 ? 7 : rank <= 30 ? 5 : rank <= 50 ? 3 : 0;
+        if (pts) { bd.exam += pts; log(session.date, pts, `정기고사 ${rank}등`, 'exam'); }
       }
       // ── 성취도평가 (70점 이상) ──
       else if (test.testType === '성취도평가') {
         const score = parseFloat(test.testScore) || 0;
         const testTotal = parseFloat(test.testTotal) || 100;
         const pct = (score / testTotal) * 100;
-        if (pct >= 70) bd.exam += 2;
+        if (pct >= 70) { bd.exam += 2; log(session.date, 2, `성취도평가 ${Math.round(pct)}점`, 'exam'); }
+      }
+      // ── 🆕 월말테스트 (점수 기반 종합 시험 — 100점 만점 환산 점수로 평가) ──
+      //    일일/주간 방어 패널티·벌칙 대상 아님(종합 시험). 환산 점수 구간별 층수 기여.
+      //    60~70 미만 +3 / 70~80 미만 +5 / 80~90 미만 +10 / 90 이상 +20
+      else if (test.testType === '월말테스트') {
+        const score = parseFloat(test.testScore) || 0;
+        const testTotal = parseFloat(test.testTotal) || 0;
+        const pct = testTotal > 0 ? (score / testTotal) * 100 : 0;
+        const pts = pct >= 90 ? 20 : pct >= 80 ? 10 : pct >= 70 ? 5 : pct >= 60 ? 3 : 0;
+        if (pts) { bd.exam += pts; log(session.date, pts, `월말테스트 ${Math.round(pct)}점`, 'exam'); }
       }
       // ── 일반 시험 (일일/주간/심화) ──
-      else if (total > 0) {
+      else if (total > 0 && !noJudge) {
         if (passed) {
-          if (test.difficulty === 'highest' || test.difficulty === 'high') { bd.test += 2; }
-          else if (test.testType === '주간테스트') { bd.test += 1; }
-          else { bd.test += 0.5; } // 일일테스트 등
+          const pts = (test.difficulty === 'highest' || test.difficulty === 'high') ? 2 : test.testType === '주간테스트' ? 1 : 0.5;
+          bd.test += pts; log(session.date, pts, `${test.testType} 통과 (오답 ${wrong}개)`, 'test');
           // 🆕 통과 시 연속 미통과 카운터 리셋
           if (test.testType === '주간테스트' || test.testType === '일일테스트') {
             consecutiveTestFails = 0;
@@ -515,8 +1184,8 @@ function calculateTowerFloor(reportData, student = {}) {
           //    🛡️ 재시험 면제권 승인된 날짜의 시험은 패널티 면제 (session 또는 ticket 기반)
           const isRetestExempt = retestExemptDates.has(session.date) || session.testExempt === true;
           if (!isRetestExempt) {
-            if (test.testType === '주간테스트') bd.defense -= 1.0;
-            else if (test.testType === '일일테스트') bd.defense -= 0.7;
+            if (test.testType === '주간테스트') { bd.defense -= 1.0; log(session.date, -1.0, `주간테스트 미통과 (오답 ${wrong}개)`, 'defense'); }
+            else if (test.testType === '일일테스트') { bd.defense -= 0.7; log(session.date, -0.7, `일일테스트 미통과 (오답 ${wrong}개)`, 'defense'); }
             // 🆕 연속 미통과 카운트 (난이도 무관) → 3회+: 벌칙 30문제, 5회+: 보충
             if (test.testType === '주간테스트' || test.testType === '일일테스트') {
               consecutiveTestFails++;
@@ -534,17 +1203,17 @@ function calculateTowerFloor(reportData, student = {}) {
 
       // ── 연속 정답 콤보 보너스 ──
       answers.forEach(a => {
-        if (a === true) { consecutiveCorrect++; if (consecutiveCorrect >= 5) { bd.combo += 0.5; consecutiveCorrect = 0; } }
+        if (a === true) { consecutiveCorrect++; if (consecutiveCorrect >= 5) { bd.combo += 0.5; log(session.date, 0.5, '5문제 연속 정답 콤보', 'combo'); consecutiveCorrect = 0; } }
         else if (a === false) { consecutiveCorrect = 0; }
       });
 
       // 🆕 참여/근성 보상은 난이도 '중'·'중하'만 적용 (medium / medium-low)
       const isMidDifficulty = test.difficulty === 'medium' || test.difficulty === 'medium-low';
-      const isRegularTest = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가';
+      const isRegularTest = test.testType !== '체킹누적테스트' && test.testType !== '정기고사' && test.testType !== '성취도평가' && test.testType !== '월말테스트';
 
       // 🆕 참여 보상 — 시험 응시 시 +0.1 (난이도 '중'·'중하'만, 통과 여부 무관)
       if (total > 0 && isMidDifficulty && isRegularTest) {
-        bd.participation += 0.1;
+        bd.participation += 0.1; log(session.date, 0.1, `${test.testType} 응시 (참여)`, 'participation');
       }
 
       // 🆕 근성 보너스 — 점수 향상 감지 (같은 단원에서 +10점 이상 향상, 난이도 '중'·'중하'만)
@@ -553,7 +1222,7 @@ function calculateTowerFloor(reportData, student = {}) {
         const pct = Math.round((answers.filter(a => a === true).length / total) * 100);
         const prevBest = unitBestPct[scope] || 0;
         if (prevBest > 0 && pct >= prevBest + 10) {
-          bd.grit += 0.5; // 점수 +10점 이상 성장
+          bd.grit += 0.5; log(session.date, 0.5, `${scope} 점수 향상 (+${pct - prevBest}점)`, 'grit'); // 점수 +10점 이상 성장
         }
         unitBestPct[scope] = Math.max(prevBest, pct);
         scopeAttemptCount[scope] = (scopeAttemptCount[scope] || 0) + 1;
@@ -562,20 +1231,22 @@ function calculateTowerFloor(reportData, student = {}) {
 
     // ── 학습 태도 (5단계 보상/패널티 — 사용자 정의) ──
     // 평균 ≥4: +5점 / 3.5~3.99: +2.5점 / 3~3.49: 0점 / 2.6~2.99: -1점 / ≤2.5: -2.5점
-    const attScores = [session.understanding, session.participation, session.concentration, session.attitude, session.persistence].filter(v => v && v > 0);
+    // 수업체크 연동 태도값은 음수(−1·−2·−3 패널티)일 수 있다 — 0/미입력만 제외하고 음수는 평균에 포함
+    const attScores = [session.understanding, session.participation, session.concentration, session.attitude, session.persistence].filter(v => typeof v === 'number' && v !== 0);
     if (attScores.length >= 3) {
       const avg = attScores.reduce((s, v) => s + v, 0) / attScores.length;
+      const avgTxt = `학습 태도 평균 ${avg.toFixed(1)}`;
       if (avg >= 4) {
-        bd.attitude += 5; // 최우수 태도
+        bd.attitude += 5; log(session.date, 5, `${avgTxt} (최우수)`, 'attitude'); // 최우수 태도
       } else if (avg >= 3.5) {
-        bd.attitude += 2.5; // 우수 태도
+        bd.attitude += 2.5; log(session.date, 2.5, `${avgTxt} (우수)`, 'attitude'); // 우수 태도
       } else if (avg >= 3) {
         // 보통 — 가감 없음
       } else if (avg > 2.5) {
-        bd.defense -= 1; // 낮음 (2.6~2.99)
+        bd.defense -= 1; log(session.date, -1, `${avgTxt} (낮음)`, 'defense'); // 낮음 (2.6~2.99)
         recentLowAttitudeCount++;
       } else {
-        bd.defense -= 2.5; // 매우 낮음 (≤2.5)
+        bd.defense -= 2.5; log(session.date, -2.5, `${avgTxt} (매우 낮음)`, 'defense'); // 매우 낮음 (≤2.5)
         recentLowAttitudeCount++;
         recentVeryLowAttitudeCount++;
       }
@@ -583,33 +1254,70 @@ function calculateTowerFloor(reportData, student = {}) {
 
     // ── 자습 시간 (인증 기반) ──
     const studyMin = parseInt(session.studyTime) || 0;
-    if (studyMin >= 60) bd.studyTime += 0.5;
-    else if (studyMin >= 30) bd.studyTime += 0.3;
+    if (studyMin >= 60) { bd.studyTime += 0.5; log(session.date, 0.5, `자습 ${studyMin}분`, 'study'); }
+    else if (studyMin >= 30) { bd.studyTime += 0.3; log(session.date, 0.3, `자습 ${studyMin}분`, 'study'); }
+  });
+
+  // ── 🧾 수업체크 테스트 점수 (수업체크 앱이 날짜별로 남긴 결과) ──
+  //    같은 날짜 보고서 회차에 같은 종류 시험이 채점판(문항별 O/X)으로 이미 있으면 그쪽을 쓰고 여기서는 건너뛴다.
+  //    통과 판정: 선생님이 누른 통과/재시험이 있으면 그대로, 없으면 오답 수 ≤ 통과 기준(기본 5개).
+  const LC_TYPE = { daily: '일일테스트', weekly: '주간테스트', monthly: '월말테스트', achievement: '성취도평가' };
+  const LC_DIFF = { '최상': 'highest', '상': 'high', '중': 'medium', '중하': 'medium-low' };
+  Object.entries(student.tower?.lessonCheckTestsByDate || {}).forEach(([date, list]) => {
+    if (!Array.isArray(list) || date < TOWER_START_DATE) return;
+    const sess = sessions.find(s => s.date === date);
+    const reportHas = (type) => !!sess && [
+      ...(sess.testType ? [{ testType: sess.testType, testAnswers: sess.testAnswers }] : []), ...(sess.tests || []),
+    ].some(t => t.testType === type && !t.fromLessonCheck && (t.testAnswers || []).some(a => a === true || a === false));
+    list.forEach(t => {
+      const type = LC_TYPE[t.k]; if (!type || !(t.total > 0) || reportHas(type)) return;
+      const wrong = Math.max(0, t.total - t.correct);
+      const pct = t.total ? (t.correct / t.total) * 100 : 0;
+      const diff = LC_DIFF[t.difficulty] || (type === '월말테스트' ? 'highest' : '');
+      if (type === '월말테스트') {
+        const pts = pct >= 90 ? 20 : pct >= 80 ? 10 : pct >= 70 ? 5 : pct >= 60 ? 3 : 0;
+        if (pts) { bd.exam += pts; log(date, pts, `월말테스트 ${Math.round(pct)}점 (수업체크)`, 'exam'); }
+        return;
+      }
+      if (type === '성취도평가') { if (pct >= 70) { bd.exam += 2; log(date, 2, `성취도평가 ${Math.round(pct)}점 (수업체크)`, 'exam'); } return; }
+      const eff = (type === '일일테스트' && passEaseDates.has(date)) ? passThreshold + 1 : passThreshold;
+      const passed = t.result === 'pass' ? true : t.result === 'retry' ? false : wrong <= eff;
+      if (isPassNotApplied(reportData, date)) { /* 🆕 통과 미적용 기간 — 판정 없음 */ }
+      else if (passed) {
+        const pts = (diff === 'highest' || diff === 'high') ? 2 : type === '주간테스트' ? 1 : 0.5;
+        bd.test += pts; log(date, pts, `${type} 통과 (${t.correct}/${t.total}, 수업체크)`, 'test');
+        consecutiveTestFails = 0;
+      } else if (!(retestExemptDates.has(date))) {
+        const pen = type === '주간테스트' ? -1.0 : -0.7;
+        bd.defense += pen; log(date, pen, `${type} 미통과 (${t.correct}/${t.total}, 수업체크)`, 'defense');
+      }
+      if (diff === 'medium' || diff === 'medium-low') { bd.participation += 0.1; log(date, 0.1, `${type} 응시 (참여)`, 'participation'); }
+    });
   });
 
   // ── 숙제 (보상 + 패널티) ──
   const hw = student.homework || [];
   hw.forEach(h => {
     if (h.completed) {
-      bd.homework += 0.3;
+      bd.homework += 0.3; log(h.completedAt || h.dueDate, 0.3, `숙제 완료${h.title ? ` — ${h.title}` : ''}`, 'homework');
       consecutiveHwMiss = 0;
-    } else if (h.dueDate && homeworkExemptDates.has(h.dueDate)) {
-      // 🎯 숙제 면제권 승인된 날짜의 숙제는 패널티 면제, 연속 카운트도 리셋
+    } else if (h.dueDate && (homeworkExemptDates.has(h.dueDate) || isVacationDate(h.dueDate) || isNoClassDay(h.dueDate))) {
+      // 🎯 숙제 면제권 승인된 날짜 · 🏖️ 방학 기간 마감 숙제는 패널티 면제, 연속 카운트도 리셋
       consecutiveHwMiss = 0;
     } else {
-      bd.defense -= 0.5; // 숙제 1회 미완료 (강화: -0.3 → -0.5)
+      bd.defense -= 0.5; log(h.dueDate, -0.5, `숙제 미완료${h.title ? ` — ${h.title}` : ''}`, 'defense'); // 숙제 1회 미완료 (강화: -0.3 → -0.5)
       consecutiveHwMiss++;
-      if (consecutiveHwMiss >= 2) { bd.defense -= 1.0; } // 연속 미완료 시 추가 -1.0 (합계 -1.5, 강화: -0.7 → -1.0)
+      if (consecutiveHwMiss >= 2) { bd.defense -= 1.0; log(h.dueDate, -1.0, `숙제 ${consecutiveHwMiss}회 연속 미완료`, 'defense'); } // 연속 미완료 시 추가 -1.0 (합계 -1.5, 강화: -0.7 → -1.0)
     }
   });
   // 주간 숙제 전부 완료 보너스
   const recentHw = hw.filter(h => h.dueDate && new Date(h.dueDate) >= new Date(Date.now() - 7*86400000));
-  if (recentHw.length >= 2 && recentHw.every(h => h.completed)) bd.homework += 1;
+  if (recentHw.length >= 2 && recentHw.every(h => h.completed)) { bd.homework += 1; log(kstDateStr(), 1, '이번 주 숙제 전부 완료 보너스', 'homework'); }
 
   // ── 방어 체크 (최근 7일 일일/주간테스트) ──
   // ★ 일일테스트도 주간테스트와 동일하게 방어 체크에 포함
   const today = new Date();
-  const weekAgo = new Date(today.getTime() - 7*86400000).toISOString().split('T')[0];
+  const weekAgo = kstDateStr(today.getTime() - 7*86400000);
   const recentDefenseTests = [];
   sessions.filter(s => (s.date || '') >= weekAgo).forEach(s => {
     const tt = [
@@ -617,7 +1325,7 @@ function calculateTowerFloor(reportData, student = {}) {
       ...(s.tests || []).filter(t => t.testType === '주간테스트' || t.testType === '일일테스트'),
     ];
     tt.forEach(t => {
-      if (t.testAnswers?.length > 0) {
+      if (t.testAnswers?.length > 0 && !isPassNotApplied(reportData, s.date)) {
         const wrong = t.testAnswers.filter(a => a === false).length;
         recentDefenseTests.push({ passed: wrong <= passThreshold, date: s.date, type: t.testType });
       }
@@ -644,9 +1352,9 @@ function calculateTowerFloor(reportData, student = {}) {
   }
 
   // 🆕 연속 응시 보너스 — 같은 단원 3회+ 반복 도전 (끈기)
-  Object.values(scopeAttemptCount).forEach(cnt => {
-    if (cnt >= 5) bd.grit += 1.5;
-    else if (cnt >= 3) bd.grit += 1.0;
+  Object.entries(scopeAttemptCount).forEach(([scope, cnt]) => {
+    if (cnt >= 5) { bd.grit += 1.5; log(kstDateStr(), 1.5, `${scope} 5회 이상 도전 (끈기)`, 'grit'); }
+    else if (cnt >= 3) { bd.grit += 1.0; log(kstDateStr(), 1.0, `${scope} 3회 이상 도전 (끈기)`, 'grit'); }
   });
 
   // ── 선생님 수동 몰입 포인트 ──
@@ -661,8 +1369,8 @@ function calculateTowerFloor(reportData, student = {}) {
     bd.defense += Number(student.tower.manualDefense) || 0;
   }
 
-  // ── 최종 층수 계산 (rewardSpent, mysteryBonus, baselineAdjustment 모두 포함) ──
-  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.baselineAdjustment) * 2) / 2);
+  // ── 최종 층수 계산 (rewardSpent, mysteryBonus, treeBonus, baselineAdjustment 모두 포함) ──
+  result.floor = Math.max(0, Math.round((bd.test + bd.checking + bd.exam + bd.homework + bd.attitude + bd.studyTime + bd.combo + bd.defense + bd.manualPoints + bd.participation + bd.grit + bd.rewardSpent + bd.mysteryBonus + bd.treeBonus + bd.lessonBonus + bd.baselineAdjustment) * 2) / 2);
 
   // ── 마일스톤 달성 체크 (10층 단위 — 달성 배지 표시용) ──
   const milestoneFloors = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
@@ -843,9 +1551,13 @@ async function loadTerritories() {
 }
 
 // ========== 🏰 몰입의 탑 — 스냅샷 저장/로드 (날짜별·주간·월간) ==========
+// 🆕 퇴원·전원 학생 판별 — 스냅샷(랭킹 기록)에서 제외하기 위한 공통 기준
+const isInactiveStudent = (s) => s?.status === 'withdrawn' || s?.status === 'transferred';
+
 async function saveTowerSnapshot(students, dateKey) {
   // dateKey: "2026-04-03" (날짜) 또는 "2026-04" (월간)
-  const snapshot = students.map(s => ({
+  // 🆕 퇴원생 제외 — 예전엔 전체를 담아, 퇴원 후에도 학생·학부모 화면의 월별 순위에 계속 나타났다.
+  const snapshot = (students || []).filter(s => !isInactiveStudent(s)).map(s => ({
     id: s.id, name: s.name, className: s.className, teacherId: s.teacherId,
     floor: s.tower?.highestFloor || 0,
     manualPoints: s.tower?.manualPoints || 0,
@@ -863,7 +1575,7 @@ async function saveTowerSnapshot(students, dateKey) {
 
 // 자동 일일 스냅샷 저장 (하루 1회)
 async function autoSaveDailyTowerSnapshot(students) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const lastSaveKey = 'paran:tower-last-daily-save';
   const lastSave = localStorage.getItem(lastSaveKey);
   if (lastSave === today) return; // 오늘 이미 저장됨
@@ -875,20 +1587,32 @@ async function autoSaveDailyTowerSnapshot(students) {
   const day = d.getDay();
   const monday = new Date(d);
   monday.setDate(d.getDate() - (day === 0 ? 6 : day - 1));
-  const weekKey = 'W' + monday.toISOString().split('T')[0];
+  const weekKey = 'W' + kstDateStr(monday);
   await saveTowerSnapshot(students, weekKey);
   localStorage.setItem(lastSaveKey, today);
 }
 
 async function loadTowerSnapshot(dateKey) {
   const key = `paran:tower-snapshot:${dateKey}`;
+  // 🆕 이미 저장된 옛 스냅샷에도 퇴원생이 남아 있으므로, 읽는 시점에도 걸러 준다.
+  //    (현재 학생 명부에서 퇴원·전원으로 표시된 사람을 순위 목록에서 제외)
+  const pruneInactive = (list) => {
+    if (!Array.isArray(list)) return list;
+    try {
+      const roster = (typeof window !== 'undefined' && Array.isArray(window.__paranStudents)) ? window.__paranStudents : [];
+      if (!roster.length) return list;
+      const gone = new Set(roster.filter(isInactiveStudent).map(s => String(s.id)));
+      const goneNames = new Set(roster.filter(isInactiveStudent).map(s => s.name));
+      return list.filter(s => !gone.has(String(s.id)) && !goneNames.has(s.name));
+    } catch (e) { return list; }
+  };
   try {
     if (window.storage) {
       const r = await window.storage.get(key, true);
-      if (r?.value) return JSON.parse(r.value);
+      if (r?.value) return pruneInactive(JSON.parse(r.value));
     }
     const local = localStorage.getItem(key);
-    if (local) return JSON.parse(local);
+    if (local) return pruneInactive(JSON.parse(local));
   } catch(e) { console.log('타워 스냅샷 로드 오류:', e); }
   return null;
 }
@@ -1000,6 +1724,28 @@ export default function ParanMathSystem() {
   const [userType, setUserType] = useState(() => loadPersistedAuth()?.userType || null);
   const [loggedInStudent, setLoggedInStudent] = useState(() => loadPersistedAuth()?.loggedInStudent || null);
   const [loggedInTeacher, setLoggedInTeacher] = useState(() => loadPersistedAuth()?.loggedInTeacher || null);
+  // 🌐 랜딩 페이지 편집 권한을 받은 선생님 id 목록 (원장이 랜딩 편집 화면에서 지정)
+  const [landingEditorIds, setLandingEditorIds] = useState([]);
+  useEffect(() => { if (loggedInTeacher) loadLandingEditors().then(e => setLandingEditorIds(e.teacherIds || [])); }, [loggedInTeacher?.id]); // eslint-disable-line
+
+  // 🔐 Firebase 로그인(서버 확인 커스텀 토큰) 상태 — 보안 규칙은 이 로그인으로 접근을 판단한다.
+  //    · 앱을 새로 열었을 때 저장된 선생님 세션은 있는데 Firebase 로그인이 없으면(옛 버전 세션) 다시 로그인하게 한다.
+  //    · 학생·학부모는 앱을 닫으면 로그아웃이 정책이므로, 새로 열었을 때 남은 Firebase 로그인은 정리한다.
+  //    · 비밀번호 변경 등으로 서버가 세션을 끊으면(Firebase 로그아웃) 앱도 로그인 화면으로.
+  //    (window.__paranLegacyLogin: 로그인 서버가 응답하지 않아 옛 방식으로 들어온 경우 — 1단계 규칙 배포 전까지만 동작)
+  const [authUid, setAuthUid] = useState(null);
+  const [authReady, setAuthReady] = useState(false); // 첫 로그인 상태 확인이 끝났는지 (그 전에는 화면이 데이터를 읽지 않도록)
+  const authFirstRef = React.useRef(true);
+  React.useEffect(() => onParanAuth((u) => {
+    const first = authFirstRef.current;
+    authFirstRef.current = false;
+    setAuthUid(u ? u.uid : null);
+    setAuthReady(true);
+    if (first && u && !loadPersistedAuth()) { paranSignOut(); return; }
+    if (!u && !window.__paranLegacyLogin) {
+      setUserType(null); setLoggedInStudent(null); setLoggedInTeacher(null);
+    }
+  }), []); // eslint-disable-line
 
   // 🆕 로그인 상태 변경 시 자동 영구 저장 (선생님/원장/관리자만)
   //    학생/학부모는 저장 안 함 → 앱 종료·재시작 시 자동 로그아웃
@@ -1056,12 +1802,9 @@ export default function ParanMathSystem() {
   const [firebaseConnected, setFirebaseConnected] = useState(false);
   const [firebaseSyncing, setFirebaseSyncing] = useState(false);
   
-  // 비밀번호 설정
-  const [passwords, setPasswords] = useState({
-    superadmin: 'admin1234',  // 최고 관리자
-    director: 'director1234', // 원장
-    directorReadonly: 'viewer1234', // 읽기 전용 원장
-  });
+  // 관리자 비밀번호 — 🔐 서버(해시)가 정본. 이 값은 로그인 서버가 응답하지 않을 때의 옛 방식 확인용으로만
+  //   설정 문서에 남은 옛 값을 담는다 (정리 후엔 비어 있음). 예전의 하드코딩 기본값(admin1234 등)은 없앴다.
+  const [passwords, setPasswords] = useState({});
 
   // Firebase 초기화
   // ★ firebase.js에서 ENV_CONFIG로 이미 자동 초기화됨
@@ -1080,19 +1823,36 @@ export default function ParanMathSystem() {
     }
   }, []);
 
-  // 초기 데이터 로드
+  // 초기 데이터 로드 — 로그인(authUid)이 바뀌면 다시 읽는다.
+  //   보안 규칙 1단계 이후에는 로그인 전 읽기가 거부되므로(로컬 캐시로 대체됨), 로그인 직후 서버 최신본을 받는다.
   useEffect(() => {
     loadStudents();
     loadSettings();
     loadTeachers();
-  }, [firebaseConnected]);
+    // 🎌 학원 휴원일(원장이 추가한 날) — 공휴일 목록과 함께 '수업 없는 날' 판정에 쓴다
+    (async () => { try { const r = await window.storage?.get(CLOSURES_KEY, true); setClosures(r?.value ? JSON.parse(r.value) : []); } catch (e) {} })();
+  }, [firebaseConnected, authUid]); // eslint-disable-line
 
-  // ★ 몰입의 탑 일일 자동 스냅샷 (학생 데이터 로드 후 1회)
+  // 🔐 비밀번호는 이제 서버(authSecrets, 해시)에만 있다 — 화면은 비밀번호를 읽지 못하고 '새로 정하기'만 한다.
+  //    예전 기기에 남은 평문 사본(paran:pw:* 캐시, 설정·선생님 캐시의 비밀번호)을 한 번 지운다.
   useEffect(() => {
-    if (students.length > 0) {
+    try {
+      Object.keys(localStorage).filter(k => k.startsWith('paran:pw:')).forEach(k => localStorage.removeItem(k));
+      const st = localStorage.getItem('paran:settings');
+      if (st) { const v = JSON.parse(st); if (v && v.passwords) { delete v.passwords; localStorage.setItem('paran:settings', JSON.stringify(v)); } }
+      const tc = localStorage.getItem('paran:teachers');
+      if (tc) { const v = JSON.parse(tc); if (Array.isArray(v)) localStorage.setItem('paran:teachers', JSON.stringify(v.map(({ password, ...t }) => t))); }
+    } catch (e) {}
+  }, []);
+
+  // ★ 몰입의 탑 일일 자동 스냅샷 — 로그인한 기기가 서버 최신 명부를 받은 뒤 하루 1회
+  //   (예전엔 로그인 화면만 연 기기도 캐시 명부로 스냅샷을 썼다)
+  const [studentsFreshAt, setStudentsFreshAt] = useState(0);
+  useEffect(() => {
+    if (authUid && studentsFreshAt && students.length > 0) {
       autoSaveDailyTowerSnapshot(students).catch(() => {});
     }
-  }, [students.length > 0]); // eslint-disable-line
+  }, [authUid, studentsFreshAt]); // eslint-disable-line
 
   // ★ 학생들을 안전한 형태로 정규화: 모든 nested 배열/객체가 독립된 참조가 되도록 깊은 복사 +
   // 중복 ID 자동 정리 (한 학생의 정보가 다른 학생에게 적용되는 버그 방지)
@@ -1213,14 +1973,27 @@ export default function ParanMathSystem() {
         }
 
         // 2-b) 🆕 tower.usedMilestones(내구 사용 원장) 병합: 로컬에만 있는 사용 기록 보존
-        //      — rewards 유실·재발급 후에도 층수 차감·used 표시가 부활하지 않도록 (claimed와 동일한 union 방식)
+        //      — rewards 유실·재발급 후에도 층수 차감·used 표시가 부활하지 않도록
+        //      🆕 같은 마일스톤이 양쪽에 있으면 '나중에 내려진 결정'(사용 usedAt vs 되돌림 revokedAt)을
+        //         채택 — 예전엔 무조건 FB 우선이라 원장의 되돌림이 옛 사용 기록에 덮였다.
+        //         (firebase.js mergeTowerOnSave와 동일 규칙)
         const localUsedL = Array.isArray(localMatch.tower?.usedMilestones) ? localMatch.tower.usedMilestones : [];
         const fbUsedL = Array.isArray(fb.tower?.usedMilestones) ? fb.tower.usedMilestones : [];
-        const fbUsedMs = new Set(fbUsedL.map(u => u.m));
-        const usedAdditions = localUsedL.filter(u => !fbUsedMs.has(u.m));
-        if (usedAdditions.length > 0) {
-          console.log('🔄 사용 원장 병합:', fb.name, '+ 로컬', usedAdditions.length);
-          result = { ...result, tower: { ...(result.tower || fb.tower || {}), usedMilestones: [...fbUsedL, ...usedAdditions] } };
+        if (localUsedL.length > 0) {
+          const decidedAt = (u) => String(u?.revokedAt || u?.usedAt || '');
+          const byM = new Map();
+          [...fbUsedL, ...localUsedL].forEach(u => {
+            if (!u || u.m === undefined) return;
+            const prev = byM.get(u.m);
+            if (!prev || decidedAt(u) > decidedAt(prev)) byM.set(u.m, u);
+          });
+          const mergedUsed = [...byM.values()];
+          const changed = mergedUsed.length !== fbUsedL.length ||
+            mergedUsed.some(u => { const f = fbUsedL.find(x => x.m === u.m); return !f || decidedAt(f) !== decidedAt(u); });
+          if (changed) {
+            console.log('🔄 사용 원장 병합(최신 결정 채택):', fb.name);
+            result = { ...result, tower: { ...(result.tower || fb.tower || {}), usedMilestones: mergedUsed } };
+          }
         }
 
         // 3) tower.tickets 병합: 로컬 잔액이 Firebase보다 작으면(=학생이 더 사용한 상태) 로컬을 우선
@@ -1232,10 +2005,15 @@ export default function ParanMathSystem() {
         const fbRetest = Number(fbTickets.retest) || 0;
         if (localHomework !== fbHomework || localRetest !== fbRetest) {
           // 보수적으로 더 작은 값(사용한 흔적)을 채택해 중복 사용 방지
-          const merged = {
-            homework: Math.min(localHomework, fbHomework || localHomework),
-            retest: Math.min(localRetest, fbRetest || localRetest),
+          // 🆕 Firebase 값이 '없음(undefined)'일 때만 로컬로 대체한다 — 예전엔 0도 '없음'으로 보고
+          //    로컬 값을 써서, 다 쓴 면제권(0장)이 옛 기기 캐시(2장)로 되살아났다.
+          //    통과 완화권(passEase) 등 다른 키도 그대로 보존한다 (예전엔 병합 객체에서 빠졌다).
+          const pickMin = (key) => {
+            const l = Number(localTickets[key]) || 0;
+            const f = fbTickets[key] === undefined || fbTickets[key] === null ? null : (Number(fbTickets[key]) || 0);
+            return f === null ? l : Math.min(l, f);
           };
+          const merged = { ...fbTickets, homework: pickMin('homework'), retest: pickMin('retest') };
           result = { ...result, tower: { ...(result.tower || fb.tower || {}), tickets: merged } };
         }
         return result;
@@ -1307,7 +2085,17 @@ export default function ParanMathSystem() {
           const cleaned = filterTombstoned(sanitizeStudents(merged));
           setStudents(cleaned);
           window.__paranStudents = cleaned;
+          window.__studentsSource = 'firebase'; // 🛡️ 서버에서 읽은 최신 목록 — 이때만 서버 저장을 허용
+          setStudentsFreshAt(Date.now());
           try { localStorage.setItem('paran:students', JSON.stringify(cleaned)); } catch(e) {}
+          // 🎫 수업체크에서 사용한 면제권 정산 — 선생님·원장 기기에서만 (서버 최신본 기준, 정산 후 저장)
+          try {
+            const who = loadPersistedAuth()?.userType;
+            if (who === 'teacher' || who === 'director' || who === 'superadmin') {
+              const res = settleLessonCheckExemptions(cleaned);
+              if (res.changed) { console.log('🎫 수업체크 면제권 정산:', res.notes.join(' / ')); saveStudents(res.list); }
+            }
+          } catch (e) { console.log('면제권 정산 건너뜀:', e?.message || e); }
           return;
         }
       }
@@ -1321,6 +2109,7 @@ export default function ParanMathSystem() {
               const cleaned = filterTombstoned(sanitizeStudents(list));
               setStudents(cleaned);
               window.__paranStudents = cleaned;
+              window.__studentsSource = 'storage'; // 명부 블롭에서 읽음 (학생 문서를 못 읽은 상태)
               try { localStorage.setItem('paran:students', JSON.stringify(cleaned)); } catch(e) {}
               return;
             }
@@ -1334,6 +2123,7 @@ export default function ParanMathSystem() {
         const cleaned = filterTombstoned(sanitizeStudents(list));
         setStudents(cleaned);
         window.__paranStudents = cleaned;
+        window.__studentsSource = 'local'; // ⚠️ 이 기기 캐시 — 오래된 목록일 수 있다 (2026-10-14~15 옛 id 명부 사고의 경로)
       }
     } catch (e) {
       console.log('학생 로드 오류:', e);
@@ -1343,10 +2133,17 @@ export default function ParanMathSystem() {
           const p = filterTombstoned(sanitizeStudents(JSON.parse(saved)));
           setStudents(p);
           window.__paranStudents = p;
+          window.__studentsSource = 'local';
         }
       } catch(e2) {}
     }
   };
+  // 🌐 오프라인으로 열렸다가 연결되면 서버 목록을 다시 읽는다 (캐시 목록으로 저장하는 일을 막기 위해)
+  useEffect(() => {
+    const onOnline = () => { if (window.__studentsSource !== 'firebase') loadStudents(); };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadTeachers = async () => {
     try {
@@ -1355,22 +2152,17 @@ export default function ParanMathSystem() {
         const fbTeachers = await loadTeachersFromFirebase();
         if (fbTeachers && fbTeachers.length > 0) {
           setTeachers(fbTeachers);
-          try { localStorage.setItem('paran:teachers', JSON.stringify(fbTeachers)); } catch(e) {}
+          // 🔐 기기 캐시에는 비밀번호를 남기지 않는다
+          try { localStorage.setItem('paran:teachers', JSON.stringify(fbTeachers.map(({ password, ...t }) => t))); } catch(e) {}
           return;
         }
       }
-      // localStorage fallback
+      // localStorage fallback (로그인 전이거나 서버를 못 읽을 때 — 비밀번호 없는 이름 목록)
+      // 🔐 예전의 '기본 선생님 / 1234' 기본 계정은 만들지 않는다
       const saved = localStorage.getItem('paran:teachers');
-      if (saved) {
-        setTeachers(JSON.parse(saved));
-      } else {
-        const defaultTeachers = [{ id: 'teacher1', name: '기본 선생님', password: '1234' }];
-        setTeachers(defaultTeachers);
-        localStorage.setItem('paran:teachers', JSON.stringify(defaultTeachers));
-      }
+      if (saved) setTeachers(JSON.parse(saved));
     } catch (e) {
       console.log('선생님 로드 오류:', e);
-      setTeachers([{ id: 'teacher1', name: '기본 선생님', password: '1234' }]);
     }
   };
 
@@ -1395,7 +2187,39 @@ export default function ParanMathSystem() {
     }
   };
 
-  const saveStudents = async (newStudents, opts = {}) => {
+  // 같은 id 가 두 번 들어간 목록을 정리한다 (2026-10-07 명부 블롭에 25명이 두 번씩 들어가 수업체크 반 인원이 두 배로 보였다)
+  const dedupeById = (list) => {
+    if (!Array.isArray(list)) return list;
+    const seen = new Set(); const out = [];
+    list.forEach(s => { const k = s?.id === undefined || s?.id === null ? null : String(s.id); if (k && seen.has(k)) return; if (k) seen.add(k); out.push(s); });
+    if (out.length !== list.length) console.warn(`⚠️ 학생 목록 중복 ${list.length - out.length}건 제거`);
+    return out;
+  };
+  const saveStudents = async (newStudentsRaw, opts = {}) => {
+    // ⚠️ let — 아래에서 다시 대입한다. 10/8에 const 로 두는 바람에 saveStudents 가 매번 예외로 끝나 10/8~10/12 학생 저장(포인트·물방울·층수)이 서버에 가지 않았다.
+    let newStudents = dedupeById(newStudentsRaw);
+    // 🛡️ 서버 학생 문서를 읽지 못한 채(오프라인·캐시) 연 화면에서는 서버에 쓰지 않는다 (2026-10-15).
+    //    옛 캐시 목록(3월 id)이 그대로 서버 명부·문서를 덮던 사고의 재발 방지. 한 번 더 서버 읽기를 시도하고, 그래도 안 되면 이 기기에만 저장한다.
+    if (window.__studentsSource !== 'firebase' && isFirebaseConnected()) {
+      try {
+        const fresh = await loadStudentsFromFirebase();
+        if (fresh && fresh.length > 0) {
+          // 서버 목록을 기준으로, 지금 화면에서 바뀐 학생(같은 id)만 얹는다 — 캐시에만 있는 옛 id 학생은 버린다
+          const byId = new Map(newStudents.map(s => [String(s?.id), s]));
+          newStudents = fresh.map(f => byId.get(String(f.id)) || f);
+          window.__studentsSource = 'firebase';
+          console.warn('🛡️ 캐시 목록으로 저장하려던 것을 서버 목록 기준으로 바꿨습니다');
+        }
+      } catch (e) { /* 아래에서 차단 */ }
+    }
+    if (window.__studentsSource !== 'firebase') {
+      console.warn('🛡️ 서버 학생 목록을 읽지 못한 상태 — 이 기기에만 임시 저장하고 서버에는 쓰지 않습니다');
+      window.__paranStudents = newStudents;
+      setStudents(newStudents);
+      try { localStorage.setItem('paran:students', JSON.stringify(newStudents.map(s => ({ ...s, studentPassword: PW_LOCKED, parentPassword: PW_LOCKED })))); } catch (e) {}
+      if (!window.__warnedOfflineSave) { window.__warnedOfflineSave = true; alert('인터넷 연결이 끊긴 상태로 열린 화면이라 서버에 저장하지 못했습니다. 연결을 확인한 뒤 화면을 새로고침하고 다시 저장해 주세요.'); }
+      return;
+    }
     // 🪦 묘비 학생 자동 제거 — 캐시된 state가 영구 삭제 학생을 다시 저장하려 해도 차단
     newStudents = filterTombstoned(newStudents);
 
@@ -1430,13 +2254,33 @@ export default function ParanMathSystem() {
       }
     }
 
-    // 1. 메모리 캐시 + React state 즉시 업데이트
+    // 🔐 비밀번호는 서버(/api/auth/set-password → authSecrets, 해시)에만 저장한다.
+    //    화면(비밀번호 관리 카드)에서 새로 입력한 값만 메모리에 잠시 있고, 저장되는 사본에서는 뺀다.
+    //    · 서버에서 받은 명부는 비밀번호 칸이 '잠금값'이라 isRealPw가 거짓 → 보내지 않는다.
+    //    · 새로 등록한 학생의 기본값 '0000'은 보내지 않는다 (예전처럼 원장이 비밀번호를 정해야 로그인 가능).
+    const prevForPw = window.__paranStudents || students || [];
+    const prevPwMap = new Map(prevForPw.map(s => [String(s.id), s]));
+    const typedPw = (v) => isRealPw(v) && typeof v === 'string' && v !== '';
+    const pwUpdates = [];
+    for (const s of newStudents) {
+      if (!s?.name || s.id === undefined || s.id === null) continue;
+      const old = prevPwMap.get(String(s.id));
+      const u = { studentId: String(s.id) };
+      if (typedPw(s.studentPassword) && s.studentPassword !== old?.studentPassword && !(!old && s.studentPassword === '0000')) u.studentPassword = s.studentPassword;
+      if (typedPw(s.parentPassword) && s.parentPassword !== old?.parentPassword && !(!old && s.parentPassword === '0000')) u.parentPassword = s.parentPassword;
+      if (u.studentPassword !== undefined || u.parentPassword !== undefined) pwUpdates.push(u);
+    }
+    // 저장되는 사본에서는 비밀번호 칸을 '잠금값'으로 바꾼다 (지우지 않음 — 위 PW_LOCKED 설명 참고)
+    const stripPw = (list) => list.map(s => ({ ...s, studentPassword: PW_LOCKED, parentPassword: PW_LOCKED }));
+    const persistStudents = stripPw(newStudents);
+
+    // 1. 메모리 캐시 + React state 즉시 업데이트 (비밀번호는 화면 표시용으로 메모리에만 유지)
     window.__paranStudents = newStudents;
     setStudents(newStudents);
 
-    // 2. localStorage 즉시 저장 (같은 기기 캐시)
+    // 2. localStorage 즉시 저장 (같은 기기 캐시) — 비밀번호 제외
     try {
-      localStorage.setItem('paran:students', JSON.stringify(newStudents));
+      localStorage.setItem('paran:students', JSON.stringify(persistStudents));
     } catch (e) {}
 
     // 3. ★ window.storage (Firestore storage 컬렉션) 저장 — 최소 필드 + schoolScores + tower 포함
@@ -1446,56 +2290,119 @@ export default function ParanMathSystem() {
         const minimal = newStudents.map(s => ({
           id: s.id, name: s.name, grade: s.grade || '', className: s.className || '',
           phone: s.phone || '', parentPhone: s.parentPhone || '', parentName: s.parentName || '',
-          parentPassword: s.parentPassword || '0000', studentPassword: s.studentPassword || '',
+          // 🔐 명부에는 진짜 비밀번호 대신 잠금값 (옛 버전 앱이 '0000'으로 채우지 못하게)
+          parentPassword: PW_LOCKED, studentPassword: PW_LOCKED,
           teacherId: s.teacherId || '', schoolName: s.schoolName || '',
           schoolGrade: s.schoolGrade || '', schoolSemester: s.schoolSemester || '',
           levelStage: s.levelStage || '', classSchedule: s.classSchedule || '',
           shortTermGoal: s.shortTermGoal || '', longTermGoal: s.longTermGoal || '',
           exp: s.exp || 0, streak: s.streak || 0, createdAt: s.createdAt || '',
+          // 🆕 퇴원·전원 상태 — 학생 앱이 이 블롭을 읽으므로, 빠지면 퇴원생 로그인 차단과
+          //    순위 기록 제외 필터가 학생 기기에서 작동하지 않는다.
+          ...(s.status ? { status: s.status } : {}),
+          ...(s.withdrawnAt ? { withdrawnAt: s.withdrawnAt } : {}),
           // ★ 학교 성적은 학생 정보 수정에서 직접 입력하는 데이터라 minimal에도 반드시 포함
           schoolScores: Array.isArray(s.schoolScores) ? s.schoolScores : [],
           // ★ 몰입의 탑 상태(claimedMilestones, tickets, rewardHistory 등)도 보존 — Firebase 저장 실패 시 보상 중복 수령 방지
           tower: s.tower || {},
         }));
-        await window.storage.set('paran:students', JSON.stringify(minimal));
+        // 🆕 통합 블롭도 tower 병합 보호 적용 — 학생 앱이 실제로 읽는 소스이므로,
+        //    옛 캐시 기기의 저장이 면제권·보상·사용 이력을 통째로 되돌리지 못하게 막는다.
+        //    (students 컬렉션과 동일한 mergeTowerOnSave 규칙 재사용. 실패 시 기존 동작으로 폴백)
+        let blobToSave = minimal;
+        try {
+          const prev = await window.storage.get('paran:students');
+          const prevList = prev?.value ? JSON.parse(prev.value) : null;
+          if (Array.isArray(prevList) && prevList.length > 0) {
+            const prevById = new Map(prevList.map(p => [String(p.id), p]));
+            const prevByName = new Map(prevList.map(p => [p.name, p]));
+            blobToSave = minimal.map(s => {
+              const old = prevById.get(String(s.id)) || prevByName.get(s.name);
+              if (!old?.tower) return s;
+              const merged = mergeTowerOnSave(s, old);
+              return merged || s;
+            });
+          }
+        } catch (e) {
+          console.log('통합 블롭 tower 병합 생략(원본 저장):', e?.message || e);
+        }
+        // 🛡️ 옛 캐시 기기 방어 (2026-10-14): 한 기기가 '옛 id'로 된 학생 8명 + 신입 누락 목록을 그대로 저장해 명부가 깨졌다 (수업체크 반 명단에서 사라짐).
+        //    · 같은 이름이 서버 명부에 '다른 id'로 있으면 내 쪽(옛 id) 항목은 버린다
+        //    · 서버 명부에만 있는 학생은 되살린다 (영구 삭제된 학생은 제외)
+        try {
+          const prev = await window.storage.get('paran:students');
+          const prevList = prev?.value ? JSON.parse(prev.value) : [];
+          if (Array.isArray(prevList) && prevList.length > 0) {
+            const serverIds = new Set(prevList.map(p => String(p.id)));
+            const blocked = tombstonedRef.current || [];
+            let list = dedupeById(blobToSave).filter(s => serverIds.has(String(s.id)) || !prevList.some(p => p.name === s.name && String(p.id) !== String(s.id)));
+            const have = new Set(list.map(s => String(s.id)));
+            const revived = prevList.filter(p => p && p.id && !have.has(String(p.id)) && !blocked.includes(p.name) && !list.some(s => s.name === p.name));
+            if (revived.length || list.length !== blobToSave.length) console.warn(`🛡️ 명부 보호: 옛 id 항목 ${blobToSave.length - list.length}건 제거 · 서버에만 있던 학생 ${revived.length}명 유지`);
+            blobToSave = [...list, ...revived];
+          }
+        } catch (e) { console.log('명부 보호 건너뜀:', e?.message || e); }
+        await window.storage.set('paran:students', JSON.stringify(dedupeById(blobToSave)));
       }
     } catch (e) {
       console.log('storage 학생 저장 오류:', e);
     }
 
+    // 🔐 바뀐 비밀번호를 서버로 (명부 저장 뒤에 — 서버가 새 학생 id를 명부에서 찾으므로)
+    if (pwUpdates.length > 0) {
+      setPasswordsOnServer({ target: 'students', updates: pwUpdates })
+        .then(r => {
+          console.log(`🔐 비밀번호 ${r?.updated ?? 0}건 서버 저장`);
+          if (r?.missing?.length) alert('⚠️ 명부 저장이 아직 서버에 반영되지 않아 일부 비밀번호가 저장되지 않았습니다. 잠시 뒤 비밀번호를 다시 저장해 주세요.');
+        })
+        .catch(e => { console.log('비밀번호 저장 오류:', e?.message || e); alert(`⚠️ 비밀번호가 저장되지 않았습니다.\n${e?.message || e}`); });
+    }
+
     // 4. ★ Firebase academies/default/students 개별 문서 저장
     if (isFirebaseConnected()) {
       try {
-        await saveStudentsToFirebase(newStudents);
+        await saveStudentsToFirebase(persistStudents); // 🔐 비밀번호 제외본
       } catch (e) {
         console.log('Firebase 학생 저장 오류:', e);
       }
     }
   };
 
+  // 🔐 선생님 명단은 teachers 문서에, 비밀번호는 서버(해시)에만.
+  //    새로 입력한 비밀번호(추가·변경)는 명단 저장 뒤 /api/auth/set-password 로 보낸다.
+  //    (saveTeachersToFirebase는 문서에 남아 있는 옛 비밀번호 칸을 건드리지 않고, 화면의 비밀번호는 문서에 쓰지 않는다)
   const saveTeachers = async (newTeachers) => {
+    const prevById = new Map((teachers || []).map(t => [String(t.id), t]));
+    const pwChanges = newTeachers.filter(t => typeof t.password === 'string' && t.password !== ''
+      && t.password !== prevById.get(String(t.id))?.password);
     setTeachers(newTeachers);
-    try { localStorage.setItem('paran:teachers', JSON.stringify(newTeachers)); } catch(e) {}
+    try { localStorage.setItem('paran:teachers', JSON.stringify(newTeachers.map(({ password, ...t }) => t))); } catch(e) {}
     if (isFirebaseConnected()) {
       try { await saveTeachersToFirebase(newTeachers); } catch(e) { console.log('Firebase 선생님 저장 오류:', e); }
     }
+    for (const t of pwChanges) {
+      try { await setPasswordsOnServer({ target: 'teacher', teacherId: String(t.id), password: t.password }); }
+      catch (e) { alert(`⚠️ ${t.name} 선생님 비밀번호가 저장되지 않았습니다.\n${e?.message || e}`); }
+    }
   };
 
-  const saveSettings = async (newPasswords) => {
-    try {
-      const currentSettings = { passwords: newPasswords };
-      setPasswords(newPasswords);
-      localStorage.setItem('paran:settings', JSON.stringify(currentSettings));
-      if (isFirebaseConnected()) {
-        await saveSettingsToFirebase(currentSettings);
-      }
-    } catch (e) {
-      console.log('설정 저장 오류:', e);
+  // 🔐 관리자(최고 관리자·원장·열람 원장) 비밀번호 — 서버(해시)에만 저장. 설정 문서에는 더 이상 쓰지 않는다.
+  //    바뀐 항목만 보낸다. currentPassword를 주면 서버가 현재 비밀번호를 확인한다(원장은 필수).
+  //    실패하면 Error를 던진다 (화면이 메시지를 보여 줌).
+  const saveSettings = async (newPasswords, { currentPassword } = {}) => {
+    const changed = ['superadmin', 'director', 'directorReadonly']
+      .filter(k => typeof newPasswords?.[k] === 'string' && newPasswords[k] !== '' && newPasswords[k] !== passwords[k]);
+    for (const key of changed) {
+      await setPasswordsOnServer({ target: 'admin', key, password: newPasswords[key], ...(currentPassword !== undefined ? { currentPassword } : {}) });
     }
+    if (changed.length) setPasswords(prev => ({ ...prev, ...Object.fromEntries(changed.map(k => [k, newPasswords[k]])) }));
+    return changed.length;
   };
 
   // 로그아웃
   const handleLogout = () => {
+    window.__paranLegacyLogin = false;
+    paranSignOut();
     tabHistory.current = [];
     BackButtonManager.pop('main-tab');
     BackButtonManager.pop('login-mode');
@@ -1508,12 +2415,23 @@ export default function ParanMathSystem() {
   // 로그인 전: 로그인 화면
   // 📝 블로그 라우팅 — 로그인 여부와 무관하게 /blog, /blog/{slug}는 공개
   const route = useRoute();
+  if (route.view === 'shared-report') {
+    // 예전에 보낸 /r/{token} 링크 — 서버가 그려 주는 보고서(/api/r/…)로 넘긴다 (실패하면 앱 안에서 그린다)
+    if (typeof window !== 'undefined' && !window.__sharedRedirected) { window.__sharedRedirected = true; window.location.replace(`/api/r/${route.slug}`); return null; }
+    return <SharedLessonReport token={route.slug} />;
+  }
   if (route.view === 'blog-list') {
     return <BlogListView onAdminAccess={() => navigateTo('/')} />;
   }
   if (route.view === 'blog-post') {
     return <BlogPostView slug={route.slug} onAdminAccess={() => navigateTo('/')}
       currentUserType={userType} currentStudent={loggedInStudent} currentTeacher={loggedInTeacher} />;
+  }
+
+  // 🔐 저장된 선생님 세션으로 앱을 열 때 — Firebase 로그인 복원(보통 1초 이내)이 끝나기 전에 화면이 뜨면
+  //    각 화면의 첫 읽기가 규칙에 거부돼 옛 캐시를 보여 주므로, 확인이 끝날 때까지 잠시 기다린다.
+  if (userType && !authReady) {
+    return <div className="min-h-screen flex items-center justify-center text-gray-400 text-sm">로그인 확인 중…</div>;
   }
 
   if (!userType) {
@@ -1593,9 +2511,18 @@ export default function ParanMathSystem() {
       console.log('saveMergedStudents(teacher):', '다른선생님학생:', otherStudents.length, '내학생:', updatedMyStudents.length, '전체:', merged.length);
       await saveStudents(merged);
     } else {
-      // ★ 원장은 전체 권한이므로, 전달된 목록 그대로 저장 (삭제/이동 학생 보존 안 함)
-      console.log('saveMergedStudents(director):', '전체:', updatedMyStudents.length);
-      await saveStudents(updatedMyStudents);
+      // ★ 원장: 전달된 목록을 그대로 저장하되, 퇴원·관이동 학생은 보존한다 (2026-11-02)
+      //    탭 대부분은 myStudents(재원생만)를 받으므로, 그 목록으로 저장하면 화면 state 에서 퇴원·관이동
+      //    학생이 통째로 사라져 원장 대시보드의 관이동·퇴원생 목록이 0명으로 보였다. (서버 문서는 이름 기준
+      //    재사용 + 상태 보존 병합 덕에 남아 있었지만 화면은 새로고침 전까지 비었다)
+      //    전달 목록에 같은 id가 있으면 그 쪽(방금 관이동 처리한 학생 등)을 쓴다.
+      const gone = currentAll.filter(s =>
+        (s.status === 'withdrawn' || s.status === 'transferred') &&
+        !updatedMyStudents.some(u => String(u.id) === String(s.id))
+      );
+      const merged = gone.length ? [...updatedMyStudents, ...gone] : updatedMyStudents;
+      console.log('saveMergedStudents(director):', '전달:', updatedMyStudents.length, '보존(퇴원·관이동):', gone.length, '전체:', merged.length);
+      await saveStudents(merged);
     }
   };
 
@@ -1612,21 +2539,29 @@ export default function ParanMathSystem() {
       { id: 'gamification', label: '🎮 게이미피케이션', icon: Trophy },
       { id: 'ticket-approval', label: '🎫 면제권 승인', icon: ClipboardCheck },
       { id: 'report', label: '📋 학습 보고서', icon: FileText },
+      { id: 'tests', label: '🧪 테스트 기록', icon: ClipboardCheck }, // 학생별 모든 테스트 — 날짜·범위·점수·결과 (2026-10-28)
       { id: 'wrongnotes', label: '📝 오답노트', icon: PenTool },
+      { id: 'conquest', label: '🔁 오답 정복', icon: RefreshCw },
       { id: 'homework', label: '📚 숙제 관리', icon: ClipboardCheck },
       { id: 'attendance', label: '✅ 출결 관리', icon: UserCheck },
       { id: 'payment', label: '💰 수업료 관리', icon: Wallet },
       { id: 'diagnosis', label: '🧠 진단/분석', icon: Brain },
       { id: 'notice', label: '📢 알림장', icon: Bell },
       { id: 'consult', label: '💬 상담 메모', icon: MessageSquare },
+      { id: 'community', label: '👪 학부모 게시판', icon: MessageSquare },
       { id: 'parent-notify', label: '📱 학부모 알림', icon: Bell },
       { id: 'schedule', label: '📅 일정표', icon: Calendar },
       { id: 'students', label: '👨‍🎓 학생 관리', icon: Users },
     ];
     
-    // 선생님: 수업료 관리 제외
+    // 선생님: 수업료 관리 제외 (+ 원장이 권한을 준 선생님은 랜딩 페이지 편집 탭)
     if (userType === 'teacher') {
-      return baseTabs.filter(t => t.id !== 'payment');
+      const tt = baseTabs.filter(t => t.id !== 'payment');
+      if (loggedInTeacher && landingEditorIds.includes(String(loggedInTeacher.id))) {
+        tt.push({ id: 'landing-edit', label: '🌐 랜딩 페이지', icon: FileText });
+        tt.push({ id: 'blog-admin', label: '📝 블로그·소식·공지', icon: FileText });
+      }
+      return tt;
     }
     
     // 원장: 원장 대시보드 + 기본 탭 + 통계 + 설정 + 비밀번호 관리
@@ -1647,6 +2582,7 @@ export default function ParanMathSystem() {
         { id: 'director-dashboard', label: '🏢 원장 대시보드', icon: Building },
         { id: 'students', label: '👨‍🎓 학생 관리', icon: Users },
         { id: 'report', label: '📋 학습 보고서', icon: FileText },
+        { id: 'tests', label: '🧪 테스트 기록', icon: ClipboardCheck },
         { id: 'wrongnotes', label: '📝 오답노트', icon: BookOpen },
         { id: 'statistics', label: '📊 통계', icon: BarChart3 },
       ];
@@ -1784,11 +2720,17 @@ export default function ParanMathSystem() {
         {activeTab === 'report' && (
           <LearningReportTab students={myStudents} saveStudents={readOnlySave} userType={userType} loggedInTeacher={loggedInTeacher} teachers={teachers} isReadOnly={isReadOnly} />
         )}
+        {activeTab === 'tests' && (
+          <TestHistoryTab students={myStudents} />
+        )}
         {activeTab === 'wrongnotes' && (
           <WrongNotesTab students={myStudents} saveStudents={readOnlySave} isReadOnly={isReadOnly} />
         )}
         {activeTab === 'wrongbank' && (
           <WrongProblemBankTab students={myStudents} saveStudents={saveMergedStudents} />
+        )}
+        {activeTab === 'conquest' && (
+          <ConquestTab students={myStudents} isReadOnly={isReadOnly} />
         )}
         {activeTab === 'homework' && (
           <HomeworkTab students={myStudents} saveStudents={saveMergedStudents} />
@@ -1808,6 +2750,13 @@ export default function ParanMathSystem() {
             readonlyKeys={userType === 'teacher' ? ['paran:notices:director'] : (userType === 'director' || userType === 'superadmin') ? ['paran:notices'] : []}
           />
         )}
+        {activeTab === 'community' && (
+          <div className="max-w-3xl">
+            <CommunityBoard mode="staff" canReply={!isReadOnly}
+              canDelete={userType === 'director' || userType === 'superadmin'}
+              onWriteNotice={userType === 'director' || userType === 'superadmin' ? () => setActiveTab('notice') : null} />
+          </div>
+        )}
         {activeTab === 'consult' && (
           <ConsultTab students={myStudents} saveStudents={saveMergedStudents} storageKey={userType === 'director' || userType === 'superadmin' ? 'paran:consults:director' : 'paran:consults'} />
         )}
@@ -1820,8 +2769,11 @@ export default function ParanMathSystem() {
         {activeTab === 'parent-pw' && (
           <ParentPasswordTab students={myStudents} saveStudents={readOnlySave} />
         )}
-        {activeTab === 'blog-admin' && (
-          <BlogAdminTab />
+        {activeTab === 'blog-admin' && (userType !== 'teacher' || (loggedInTeacher && landingEditorIds.includes(String(loggedInTeacher.id)))) && (
+          <BlogAdminTab editorName={userType === 'teacher' ? (loggedInTeacher?.name || '') : '원장'} />
+        )}
+        {activeTab === 'landing-edit' && userType === 'teacher' && loggedInTeacher && landingEditorIds.includes(String(loggedInTeacher.id)) && (
+          <LandingEditorView editorName={loggedInTeacher.name} />
         )}
         {activeTab === 'statistics' && (
           <StatisticsTab students={myStudents} isReadOnly={isReadOnly} />
@@ -1850,103 +2802,132 @@ export default function ParanMathSystem() {
 
 // ========== 랜딩 페이지 기본 콘텐츠 (원장이 편집 가능) ==========
 const DEFAULT_LANDING = {
+  ...MOLIP_DEFAULTS, // 🏫 학원 소개 · 커리큘럼 · 공지 구역 (src/MolipSections.jsx)
   // 네비게이션
   nav_name: '파란수학학원',
   nav_sub: '몰입관',
 
   // 히어로
-  hero_badge: '수학 전문 몰입 교육 · 개인 맞춤형 학습 시스템',
-  hero_headline1: '수학이 두렵다면,',
-  hero_headline2: '몰입으로 바꿔드립니다',
-  hero_sub1: '수포자도 자신감 있는 수학 실력자로 만드는',
-  hero_sub2: '파란수학학원 몰입관의 차별화된 수학 교육을 경험하세요.',
-  hero_cta1: '🚀 학원 시스템 접속',
-  hero_cta2: '학원 소개 ↓',
+  hero_badge: '수학 몰입 교육 · 직접 설계한 학습 시스템',
+  hero_headline1: '점수는 결과입니다.',
+  hero_headline2: '몰입관은 과정을 보여 드립니다.',
+  hero_headline2_color: '#e6c77a', // 강조 줄 색 (랜딩 편집기에서 변경 가능)
+  hero_sub1: '수업 3시간의 몰입도, 숙제의 질, 틀린 문제의 끝까지 —',
+  hero_sub2: '아이의 공부가 만들어지는 모든 과정이 기록되고, 학부모님 손안에 도착합니다.',
+  hero_cta1: '학원 시스템 접속',
+  hero_cta2: '성과 확인하기 ↓',
 
   // 히어로 통계 (4개)
-  stat0_num: '98%', stat0_label: '수강생 성적 향상율',
-  stat1_num: '1:1', stat1_label: '개인 맞춤 학습 플랜',
-  stat2_num: '24h', stat2_label: '학부모 실시간 리포트',
-  stat3_num: '∞',  stat3_label: '오답 반복 복습 시스템',
+  stat0_num: '75%', stat0_label: '한 학기 만에 성적 순위가 오른 학생',
+  stat1_num: '1위', stat1_label: '비교 5개 팀 중 순위 상승폭',
+  stat2_num: '3시간', stat2_label: '매 수업, 그 자리에서 남기는 기록',
+  stat3_num: '0.3층', stat3_label: '질문 한 번이 쌓아 올리는 몰입의 탑',
+  stat_note: '※ 1학기 기말 → 2학기 중간, 두 시험을 모두 응시한 316명의 실제 성적 비교 (몰입관 28명)',
+
+  // 숫자로 증명 섹션
+  proof_badge: 'PROVEN BY NUMBERS',
+  proof_h2a: '한 학기 만에,',
+  proof_h2b: '4명 중 3명의 순위가 올랐습니다',
+  proof_desc: '같은 두 시험을 치른 316명의 실제 성적을 비교했습니다. 몰입관 학생 28명은 백분위 순위가 평균 18.5p 올라 비교한 5개 팀 중 1위였고, 4명 중 3명이 상승했습니다. 광고 문구가 아니라 시험지 위의 숫자입니다.',
+  proof_link: '분석 전문 읽어 보기',
+  proof0_num: '+18.5p', proof0_label: '몰입관 학생 백분위 순위 평균 상승폭',
+  proof1_num: '28명', proof1_label: '비교에 포함된 몰입관 학생',
+  proof2_num: '316명', proof2_label: '두 시험 모두 응시한 전체 비교 대상',
+  proof3_num: '5팀 중 1위', proof3_label: '순위 상승폭 비교 결과',
 
   // 특장점 섹션
-  feat_section_badge: '왜 파란수학학원 몰입관인가요?',
-  feat_section_h2a: '일반 학원과는 다른',
-  feat_section_h2b: '파란만의 차별점',
-  feat_section_desc: '단순 문제 풀이가 아닌 진짜 이해와 몰입으로, 수학의 재미를 찾아드립니다.',
+  feat_section_badge: 'WHY 몰입관',
+  feat_section_h2a: '대부분의 학원은 결과를 알려 드립니다.',
+  feat_section_h2b: '몰입관은 과정을 보여 드립니다.',
+  feat_section_desc: '수업 · 숙제 · 오답 · 보상 · 학부모 안내가 따로 놀지 않고 하나로 이어진, 몰입관이 직접 설계한 시스템입니다.',
 
   // 4대 특장점 카드
-  feat0_icon: '🎯', feat0_title: '몰입 집중 교육',
-  feat0_desc: '한 개념을 완전히 이해할 때까지 반복 훈련. 건너뜀 없는 완전 학습으로 수학의 뿌리를 잡습니다.',
-  feat1_icon: '📊', feat1_title: '데이터 기반 맞춤 학습',
-  feat1_desc: '시험·문제풀이 오답을 자동 분석해 취약 유형을 파악하고, 개인 맞춤 학습 플랜을 제공합니다.',
-  feat2_icon: '📱', feat2_title: '학부모 실시간 리포트',
-  feat2_desc: '수업 후 즉시 학습 보고서 제공. 출결·성취도·반복 알림까지 모든 정보를 실시간으로 공유합니다.',
-  feat3_icon: '🔄', feat3_title: '체계적 반복 복습',
-  feat3_desc: '오답 문제를 잊기 전에 다시 학습하는 과학적 복습 주기 시스템으로 장기 기억을 만듭니다.',
+  feat0_icon: '🧾', feat0_title: '수업 3시간이 그대로 기록됩니다',
+  feat0_desc: '출결·숙제의 질·오답 수정·몰입도 5단계·질문 횟수까지, 선생님이 교실에서 그 자리에 남깁니다. 기억이 아니라 기록으로 상담합니다.',
+  feat1_icon: '🎯', feat1_title: '틀린 문제는 끝까지 따라갑니다',
+  feat1_desc: '시험과 교재의 오답을 자동으로 모아 유형을 분석하고, 잊기 전에 다시 풀게 하는 오답 정복 시스템. 같은 실수를 두 번 하지 않게 합니다.',
+  feat2_icon: '🏰', feat2_title: '노력이 눈에 보이는 층수가 됩니다',
+  feat2_desc: '시험·숙제·태도·자습·끈기가 모두 몰입의 탑 층수로 쌓입니다. 점수가 낮아도 참여와 끈기만으로 올라가고, 층수는 면제권·보상으로 돌아옵니다.',
+  feat3_icon: '📱', feat3_title: '학부모님 손안에 도착합니다',
+  feat3_desc: '회차별 학습 보고서, 그날 수업 체크, 복습 알림, 면제권 승인까지. 묻지 않아도 오늘 수업이 학부모 페이지에 그대로 나타납니다.',
 
-  // 학원 특징 6개
-  detail0_icon: '🧠', detail0_title: '완전 학습 보장',
-  detail0_desc: '한 개념을 완벽히 이해할 때까지 다음 단계로 나아가지 않습니다. 건너뜀 없이 단계별로 완성해야 진짜 실력이 됩니다.',
-  detail0_b1: '개념 → 유형 → 심화 3단계 학습', detail0_b2: '이해 확인 후 다음 단계 진행', detail0_b3: '취약 개념 집중 반복',
+  // 하나로 이어진 시스템 (5단계 흐름)
+  flow_badge: 'ONE CONNECTED SYSTEM',
+  flow_h2a: '선생님이 교실에서 누르는 순간,',
+  flow_h2b: '모든 것이 한 몸처럼 움직입니다',
+  flow_desc: '시중 프로그램을 사 온 것이 아닙니다. 몰입관의 수업 방식에 맞춰 처음부터 직접 설계했기에 가능한 구조입니다.',
+  flow0_icon: '🧾', flow0_title: '수업 체크', flow0_desc: '입실부터 마무리까지 태블릿으로 그 자리에서 기록',
+  flow1_icon: '📋', flow1_title: '학습 보고서', flow1_desc: '과제 완료 여부·시험 점수가 회차별 보고서에 자동 저장',
+  flow2_icon: '🔁', flow2_title: '오답 정복', flow2_desc: '틀린 문제가 오답노트로 모이고 복습 날짜가 잡힘',
+  flow3_icon: '🏰', flow3_title: '몰입의 탑', flow3_desc: '질문 한 번, 숙제 한 번이 층수로 쌓여 보상으로',
+  flow4_icon: '👨‍👩‍👧', flow4_title: '학부모 페이지', flow4_desc: '그날 수업 전체가 학부모님 화면에 바로 도착',
 
-  detail1_icon: '📋', detail1_title: '수업 후 즉시 리포트',
-  detail1_desc: '매 수업 후 선생님이 상세 학습 보고서를 작성합니다. 학부모님은 앱에서 즉시 확인하실 수 있습니다.',
-  detail1_b1: '출결 현황 실시간 확인', detail1_b2: '시험 점수 및 오답 번호 공유', detail1_b3: '선생님 코멘트 & 다음 수업 안내',
+  // 시스템 상세 6
+  detail_badge: 'THE SYSTEM',
+  detail_h2a: '아이의 공부를 완성하는',
+  detail_h2b: '여섯 개의 장치',
 
-  detail2_icon: '🔔', detail2_title: '반복 학습 알림 시스템',
-  detail2_desc: '오답을 잊기 전에 다시 학습하는 과학적 복습 주기. 선생님이 설정한 알림이 학부모·학생에게 자동 발송됩니다.',
-  detail2_b1: '시험·교재 오답 자동 수집', detail2_b2: '맞춤 복습 날짜 설정', detail2_b3: '학부모·학생 동시 알림',
+  detail0_icon: '🧾', detail0_title: '수업 체크',
+  detail0_desc: '수업 3시간 동안 있었던 일을 기록합니다. 숙제를 했는지가 아니라 어떻게 했는지, 집중했는지가 아니라 몇 시에 무엇을 했는지까지.',
+  detail0_b1: '출결 · 숙제의 질 · 풀이과정 · 오답 수정 개수', detail0_b2: '몰입도 5단계 · 집중 학습 시간', detail0_b3: '공개된 기준의 보충 시간 자동 계산',
 
-  detail3_icon: '🎮', detail3_title: '학습 게이미피케이션',
-  detail3_desc: '경험치(EXP)·뱃지·스트릭으로 학습 동기를 유지합니다. 수학 공부가 게임처럼 즐거워집니다.',
-  detail3_b1: '출석 연속 기록(스트릭) 시스템', detail3_b2: '성취 뱃지 30종+', detail3_b3: '반 내 실시간 랭킹',
+  detail1_icon: '📋', detail1_title: '회차별 학습 보고서',
+  detail1_desc: '매 수업의 진도·시험·과제·학습 태도를 회차별로 남깁니다. 시험은 문항별 채점판으로 오답 유형까지 기록됩니다.',
+  detail1_b1: '문항별 O/X 채점 · 균등 배점 자동 점수', detail1_b2: '오답 유형 12종 분류 · 취약 유형 통계', detail1_b3: '상장 · 숙제 면제 자동 부여',
 
-  detail4_icon: '🏫', detail4_title: '소규모 집중 수업',
-  detail4_desc: '대형 학원의 획일화된 수업이 아닌, 학생 한 명 한 명의 수준과 속도에 맞춘 소규모 집중 지도.',
-  detail4_b1: '학생별 개인 학습 플랜', detail4_b2: '진도 유연하게 조정', detail4_b3: '1:1 질문 가능한 환경',
+  detail2_icon: '🔁', detail2_title: '오답 정복 · 반복 학습',
+  detail2_desc: '시험과 교재에서 틀린 문제가 자동으로 오답노트에 모이고, 잊기 전에 다시 푸는 날짜가 잡힙니다. 유사 문제로 한 번 더 확인합니다.',
+  detail2_b1: '오답 자동 수집 · 복습 주기 알림', detail2_b2: '유사 문제 · 오답 정복 재시험', detail2_b3: '정답률 · 정복률 추이 그래프',
 
-  detail5_icon: '📈', detail5_title: '데이터로 증명하는 성장',
-  detail5_desc: '오답 유형 분석, 정확도 추이, 시험 점수 변화를 시각화하여 성장 과정을 한눈에 확인할 수 있습니다.',
-  detail5_b1: '매 수업 정확도 트래킹', detail5_b2: '오답 유형별 통계', detail5_b3: '기간별 성취도 분석',
+  detail3_icon: '🏰', detail3_title: '몰입의 탑 · 영토 점령',
+  detail3_desc: '시험·숙제·태도·자습·끈기가 모두 층수로 쌓입니다. 마일스톤마다 면제권 같은 진짜 보상이 있고, 반 친구들과 영토를 두고 겨룹니다.',
+  detail3_b1: '참여 · 끈기 보상으로 수학이 어려운 학생도 성장', detail3_b2: '마일스톤 보상 · 면제권 · 선생님 포인트', detail3_b3: '몰입의 나무 · 영토 점령 배틀',
+
+  detail4_icon: '🧠', detail4_title: '진단 · 분석',
+  detail4_desc: '정확도 추이, 오답 유형 통계, 정기고사 분석을 한눈에. 반별 대시보드로 선생님이 매일 아이의 위치를 확인합니다.',
+  detail4_b1: '학생별 취약 유형 · 성적 추이', detail4_b2: '반별 · 기간별 성취도 비교', detail4_b3: 'AI 학습 리포트',
+
+  detail5_icon: '👨‍👩‍👧', detail5_title: '학부모 · 학생 페이지',
+  detail5_desc: '앱을 설치하면 학습 보고서, 수업 체크, 알림장, 복습 알림, 면제권 승인이 휴대폰으로 도착합니다. 학생은 미션·챌린지·랭킹으로 스스로 움직입니다.',
+  detail5_b1: '학습 보고서 · 그날 수업 체크 즉시 확인', detail5_b2: '알림장 · 복습 알림 · 면제권 승인', detail5_b3: '학생 미션 · 자습 기록 · 마인드셋',
 
   // 프로그램 섹션
-  prog_section_badge: '교육 프로그램',
+  prog_section_badge: 'PROGRAMS',
   prog_section_h2a: '모든 학년, 모든 수준을 위한',
-  prog_section_h2b: '맞춤형 과정',
+  prog_section_h2b: '몰입 과정',
 
   prog0_icon: '🌱', prog0_grade: '초등', prog0_sub: '3~6학년',
-  prog0_desc: '수학의 기초 개념과 연산 원리를 탄탄하게. 수학을 좋아하는 아이로 만들어 드립니다.',
+  prog0_desc: '연산의 원리와 기초 개념을 단단하게. 수학을 좋아하는 아이로 시작합니다.',
   prog1_icon: '📈', prog1_grade: '중등', prog1_sub: '1~3학년',
-  prog1_desc: '중학 수학의 핵심 개념 완성. 고등학교 수학을 위한 탄탄한 기반을 다집니다.',
+  prog1_desc: '중학 수학의 핵심 개념 완성. 내신과 고등 수학을 위한 기반을 다집니다.',
   prog2_icon: '🏆', prog2_grade: '고등', prog2_sub: '1~3학년',
-  prog2_desc: '수능·내신을 위한 심화 개념과 유형 정복. 목표 성적을 현실로 만들어 드립니다.',
-  prog3_icon: '💪', prog3_grade: '수포자', prog3_sub: '특별 집중반',
-  prog3_desc: '수학을 포기했던 학생을 위한 맞춤 회복 프로그램. 단계별 재건으로 자신감을 되찾아 드립니다.',
+  prog2_desc: '수능·내신을 위한 심화 개념과 유형 정복. 목표 성적을 현실로 만듭니다.',
+  prog3_icon: '💪', prog3_grade: '수포자', prog3_sub: '회복 집중반',
+  prog3_desc: '수학을 포기했던 학생을 위한 단계별 재건. 참여와 끈기부터 보상받으며 자신감을 되찾습니다.',
 
-  // 감성 CTA 섹션
-  cta_h2a: '수학 불안을 자신감으로.',
-  cta_h2b: '파란수학학원 몰입관이 함께합니다.',
-  cta_sub1: '"수학은 원래 어렵다"는 말은 틀렸습니다.',
-  cta_sub2: '제대로 된 방법으로 배운 적이 없었을 뿐입니다.',
-  cta_q0: '수학을 포기했나요?',    cta_a0: '수포자 탈출 집중 프로그램',
-  cta_q1: '성적이 제자리인가요?',  cta_a1: '데이터 기반 취약점 집중 공략',
-  cta_q2: '시험이 두렵나요?',      cta_a2: '실전 대비 반복 훈련 시스템',
-  cta_btn: '지금 바로 시작하기 →',
+  // 철학 CTA 섹션
+  cta_h2a: '과정이 보이면,',
+  cta_h2b: '습관이 바뀝니다.',
+  cta_sub1: '감시가 아니라 공정함입니다. 기준은 미리 공개되고 모든 학생에게 똑같이 적용되며,',
+  cta_sub2: '잘한 행동도 똑같이 기록되어 보상으로 돌아옵니다.',
+  cta_q0: '수학을 포기했나요?',    cta_a0: '참여·끈기만으로도 탑이 올라가는 회복 프로그램',
+  cta_q1: '성적이 제자리인가요?',  cta_a1: '오답 유형 분석으로 취약점만 집중 공략',
+  cta_q2: '학원에서 뭘 하는지 모르겠나요?', cta_a2: '수업 3시간이 학부모 페이지에 그대로',
+  cta_btn: '지금 시작하기 →',
 
   // 하단 로그인 CTA
-  login_h2: '학원 관리 시스템에 접속하기',
-  login_sub: '학생·학부모·선생님·원장 모두 이 시스템을 통해 연결됩니다.',
+  login_h2: '학원 시스템에 접속하기',
+  login_sub: '학생 · 학부모 · 선생님 · 원장이 같은 기록을 보며 같은 방향으로 갑니다.',
 
   // 푸터
   footer_name: '파란수학학원 몰입관',
-  footer_tagline: '몰입으로 완성하는 수학 실력 · 수포자도 자신감 있는 수학 실력자로',
+  footer_tagline: '성적은 오늘의 3시간이 쌓여 오릅니다. 몰입관은 그 3시간을 보여 드리는 학원입니다.',
 };
 
 // localStorage에서 랜딩 콘텐츠 로드 (동기)
 function loadLandingContent() {
   try {
-    const saved = localStorage.getItem('paran:landingContent');
+    const saved = localStorage.getItem('paran:landingContent:v2');
     if (saved) return { ...DEFAULT_LANDING, ...JSON.parse(saved) };
   } catch (e) {}
   return { ...DEFAULT_LANDING };
@@ -2064,6 +3045,9 @@ function getRoute() {
   if (p === '/blog' || p === '/blog/') return { view: 'blog-list', slug: null };
   const m = p.match(/^\/blog\/([^/?#]+)\/?$/);
   if (m) return { view: 'blog-post', slug: decodeURIComponent(m[1]) };
+  // 📄 수업 정밀 보고서 공개 링크 — /r/{token}
+  const r = p.match(/^\/r\/([A-Za-z0-9_-]{16,64})\/?$/);
+  if (r) return { view: 'shared-report', slug: r[1] };
   return { view: 'app', slug: null };
 }
 
@@ -2172,7 +3156,8 @@ function mdToHtml(md) {
   if (!md) return '';
   // 우선 HTML 이스케이프
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  let txt = esc(String(md));
+  // 🆕 줄바꿈 정규화 — 윈도우(CRLF)·맥(CR)에서 붙여넣은 글도 문단이 정상 분리되도록
+  let txt = esc(String(md).replace(/\r\n?/g, '\n'));
   // 인라인 스타일 제거 — 반응형 스타일은 .blog-content CSS로 통일
   // 인라인 코드
   txt = txt.replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -2191,6 +3176,12 @@ function mdToHtml(md) {
   const blocks = txt.split(/\n{2,}/);
   const html = blocks.map(block => {
     const lines = block.split(/\n/);
+    // 📦 글 상자 — 첫 줄 ":::tip 제목" … 마지막 줄 ":::" (tip·info·warn·notice)
+    const co = lines[0].match(/^:::\s*(tip|info|warn|notice)\s*(.*)$/);
+    if (co) {
+      const body = lines.slice(1).filter(l => !/^:::\s*$/.test(l));
+      return `<div class="blog-callout blog-callout-${co[1]}">${co[2] ? `<strong class="blog-callout-title">${co[2]}</strong>` : ''}<p>${body.join('<br/>')}</p></div>`;
+    }
     // 헤딩
     const h = block.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
@@ -2198,14 +3189,32 @@ function mdToHtml(md) {
       const tag = `h${Math.min(6, lv)}`;
       return `<${tag}>${h[2]}</${tag}>`;
     }
+    // 🆕 구분선 — --- / *** / ___
+    if (/^\s*([-*_])\1{2,}\s*$/.test(block)) return '<hr/>';
+    // 🆕 표 (GFM) — 2번째 줄이 |---|---| 구분행이면 표로 변환
+    if (lines.length >= 2 && /^\s*\|/.test(lines[0]) && /^\s*\|?[\s:-]*-[\s|:-]*$/.test(lines[1])) {
+      const cells = (l) => l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim());
+      // 정렬 지정( :---, :---:, ---: ) 파싱
+      const aligns = cells(lines[1]).map(c => {
+        const l = c.startsWith(':'), r = c.endsWith(':');
+        return l && r ? 'center' : r ? 'right' : l ? 'left' : '';
+      });
+      const at = (i) => (aligns[i] ? ` style="text-align:${aligns[i]}"` : '');
+      const head = `<thead><tr>${cells(lines[0]).map((c, i) => `<th${at(i)}>${c}</th>`).join('')}</tr></thead>`;
+      const body = lines.slice(2).filter(l => l.trim()).map(l =>
+        `<tr>${cells(l).map((c, i) => `<td${at(i)}>${c}</td>`).join('')}</tr>`).join('');
+      return `<div class="blog-table-wrap"><table>${head}<tbody>${body}</tbody></table></div>`;
+    }
     // 목록
     if (lines.every(l => /^\s*[-*]\s+/.test(l))) {
       const items = lines.map(l => `<li>${l.replace(/^\s*[-*]\s+/, '')}</li>`).join('');
       return `<ul>${items}</ul>`;
     }
-    // 인용
-    if (lines.every(l => /^\s*>\s*/.test(l))) {
-      const inner = lines.map(l => l.replace(/^\s*>\s?/, '')).join('<br/>');
+    // 인용 — 🆕 위에서 HTML 이스케이프를 거쳐 '>'가 '&gt;'로 바뀐 뒤라 그것으로 찾아야 한다.
+    //   (예전엔 '>'를 그대로 찾아 앱 화면에서만 인용구가 만들어지지 않았다. 프리렌더는 정상이라
+    //    새로고침 전에는 인용구가 보이다가 앱이 뜨면 평범한 문단으로 바뀌는 현상이 있었다)
+    if (lines.every(l => /^\s*(&gt;|>)\s*/.test(l))) {
+      const inner = lines.map(l => l.replace(/^\s*(&gt;|>)\s?/, '')).join('<br/>');
       return `<blockquote><p>${inner}</p></blockquote>`;
     }
     return `<p>${lines.join('<br/>')}</p>`;
@@ -2241,23 +3250,94 @@ const BLOG_RESPONSIVE_CSS = `
   .blog-content img { max-width: 100%; height: auto; border-radius: 12px; display: block; margin: 16px auto; }
   .blog-content h1, .blog-content h2, .blog-content h3, .blog-content h4 { color: #0f172a; line-height: 1.4; word-break: keep-all; }
   .blog-content h2 { font-size: 24px; font-weight: 900; margin: 32px 0 14px; padding-left: 12px; border-left: 4px solid #2563eb; }
-  .blog-content h3 { font-size: 19px; font-weight: 800; margin: 28px 0 12px; }
-  .blog-content h4 { font-size: 17px; font-weight: 700; margin: 22px 0 10px; }
+  /* 🎨 본문 소제목 — 마크다운 ##/### 는 h3/h4가 되므로 색은 여기에 준다.
+     (예전엔 h2에만 색이 있어 실제 글은 검은 굵은 글씨만 이어져 밋밋했다) */
+  .blog-content h3 { font-size: 21px; font-weight: 900; color: #1e3a8a; margin: 40px 0 13px;
+    padding-bottom: 9px; border-bottom: 2px solid #e0e7ff; position: relative; }
+  .blog-content h3::after { content: ''; position: absolute; left: 0; bottom: -2px;
+    width: 48px; height: 2px; background: #2563eb; }
+  .blog-content h3:first-child { margin-top: 4px; }
+  .blog-content h4 { font-size: 16.5px; font-weight: 800; color: #1d4ed8; margin: 28px 0 8px;
+    padding-left: 11px; border-left: 3px solid #93c5fd; }
   .blog-content p { margin: 12px 0; }
   .blog-content ul, .blog-content ol { padding-left: 1.4em; margin: 12px 0; }
   .blog-content li { margin: 4px 0; line-height: 1.75; }
   .blog-content li + li { margin-top: 6px; }
-  .blog-content blockquote { border-left: 4px solid #2563eb; background: #f1f5f9; padding: 12px 16px; margin: 16px 0; color: #334155; border-radius: 0 8px 8px 0; }
+  /* 🎨 인용 — 글의 핵심 메시지가 담기는 자리라 따뜻한 강조색으로 분리 */
+  .blog-content blockquote { border: 0; border-left: 4px solid #fbbf24;
+    background: linear-gradient(90deg, #fffbeb, #fffdf7); padding: 15px 20px; margin: 24px 0;
+    color: #78350f; font-size: 16.5px; line-height: 1.75; border-radius: 0 10px 10px 0; }
+  .blog-content blockquote strong { color: #92400e; }
   .blog-content blockquote p { margin: 4px 0; }
+
+  /* 📦 글 상자 (:::tip / info / warn / notice) */
+  .blog-callout { border-radius: 12px; padding: 14px 16px; margin: 20px 0; border: 1px solid; font-size: 15.5px; line-height: 1.75; }
+  .blog-callout p { margin: 0; }
+  .blog-callout-title { display: block; font-weight: 900; margin-bottom: 4px; }
+  .blog-callout-tip { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  .blog-callout-info { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+  .blog-callout-warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .blog-callout-notice { background: #0f1f3d; border-color: #0f1f3d; color: #e6d4a8; }
+  .blog-callout-notice .blog-callout-title { color: #fff; }
+  /* 🎨 디자인 폼 — 글마다 고르는 본문 모양 (bd-default 는 기본 스타일 그대로) */
+  .blog-content.bd-notice { border-top: 6px solid #0f1f3d; border-radius: 4px 4px 14px 14px; }
+  .blog-content.bd-notice h3 { color: #0f1f3d; border-bottom: 2px solid #0f1f3d; }
+  .blog-content.bd-notice h3::after { display: none; }
+  .blog-content.bd-notice table th { background: #0f1f3d; color: #fff; }
+  .blog-content.bd-magazine { font-family: 'Noto Serif KR', serif; line-height: 2.05; font-size: 16.5px; border: 0; padding: 36px 30px; }
+  .blog-content.bd-magazine > p:first-of-type::first-letter { float: left; font-size: 3.1em; line-height: 0.95; font-weight: 900; padding: 4px 8px 0 0; color: #a88a4a; }
+  .blog-content.bd-magazine h3 { font-family: 'Noto Serif KR', serif; color: #0f1f3d; border-bottom: 0; text-align: center; margin: 48px 0 16px; }
+  .blog-content.bd-magazine h3::after { left: 50%; transform: translateX(-50%); width: 36px; background: #c6a969; }
+  .blog-content.bd-magazine blockquote { border-left: 0; border-top: 2px solid #c6a969; border-bottom: 2px solid #c6a969; background: none; text-align: center; font-size: 18px; color: #0f1f3d; }
+  .blog-content.bd-letter { background: #fffaf0; border-color: #ecdcb8; font-family: 'Noto Serif KR', serif; line-height: 2.1; color: #4a3b22; padding: 38px 32px; }
+  .blog-content.bd-letter h3 { color: #6b4e1e; border-bottom: 1px dashed #d9c49a; }
+  .blog-content.bd-letter h3::after { display: none; }
+  .blog-content.bd-letter > p:last-child { text-align: right; }
+  .blog-content.bd-card { background: transparent; border: 0; padding: 0; }
+  .blog-content.bd-card > * { border-radius: 14px; padding: 16px 18px; margin: 0 0 10px; }
+  .blog-content.bd-card > *:not(.blog-callout) { background: #fff; border: 1px solid #e2e8f0; }
+  .blog-content.bd-card > h3 { margin: 26px 0 0; border-radius: 14px 14px 0 0; border-bottom: 0; background: #0f1f3d; color: #fff; padding: 12px 18px; font-size: 18px; }
+  .blog-content.bd-card > h3::after { display: none; }
+  .blog-content.bd-card > h3 + * { border-radius: 0 0 14px 14px; border-top: 0; }
+  .blog-content.bd-card > hr { display: none; }
+  .blog-content.bd-card > .blog-table-wrap { padding: 8px; }
   .blog-content pre { background: #0f172a; color: #f8fafc; padding: 14px 16px; border-radius: 10px; overflow-x: auto; margin: 16px 0; font-size: 13px; -webkit-overflow-scrolling: touch; }
   .blog-content code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 0.92em; font-family: 'D2Coding', Consolas, Monaco, monospace; }
   .blog-content pre code { background: transparent; padding: 0; color: inherit; font-size: 13px; }
   .blog-content a { color: #2563eb; text-decoration: underline; word-break: break-all; }
-  .blog-content strong { font-weight: 800; color: #0f172a; }
+  /* 🎨 강조 — 눈이 핵심 문구를 먼저 잡도록 파란색. 거의 검정이던 예전보다 훨씬 잘 읽힌다 */
+  .blog-content strong { font-weight: 700; color: #1d4ed8; }
+  .blog-content em { font-style: normal; color: #475569; background: #f1f5f9;
+    padding: 1px 6px; border-radius: 4px; font-size: 0.96em; }
+  /* 🎨 목록 — 기본 점 대신 파란 원형 마커 */
+  .blog-content ul { list-style: none; padding-left: 2px; }
+  .blog-content ul > li { position: relative; padding-left: 19px; }
+  .blog-content ul > li::before { content: ''; position: absolute; left: 3px; top: 0.6em;
+    width: 6px; height: 6px; border-radius: 50%; background: #60a5fa; }
   .blog-content hr { border: 0; border-top: 1px solid #e2e8f0; margin: 28px 0; }
-  .blog-content table { display: block; overflow-x: auto; border-collapse: collapse; width: 100%; margin: 16px 0; -webkit-overflow-scrolling: touch; }
-  .blog-content th, .blog-content td { border: 1px solid #e2e8f0; padding: 8px 12px; text-align: left; vertical-align: top; }
-  .blog-content th { background: #f8fafc; font-weight: 700; }
+  /* 📊 표 — 가로 스크롤 래퍼 + 세련된 카드형 스타일 */
+  .blog-table-wrap { margin: 22px 0; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 1px 3px rgba(15,23,42,0.05); background: #fff; }
+  .blog-content table { border-collapse: collapse; width: 100%; margin: 0; font-size: 15px; min-width: 460px; }
+  .blog-content thead th { background: linear-gradient(180deg, #1e3a8a, #1d4ed8); color: #fff; font-weight: 700; font-size: 13.5px; letter-spacing: -0.2px; padding: 12px 14px; text-align: center; border: 0; white-space: nowrap; }
+  .blog-content thead th:first-child { border-top-left-radius: 11px; }
+  .blog-content thead th:last-child { border-top-right-radius: 11px; }
+  .blog-content tbody td { border: 0; border-top: 1px solid #eef2f7; padding: 11px 14px; text-align: center; vertical-align: middle; color: #334155; }
+  .blog-content tbody td:first-child { text-align: left; font-weight: 600; color: #0f172a; white-space: nowrap; }
+  .blog-content tbody tr:nth-child(even) { background: #f8fafc; }
+  .blog-content tbody tr:hover { background: #eff6ff; }
+  /* 표 안의 굵은 글씨 = 강조 수치 (글쓴이가 **로 표시한 곳만) */
+  .blog-content table strong { color: #1d4ed8; font-weight: 800; }
+  .blog-content tbody td:first-child strong { color: #b45309; }
+  /* 구분선 — 가운데 점 장식 */
+  .blog-content hr { border: 0; height: 1px; background: linear-gradient(90deg, transparent, #cbd5e1 25%, #cbd5e1 75%, transparent); margin: 36px 0; position: relative; }
+  /* 첫 문단 리드 — 도입부를 크고 부드럽게 */
+  .blog-content > p:first-of-type { font-size: 17.5px; line-height: 1.8; color: #334155; }
+  .blog-content h2 + p, .blog-content h3 + p { margin-top: 10px; }
+  @media (max-width: 640px) {
+    .blog-content table { font-size: 14px; min-width: 420px; }
+    .blog-content thead th { padding: 10px 10px; font-size: 12.5px; }
+    .blog-content tbody td { padding: 9px 10px; }
+  }
   .blog-footer-card { margin-top: 40px; padding: 20px; background: #eff6ff; border-radius: 12px; border: 1px solid #bfdbfe; }
   .blog-footer-card-title { font-size: 13px; color: #1e40af; margin: 0 0 4px; font-weight: 700; }
   .blog-footer-card-body { font-size: 13px; color: #475569; margin: 0; }
@@ -2291,9 +3371,12 @@ const BLOG_RESPONSIVE_CSS = `
     .blog-content picture img { max-width: 100%; border-radius: 10px; }
     .blog-content { padding: 20px 16px; font-size: 15px; line-height: 1.75; border-radius: 12px; }
     .blog-content h2 { font-size: 19px; margin: 24px 0 10px; padding-left: 10px; border-left-width: 3px; }
-    .blog-content h3 { font-size: 16.5px; margin: 22px 0 8px; }
-    .blog-content h4 { font-size: 15px; margin: 18px 0 8px; }
-    .blog-content ul, .blog-content ol { padding-left: 1.2em; }
+    .blog-content h3 { font-size: 18px; margin: 30px 0 10px; padding-bottom: 7px; }
+    .blog-content h3::after { width: 40px; }
+    .blog-content h4 { font-size: 15.5px; margin: 22px 0 7px; padding-left: 9px; }
+    .blog-content ol { padding-left: 1.2em; }
+    .blog-content ul > li { padding-left: 17px; }
+    .blog-content blockquote { padding: 13px 15px; margin: 20px 0; font-size: 15.5px; }
     .blog-content pre { font-size: 12.5px; padding: 12px; border-radius: 8px; }
     .blog-content blockquote { padding: 10px 12px; margin: 14px 0; }
     .blog-footer-card { padding: 16px; margin-top: 32px; }
@@ -2682,12 +3765,20 @@ function BlogPostView({ slug, onAdminAccess, currentUserType, currentStudent, cu
   const [post, setPost] = useState(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  // 📱 모바일 표지 파일이 없을 때(404) 데스크톱 표지로 되돌리기 위한 플래그
+  const [mobileCoverFailed, setMobileCoverFailed] = useState(false);
+
+  useEffect(() => { setMobileCoverFailed(false); }, [slug]);
 
   useEffect(() => {
     (async () => {
       try {
         const p = await loadBlogPostFromFirebase(slug);
-        if (p && (p.status !== 'draft')) {
+        // 🆕 비공개(draft) 글도 '링크를 아는 사람'은 볼 수 있게 한다.
+        //    블로그 목록에는 여전히 뜨지 않고(loadBlogPostsFromFirebase가 거름),
+        //    프리렌더가 noindex를 붙여 검색엔진에도 노출되지 않는다.
+        //    학부모 안내문처럼 링크로만 공유하는 문서를 위해 필요하다.
+        if (p) {
           setPost(p);
           const url = `https://paran-math.vercel.app/blog/${encodeURIComponent(p.slug)}`;
           const desc = p.summary || summarize(p.content, 155);
@@ -2778,18 +3869,21 @@ function BlogPostView({ slug, onAdminAccess, currentUserType, currentStudent, cu
             </p>
             {post.coverImage && (() => {
               // 📱 모바일 표지 자동 매핑 — /blog/foo.svg → /blog/mobile/foo-m.svg
+              //    ※ 파일 존재를 확인하지 않으므로, 모바일본이 없으면 <source>가 404가 되어
+              //      표지가 통째로 깨진다(높이 0). onError로 감지해 데스크톱 표지로 되돌린다.
               const mobileCover = post.coverImage.replace(/^\/blog\/([^/]+)\.svg$/, '/blog/mobile/$1-m.svg');
               const hasMobile = mobileCover !== post.coverImage && /\.svg$/.test(post.coverImage);
-              return hasMobile ? (
+              return (hasMobile && !mobileCoverFailed) ? (
                 <picture>
                   <source media="(max-width: 640px)" srcSet={mobileCover} />
-                  <img src={post.coverImage} alt={post.title} className="blog-cover" />
+                  <img src={post.coverImage} alt={post.title} className="blog-cover"
+                    onError={() => setMobileCoverFailed(true)} />
                 </picture>
               ) : (
                 <img src={post.coverImage} alt={post.title} className="blog-cover" />
               );
             })()}
-            <div className="blog-content"
+            <div className={`blog-content bd-${post.design || 'default'}`}
               dangerouslySetInnerHTML={{ __html: mdToHtml(post.content || '') }} />
 
             {/* ❤️ 좋아요 + 💬 댓글 */}
@@ -2868,50 +3962,70 @@ function LandingBlogTeaser() {
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     (async () => {
-      try { const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true }); setPosts(list.slice(0, 3)); }
+      try {
+        const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true });
+        // 소식·공지는 위쪽 게시판에 나오므로 카드에는 교육 칼럼만 (칼럼이 없으면 전체에서)
+        const cols = list.filter(p => (p.category || 'column') === 'column');
+        setPosts((cols.length ? cols : list).slice(0, 3));
+      }
       catch (e) { console.log('블로그 티저 로드 오류:', e); }
       finally { setLoaded(true); }
     })();
   }, []);
   if (loaded && posts.length === 0) return null; // 글 없으면 섹션 자체 숨김
   const fmt = (iso) => { try { const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}.`; } catch (e) { return ''; } };
+  // 카드 썸네일 — coverImage → 본문 첫 이미지 → 로고 자리표시
+  const thumbOf = (p) => {
+    if (p.coverImage) return p.coverImage;
+    const m = (p.content || '').match(/!\[[^\]]*\]\(([^)|\s]+)/);
+    return m ? m[1] : null;
+  };
   return (
-    <section style={{ padding: '80px 24px', background: 'linear-gradient(180deg, #f8fafc 0%, #fff 100%)' }}>
-      <div style={{ maxWidth: 1100, margin: '0 auto' }}>
-        <div style={{ textAlign: 'center', marginBottom: 40 }}>
-          <p style={{ fontSize: 13, fontWeight: 800, color: '#2563eb', letterSpacing: 2, marginBottom: 10 }}>EDUCATION BLOG</p>
-          <h2 style={{ fontSize: 'clamp(24px, 3.5vw, 34px)', fontWeight: 900, color: '#0f172a', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 8 }}>
-            최신 교육 소식
-          </h2>
-          <p style={{ color: '#64748b', fontSize: 15 }}>학부모님을 위한 자녀 교육·수학 학습법 가이드를 주기적으로 알려드립니다.</p>
+    <section style={{ padding: '96px 24px', background: '#f4f6fa' }}>
+      <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+        <div style={{ textAlign: 'center', marginBottom: 48 }}>
+          <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>EDUCATION BLOG</span>
+          <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 10 }}>최신 교육 소식</h2>
+          <p style={{ color: '#526078', fontSize: 15.5, wordBreak: 'keep-all' }}>학부모님을 위한 자녀 교육·수학 학습법 가이드를 주기적으로 알려드립니다.</p>
         </div>
         {!loaded ? (
           <p style={{ textAlign: 'center', color: '#94a3b8' }}>불러오는 중…</p>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 28 }}>
-            {posts.map(p => (
-              <article key={p.slug} style={{ background: '#fff', borderRadius: 14, overflow: 'hidden', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)', transition: 'transform 0.2s' }}
-                onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-4px)'; }}
-                onMouseOut={(e) => { e.currentTarget.style.transform = 'translateY(0)'; }}>
-                <a href={`/blog/${encodeURIComponent(p.slug)}`}
-                  onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
-                  style={{ display: 'block', padding: 22, textDecoration: 'none', color: 'inherit' }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                    {(p.tags || []).slice(0, 2).map(t => (
-                      <span key={t} style={{ fontSize: 11, color: '#2563eb', background: '#eff6ff', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
-                    ))}
-                  </div>
-                  <h3 style={{ fontSize: 17, fontWeight: 800, color: '#0f172a', lineHeight: 1.4, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.title}</h3>
-                  <p style={{ color: '#64748b', fontSize: 14, lineHeight: 1.6, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', marginBottom: 12 }}>{p.summary || summarize(p.content, 90)}</p>
-                  <p style={{ fontSize: 12, color: '#94a3b8' }}>{fmt(p.publishedAt || p.updatedAt)}</p>
-                </a>
-              </article>
-            ))}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 36 }}>
+            {posts.map(p => {
+              const img = thumbOf(p);
+              return (
+                <article key={p.slug} style={{ background: '#fff', borderRadius: 18, overflow: 'hidden', border: '1px solid #e3e8f0', transition: 'transform .2s, box-shadow .2s' }}
+                  onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-4px)'; e.currentTarget.style.boxShadow = '0 16px 40px rgba(15,31,61,0.12)'; }}
+                  onMouseOut={(e) => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = 'none'; }}>
+                  <a href={`/blog/${encodeURIComponent(p.slug)}`}
+                    onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
+                    style={{ display: 'block', textDecoration: 'none', color: 'inherit' }}>
+                    {/* 썸네일 (16:9) — 이미지가 없으면 네이비 바탕에 워드마크 */}
+                    <div style={{ aspectRatio: '16 / 9', background: '#0f1f3d', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      {img
+                        ? <img src={img} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                        : <img src="/wordmark-dark.png" alt="" style={{ height: 56, width: 'auto', opacity: 0.9 }} />}
+                    </div>
+                    <div style={{ padding: '18px 20px 20px' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                        {(p.tags || []).slice(0, 2).map(t => (
+                          <span key={t} style={{ fontSize: 11, color: '#a88a4a', background: '#faf6ec', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>#{t}</span>
+                        ))}
+                      </div>
+                      <h3 style={{ fontSize: 16.5, fontWeight: 800, color: '#0f1f3d', lineHeight: 1.45, marginBottom: 8, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'keep-all' }}>{p.title}</h3>
+                      <p style={{ color: '#526078', fontSize: 13.5, lineHeight: 1.65, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', marginBottom: 10, wordBreak: 'keep-all' }}>{p.summary || summarize(p.content, 90)}</p>
+                      <p style={{ fontSize: 12, color: '#94a3b8' }}>{fmt(p.publishedAt || p.updatedAt)}</p>
+                    </div>
+                  </a>
+                </article>
+              );
+            })}
           </div>
         )}
         <div style={{ textAlign: 'center' }}>
           <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
-            style={{ display: 'inline-block', padding: '12px 28px', background: 'linear-gradient(135deg, #1e40af, #3730a3)', color: '#fff', textDecoration: 'none', borderRadius: 12, fontWeight: 700, fontSize: 14, boxShadow: '0 4px 14px rgba(30, 64, 175, 0.25)' }}>
+            style={{ display: 'inline-block', padding: '13px 30px', background: '#0f1f3d', color: '#fff', textDecoration: 'none', borderRadius: 12, fontWeight: 700, fontSize: 14 }}>
             전체 글 보기 →
           </a>
         </div>
@@ -2920,12 +4034,153 @@ function LandingBlogTeaser() {
   );
 }
 
-// ── 블로그 관리 탭 (원장 전용) ──────────────────────────────
-function BlogAdminTab() {
+// ── 📰 글 분류 · 디자인 폼 · 글 틀 (블로그 관리 공용) ─────────────────────
+const BLOG_CATEGORIES = [
+  { v: 'column', label: '📚 교육 칼럼', desc: '랜딩 「최신 교육 소식」 카드' },
+  { v: 'news', label: '📰 학원 소식', desc: '랜딩 「학원 소식 · 공지」 게시판' },
+  { v: 'notice', label: '📢 공지 사항', desc: '랜딩 「학원 소식 · 공지」 게시판 (공지 표시)' },
+];
+const BLOG_DESIGNS = [
+  { v: 'default', label: '기본', desc: '파란 소제목 · 표준 본문' },
+  { v: 'notice', label: '공지문', desc: '네이비 머리띠 · 또렷한 표 · 공문 느낌' },
+  { v: 'magazine', label: '매거진', desc: '명조 제목 · 큰 첫 글자 · 넓은 줄간격' },
+  { v: 'letter', label: '편지', desc: '따뜻한 종이색 · 손편지 느낌' },
+  { v: 'card', label: '카드뉴스', desc: '소제목마다 카드로 나뉨 · 모바일에 좋음' },
+];
+const BLOG_TEMPLATES = [
+  { k: 'notice', label: '📢 공지 사항', category: 'notice', design: 'notice', body: `:::notice 안내 드립니다
+한두 줄로 핵심을 먼저 적어 주세요. (무엇이, 언제부터)
+:::
+
+## 1. 내용
+
+- 대상:
+- 기간:
+- 장소:
+
+## 2. 자세한 안내
+
+| 구분 | 내용 |
+|---|---|
+| 일시 | 0월 0일(요일) 00:00 |
+| 준비물 |  |
+| 문의 | 학원 전화 |
+
+:::warn 꼭 확인해 주세요
+마감일이나 주의할 점을 적습니다.
+:::
+
+— 파란수학학원 몰입관 —` },
+  { k: 'news', label: '📰 학원 소식', category: 'news', design: 'magazine', body: `이번 주 몰입관에서 있었던 일을 전합니다.
+
+## 무슨 일이 있었나요
+
+본문을 적어 주세요. 사진은 아래처럼 넣습니다.
+
+![사진 설명](https://...)
+
+## 학생들의 이야기
+
+> 학생이나 학부모의 한마디를 인용으로 넣으면 글이 살아납니다.
+
+## 다음 소식
+
+다음 일정이나 예고를 적습니다.` },
+  { k: 'column', label: '📚 교육 칼럼', category: 'column', design: 'default', body: `> 글 전체를 한 문장으로 요약하는 문장.
+
+안녕하세요, 파란수학학원 몰입관입니다.
+
+---
+
+## 1. 왜 이 이야기를 하나요
+
+문제 제기.
+
+## 2. 핵심 내용
+
+| 구분 | 흔한 방식 | 몰입관의 방식 |
+|---|---|---|
+|  |  |  |
+
+:::tip 집에서 이렇게 해 보세요
+학부모가 바로 실천할 수 있는 한 가지.
+:::
+
+## 3. 정리
+
+- 요점 1
+- 요점 2
+
+---
+
+# 맺음말
+
+> 마무리 문장.` },
+  { k: 'event', label: '🎉 설명회 · 행사', category: 'notice', design: 'card', body: `## 행사 한눈에 보기
+
+| 항목 | 내용 |
+|---|---|
+| 일시 | 0월 0일(요일) 00:00 ~ 00:00 |
+| 장소 | 파란수학학원 몰입관 |
+| 대상 |  |
+| 신청 | 0월 0일까지 |
+
+## 이런 분께 권합니다
+
+-
+-
+
+## 순서
+
+| 시간 | 내용 |
+|---|---|
+| 00:00 |  |
+| 00:30 |  |
+
+:::info 신청 방법
+학원으로 전화 주시거나 담당 선생님께 말씀해 주세요.
+:::` },
+  { k: 'qa', label: '❓ 질문과 답', category: 'column', design: 'card', body: `학부모님들이 자주 물으시는 것을 모았습니다.
+
+## Q1. 질문을 적습니다
+
+답을 적습니다.
+
+## Q2. 질문을 적습니다
+
+답을 적습니다.
+
+## Q3. 질문을 적습니다
+
+답을 적습니다.
+
+:::tip 더 궁금하신 점은
+언제든 학원으로 문의해 주세요.
+:::` },
+  { k: 'letter', label: '💌 원장 편지', category: 'news', design: 'letter', body: `학부모님께.
+
+안녕하세요. 파란수학학원 몰입관 원장입니다.
+
+첫 문단 — 요즘 아이들의 모습이나 계절 인사.
+
+둘째 문단 — 전하고 싶은 이야기.
+
+셋째 문단 — 부탁이나 약속.
+
+늘 믿고 맡겨 주셔서 고맙습니다.
+
+0000년 0월 0일
+파란수학학원 몰입관 원장 드림` },
+];
+
+// ── 블로그 관리 탭 (원장 · 최고관리자 · 원장이 지정한 선생님) ──────────────
+function BlogAdminTab({ editorName = '' }) {
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // 편집 중인 post 객체 (없으면 null)
   const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const bodyRef = useRef(null);
 
   const refresh = async () => {
     setLoading(true);
@@ -2934,14 +4189,13 @@ function BlogAdminTab() {
   };
   useEffect(() => { refresh(); }, []);
 
-  const startNew = () => {
+  const startNew = (tpl = null) => {
     setEditing({
-      slug: '',
-      title: '',
-      summary: '',
-      content: '',
-      coverImage: '',
-      tags: [],
+      slug: '', title: '', summary: '', coverImage: '', tags: [],
+      content: tpl ? tpl.body : '',
+      category: tpl ? tpl.category : 'column',
+      design: tpl ? tpl.design : 'default',
+      pinned: false,
       author: '파란수학학원 몰입관',
       status: 'published',
       publishedAt: new Date().toISOString(),
@@ -2950,7 +4204,7 @@ function BlogAdminTab() {
 
   const startEdit = async (slug) => {
     const p = await loadBlogPostFromFirebase(slug);
-    if (p) setEditing(p);
+    if (p) setEditing({ category: 'column', design: 'default', pinned: false, ...p });
   };
 
   const save = async () => {
@@ -2960,18 +4214,13 @@ function BlogAdminTab() {
     try {
       const finalSlug = editing.slug?.trim() || slugify(editing.title);
       const finalPost = {
-        ...editing,
-        slug: finalSlug,
+        ...editing, slug: finalSlug,
         publishedAt: editing.publishedAt || new Date().toISOString(),
+        ...(editorName ? { lastEditedBy: editorName } : {}),
       };
       const ok = await saveBlogPostToFirebase(finalPost);
-      if (ok) {
-        alert('✅ 저장되었습니다.');
-        setEditing(null);
-        await refresh();
-      } else {
-        alert('❌ 저장에 실패했습니다.');
-      }
+      if (ok) { alert('✅ 저장되었습니다.\n\n홈페이지와 /blog 에 바로 반영됩니다. (검색·카카오톡 미리보기용 페이지는 다음 배포 때 갱신됩니다)'); setEditing(null); await refresh(); }
+      else alert('❌ 저장에 실패했습니다. 권한이 없거나 인터넷 연결에 문제가 있습니다.');
     } finally { setSaving(false); }
   };
 
@@ -2982,121 +4231,202 @@ function BlogAdminTab() {
     else alert('❌ 삭제 실패');
   };
 
+  // 본문 커서 위치에 조각 넣기 (글 상자 · 표 · 인용 등)
+  const insert = (snippet) => {
+    const ta = bodyRef.current;
+    const cur = editing.content || '';
+    const at = ta ? ta.selectionStart : cur.length;
+    const before = cur.slice(0, at), after = cur.slice(at);
+    const pad = (before && !before.endsWith('\n\n')) ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
+    setEditing({ ...editing, content: before + pad + snippet + '\n\n' + after });
+    setTimeout(() => { if (ta) { ta.focus(); const pos = (before + pad + snippet).length; ta.setSelectionRange(pos, pos); } }, 30);
+  };
+  const SNIPPETS = [
+    ['💡 팁 상자', ':::tip 제목\n내용을 적습니다.\n:::'],
+    ['ℹ️ 안내 상자', ':::info 제목\n내용을 적습니다.\n:::'],
+    ['⚠️ 주의 상자', ':::warn 제목\n내용을 적습니다.\n:::'],
+    ['📢 공지 상자', ':::notice 제목\n내용을 적습니다.\n:::'],
+    ['표', '| 구분 | 내용 |\n|---|---|\n|  |  |\n|  |  |'],
+    ['인용', '> 강조하고 싶은 한 문장'],
+    ['소제목', '## 소제목'],
+    ['구분선', '---'],
+    ['목록', '- 항목 1\n- 항목 2'],
+    ['이미지', '![설명](https://이미지주소)'],
+    ['링크', '[보이는 글자](https://주소)'],
+  ];
+  const catOf = (v) => BLOG_CATEGORIES.find(c => c.v === (v || 'column')) || BLOG_CATEGORIES[0];
+  const inputCls = 'w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500';
+
   if (editing) {
     return (
       <div className="space-y-4">
+        <style>{BLOG_RESPONSIVE_CSS}</style>
         <div className="bg-white rounded-xl shadow p-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-gray-800">✍️ 블로그 글 {editing.slug ? '수정' : '작성'}</h2>
+          <h2 className="text-lg font-bold text-gray-800">✍️ 글 {editing.slug ? '수정' : '작성'}</h2>
           <button onClick={() => setEditing(null)} className="text-sm text-gray-500 hover:text-gray-700">← 목록으로</button>
         </div>
 
         <div className="bg-white rounded-xl shadow p-5 space-y-4">
+          {/* 분류 */}
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">분류 — 어디에 올릴 글인가요?</label>
+            <div className="flex gap-2 flex-wrap">
+              {BLOG_CATEGORIES.map(c => (
+                <button key={c.v} type="button" onClick={() => setEditing({ ...editing, category: c.v })}
+                  className={`px-3 py-2 rounded-lg border-2 text-sm text-left ${(editing.category || 'column') === c.v ? 'border-blue-600 bg-blue-50 text-blue-700 font-bold' : 'border-gray-200 text-gray-600'}`}>
+                  {c.label}<span className="block text-[11px] font-normal text-gray-400">{c.desc}</span>
+                </button>
+              ))}
+              {(editing.category === 'news' || editing.category === 'notice') && (
+                <label className="flex items-center gap-1.5 text-sm text-gray-700 px-2">
+                  <input type="checkbox" checked={!!editing.pinned} onChange={e => setEditing({ ...editing, pinned: e.target.checked })} /> 📌 게시판 맨 위에 고정
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* 디자인 폼 */}
+          <div>
+            <label className="block text-xs font-bold text-gray-600 mb-1">디자인 폼 — 글이 보이는 모양</label>
+            <div className="flex gap-2 flex-wrap">
+              {BLOG_DESIGNS.map(d => (
+                <button key={d.v} type="button" onClick={() => setEditing({ ...editing, design: d.v })}
+                  className={`px-3 py-2 rounded-lg border-2 text-sm text-left ${(editing.design || 'default') === d.v ? 'border-blue-600 bg-blue-50 text-blue-700 font-bold' : 'border-gray-200 text-gray-600'}`}>
+                  {d.label}<span className="block text-[11px] font-normal text-gray-400">{d.desc}</span>
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-gray-400 mt-1">아래 미리보기에서 바로 확인할 수 있습니다. 글을 쓴 뒤에도 언제든 바꿀 수 있습니다.</p>
+          </div>
+
           <div>
             <label className="block text-xs font-bold text-gray-600 mb-1">제목 *</label>
             <input type="text" value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })}
-              placeholder="예: 2028 수능 개편, 중1 자녀를 둔 학부모님이 꼭 알아야 할 것"
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500" />
+              placeholder="예: 10월 학부모 설명회 안내" className={inputCls} />
           </div>
 
           <div>
             <label className="block text-xs font-bold text-gray-600 mb-1">URL 슬러그 (선택 — 비우면 제목에서 자동 생성)</label>
             <input type="text" value={editing.slug} onChange={e => setEditing({ ...editing, slug: e.target.value })}
-              placeholder="예: 2028-suneung-jungbi"
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 font-mono text-sm" />
+              placeholder="예: 2026-10-seolmyeonghoe" className={`${inputCls} font-mono text-sm`} />
             <p className="text-xs text-gray-400 mt-1">완성 주소: /blog/{editing.slug?.trim() || slugify(editing.title || '')}</p>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-gray-600 mb-1">요약 (검색결과·카드에 노출)</label>
+            <label className="block text-xs font-bold text-gray-600 mb-1">요약 (카드·게시판·검색결과에 노출)</label>
             <textarea value={editing.summary} onChange={e => setEditing({ ...editing, summary: e.target.value })}
-              rows={2} placeholder="비우면 본문 첫 줄에서 자동 추출됩니다"
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm" />
+              rows={2} placeholder="비우면 본문 첫 줄에서 자동 추출됩니다" className={`${inputCls} text-sm`} />
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-gray-600 mb-1">태그 (쉼표로 구분)</label>
+              <input type="text" value={(editing.tags || []).join(', ')} onChange={e => setEditing({ ...editing, tags: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
+                placeholder="예: 학부모안내, 설명회" className={`${inputCls} text-sm`} />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-600 mb-1">대표 이미지 URL (선택 — 카드 썸네일)</label>
+              <input type="text" value={editing.coverImage || ''} onChange={e => setEditing({ ...editing, coverImage: e.target.value })}
+                placeholder="https://... 또는 /blog/파일이름.svg" className={`${inputCls} text-sm font-mono`} />
+            </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-gray-600 mb-1">태그 (쉼표로 구분)</label>
-            <input type="text" value={(editing.tags || []).join(', ')} onChange={e => setEditing({ ...editing, tags: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
-              placeholder="예: 중1수학, 학부모교육, 2028수능"
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm" />
+            <label className="block text-xs font-bold text-gray-600 mb-1">본문</label>
+            <div className="flex gap-1.5 flex-wrap mb-2">
+              <span className="text-[11px] text-gray-400 self-center mr-1">넣기:</span>
+              {SNIPPETS.map(([label, snip]) => (
+                <button key={label} type="button" onClick={() => insert(snip)} className="px-2 py-1 text-xs rounded border border-gray-300 bg-gray-50 hover:bg-blue-50 text-gray-700">{label}</button>
+              ))}
+            </div>
+            <textarea ref={bodyRef} value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })}
+              rows={20} placeholder={`## 소제목\n\n본문을 적습니다. 빈 줄로 문단을 나눕니다.\n\n**굵게**  *기울임*  [링크](https://...)\n\n- 목록 1\n- 목록 2`}
+              className={`${inputCls} text-sm font-mono leading-relaxed`} />
+            <p className="text-xs text-gray-400 mt-1">빈 줄로 문단 구분 · ## 소제목 · **굵게** · - 목록 · | 표 | · &gt; 인용 · :::tip 상자 ::: — 위 버튼으로 넣을 수 있습니다</p>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-gray-600 mb-1">대표 이미지 URL (선택)</label>
-            <input type="text" value={editing.coverImage} onChange={e => setEditing({ ...editing, coverImage: e.target.value })}
-              placeholder="https://..."
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm font-mono" />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-gray-600 mb-1">본문 (간단 마크다운 지원)</label>
-            <textarea value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })}
-              rows={18} placeholder={`# 헤딩\n\n**굵게** *기울임* \`코드\` [링크](https://...)\n\n- 목록 1\n- 목록 2\n\n빈 줄로 단락을 구분합니다.`}
-              className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-blue-500 text-sm font-mono leading-relaxed" />
-            <p className="text-xs text-gray-400 mt-1"># 헤딩, **굵게**, *기울임*, [링크](URL), - 목록, 빈 줄로 단락 구분</p>
-          </div>
-
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <label className="text-xs font-bold text-gray-600">상태</label>
             <select value={editing.status || 'published'} onChange={e => setEditing({ ...editing, status: e.target.value })}
               className="px-3 py-2 border-2 border-gray-200 rounded-lg text-sm">
               <option value="published">✅ 게시됨 (공개)</option>
               <option value="draft">📝 임시저장 (비공개)</option>
             </select>
+            <label className="text-xs font-bold text-gray-600 ml-2">게시일</label>
+            <input type="date" value={String(editing.publishedAt || '').slice(0, 10)} onChange={e => setEditing({ ...editing, publishedAt: e.target.value ? new Date(e.target.value + 'T09:00:00+09:00').toISOString() : editing.publishedAt })}
+              className="px-3 py-2 border-2 border-gray-200 rounded-lg text-sm" />
           </div>
 
           <div className="flex gap-2 pt-4 border-t border-gray-200">
-            <button onClick={save} disabled={saving}
-              className="flex-1 py-3 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 disabled:opacity-50">
+            <button onClick={save} disabled={saving} className="flex-1 py-3 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 disabled:opacity-50">
               {saving ? '저장 중…' : '💾 저장'}
             </button>
             <button onClick={() => setEditing(null)} className="px-6 py-3 bg-gray-100 text-gray-700 rounded-lg font-bold hover:bg-gray-200">취소</button>
           </div>
         </div>
 
-        {/* 미리보기 */}
-        {editing.content && (
-          <div className="bg-white rounded-xl shadow p-5">
-            <h3 className="text-sm font-bold text-gray-500 mb-3">👁 미리보기</h3>
-            <h1 className="text-2xl font-black text-gray-900 mb-2">{editing.title || '(제목 없음)'}</h1>
-            {(editing.tags || []).length > 0 && (
-              <div className="flex flex-wrap gap-1 mb-3">
-                {editing.tags.map(t => <span key={t} className="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full font-bold">#{t}</span>)}
-              </div>
-            )}
-            <div className="prose max-w-none text-gray-800" dangerouslySetInnerHTML={{ __html: mdToHtml(editing.content) }} />
+        {/* 미리보기 — 실제 글 화면과 같은 스타일 */}
+        <div className="rounded-xl p-4" style={{ background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+          <h3 className="text-sm font-bold text-gray-500 mb-3">👁 미리보기 — {BLOG_DESIGNS.find(d => d.v === (editing.design || 'default'))?.label} 폼</h3>
+          <div style={{ maxWidth: 760, margin: '0 auto' }}>
+            <div className="blog-tag-row"><span className="blog-tag-chip">{catOf(editing.category).label}</span>{(editing.tags || []).map(t => <span key={t} className="blog-tag-chip">#{t}</span>)}</div>
+            <h1 className="blog-title">{editing.title || '(제목 없음)'}</h1>
+            <div className={`blog-content bd-${editing.design || 'default'}`} dangerouslySetInnerHTML={{ __html: mdToHtml(editing.content || '') || '<p style="color:#94a3b8">본문을 쓰면 여기에 보입니다.</p>' }} />
           </div>
-        )}
+        </div>
       </div>
     );
   }
 
+  const shown = posts.filter(p => filter === 'all' || (p.category || 'column') === filter);
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-xl shadow p-4 flex items-center justify-between flex-wrap gap-2">
-        <div>
-          <h2 className="text-lg font-bold text-gray-800">📝 블로그 관리</h2>
-          <p className="text-sm text-gray-500">학부모 대상 교육 콘텐츠를 작성·발행합니다. (랜딩 페이지와 /blog 에 자동 노출)</p>
+      <div className="bg-white rounded-xl shadow p-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h2 className="text-lg font-bold text-gray-800">📝 블로그 · 소식 · 공지 관리</h2>
+            <p className="text-sm text-gray-500">교육 칼럼은 랜딩 「최신 교육 소식」에, 학원 소식·공지는 랜딩 「학원 소식 · 공지」 게시판에 자동으로 올라갑니다.</p>
+          </div>
+          <button onClick={() => startNew()} className="px-4 py-2 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700">+ 빈 글로 시작</button>
         </div>
-        <button onClick={startNew} className="px-4 py-2 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700">+ 새 글 작성</button>
+        <div className="mt-3 pt-3 border-t border-gray-100">
+          <p className="text-xs font-bold text-gray-600 mb-2">🧩 글 틀로 시작하기 — 분류·디자인·본문 뼈대가 미리 채워집니다</p>
+          <div className="flex gap-2 flex-wrap">
+            {BLOG_TEMPLATES.map(t => (
+              <button key={t.k} type="button" onClick={() => startNew(t)} className="px-3 py-2 rounded-lg border border-gray-300 text-sm hover:bg-blue-50 hover:border-blue-300">{t.label}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex gap-2 flex-wrap">
+        {[{ v: 'all', label: '전체' }, ...BLOG_CATEGORIES].map(c => (
+          <button key={c.v} type="button" onClick={() => setFilter(c.v)}
+            className={`px-3 py-1.5 rounded-full text-sm ${filter === c.v ? 'bg-gray-800 text-white font-bold' : 'bg-white border border-gray-200 text-gray-600'}`}>
+            {c.label} <span className="opacity-60">{c.v === 'all' ? posts.length : posts.filter(p => (p.category || 'column') === c.v).length}</span>
+          </button>
+        ))}
       </div>
 
       {loading ? (
         <p className="text-gray-400 text-center p-8">불러오는 중…</p>
-      ) : posts.length === 0 ? (
+      ) : shown.length === 0 ? (
         <div className="bg-white rounded-xl shadow p-10 text-center border border-dashed border-gray-300">
           <p className="text-4xl mb-2">📭</p>
-          <p className="text-gray-500">아직 작성된 글이 없습니다. 위 버튼으로 첫 글을 시작하세요.</p>
+          <p className="text-gray-500">이 분류에 글이 없습니다. 위에서 글 틀을 골라 시작하세요.</p>
         </div>
       ) : (
         <div className="bg-white rounded-xl shadow divide-y divide-gray-100">
-          {posts.map(p => (
+          {shown.map(p => (
             <div key={p.slug} className="p-4 hover:bg-gray-50 flex items-start gap-3">
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <span className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full font-bold">{catOf(p.category).label}</span>
+                  {p.pinned && <span className="text-xs px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full font-bold">📌 고정</span>}
                   {p.status === 'draft'
                     ? <span className="text-xs px-2 py-0.5 bg-yellow-100 text-yellow-700 rounded-full font-bold">📝 임시저장</span>
                     : <span className="text-xs px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-full font-bold">✅ 게시됨</span>}
-                  <span className="text-xs text-gray-400">{new Date(p.publishedAt || p.updatedAt).toLocaleDateString('ko-KR')}</span>
+                  <span className="text-xs text-gray-400">{new Date(p.publishedAt || p.updatedAt).toLocaleDateString('ko-KR')}{p.lastEditedBy ? ` · ${p.lastEditedBy}` : ''}</span>
                 </div>
                 <p className="font-bold text-gray-800 truncate">{p.title}</p>
                 <p className="text-xs text-gray-500 font-mono">/blog/{p.slug}</p>
@@ -3115,6 +4445,51 @@ function BlogAdminTab() {
   );
 }
 
+// ── 📰 랜딩 페이지 「학원 소식 · 공지」 게시판 — 분류가 news/notice 인 글 (고정 글 먼저, 최신순 5건) ──
+function LandingNewsBoard() {
+  const [posts, setPosts] = useState(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        const list = await loadBlogPostsFromFirebase('default', { onlyPublished: true });
+        setPosts(list.filter(p => p.category === 'news' || p.category === 'notice')
+          .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.publishedAt || '').localeCompare(String(a.publishedAt || '')))
+          .slice(0, 5));
+      } catch (e) { setPosts([]); }
+    })();
+  }, []);
+  if (!posts || posts.length === 0) return null; // 글이 없으면 게시판 자체를 숨긴다
+  const fmt = (iso) => { try { const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; } catch (e) { return ''; } };
+  const isNew = (iso) => { try { return Date.now() - new Date(iso).getTime() < 7 * 86400000; } catch (e) { return false; } };
+  return (
+    <section id="news" style={{ padding: '56px 24px', background: '#fff', borderBottom: '1px solid #e3e8f0' }}>
+      <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexWrap: 'wrap', gap: 28, alignItems: 'flex-start' }}>
+        <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+          <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 10 }}>NEWS &amp; NOTICE</span>
+          <h2 style={{ fontSize: 'clamp(22px, 3vw, 30px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 8, wordBreak: 'keep-all' }}>학원 소식 · 공지 사항</h2>
+          <p style={{ color: '#526078', fontSize: 14.5, lineHeight: 1.7, wordBreak: 'keep-all' }}>몰입관의 새 소식과 꼭 확인하실 안내를 이곳에 올립니다.</p>
+        </div>
+        <ul style={{ listStyle: 'none', margin: 0, padding: 0, flex: '2 1 420px', minWidth: 0, borderTop: '2px solid #0f1f3d' }}>
+          {posts.map(p => (
+            <li key={p.slug} style={{ borderBottom: '1px solid #e3e8f0' }}>
+              <a href={`/blog/${encodeURIComponent(p.slug)}`} onClick={(e) => { e.preventDefault(); navigateTo(`/blog/${encodeURIComponent(p.slug)}`); }}
+                style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 4px', textDecoration: 'none', color: '#0f1f3d' }}>
+                <span style={{ flexShrink: 0, fontSize: 11.5, fontWeight: 800, padding: '3px 9px', borderRadius: 999, background: p.category === 'notice' ? '#0f1f3d' : '#faf6ec', color: p.category === 'notice' ? '#fff' : '#a88a4a' }}>
+                  {p.pinned ? '📌 ' : ''}{p.category === 'notice' ? '공지' : '소식'}
+                </span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {p.title}{isNew(p.publishedAt) && <span style={{ marginLeft: 6, fontSize: 10.5, color: '#c0443c', fontWeight: 800 }}>NEW</span>}
+                </span>
+                <span style={{ flexShrink: 0, fontSize: 12.5, color: '#94a3b8' }}>{fmt(p.publishedAt || p.updatedAt)}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
 // ========== 랜딩 페이지 + 로그인 화면 ==========
 function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
   const [mode, setMode] = useState('landing'); // landing, select, superadmin, director, teacher, parent, student
@@ -3125,7 +4500,24 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
   const [error, setError] = useState('');
   const [scrolled, setScrolled] = useState(false);
   const [activeFeature, setActiveFeature] = useState(0);
-  const [lc, setLc] = useState(() => loadLandingContent()); // landing content
+  const [lc, setLc] = useState(() => loadLandingContent()); // landing content (로컬 캐시 → 아래에서 서버본으로 갱신)
+  useEffect(() => {
+    let alive = true;
+    loadLandingFromFirebase().then(remote => {
+      if (!alive || !remote) return;
+      try { localStorage.setItem('paran:landingContent:v2', JSON.stringify(remote)); } catch (e) {}
+      setLc({ ...DEFAULT_LANDING, ...remote });
+    });
+    return () => { alive = false; };
+  }, []);
+  const [busy, setBusy] = useState(false); // 서버 로그인 확인 중
+  // 🔐 선생님 선택 목록 — 로그인 전에는 teachers 문서를 읽을 수 없으므로 서버에서 이름·id만 받는다
+  const [teacherList, setTeacherList] = useState(null);
+  useEffect(() => {
+    if (mode !== 'teacher' || teacherList) return;
+    fetchTeacherNames().then(list => { if (list && list.length) setTeacherList(list); });
+  }, [mode]); // eslint-disable-line
+  const teacherOptions = teacherList || teachers || [];
 
   // ★ 학생 목록 얻기: 우선순위대로 가장 최신 데이터 반환
   // 1순위: window.__paranStudents (같은 세션 메모리 캐시, 항상 최신)
@@ -3260,10 +4652,61 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
     return () => clearInterval(t);
   }, []);
 
-  const handleAdminLogin = (type) => {
+  // 🔐 로그인 = 서버(/api/auth/login)가 비밀번호를 확인하고 Firebase 로그인 토큰을 준다.
+  //    서버가 응답하지 않을 때(배포 설정 누락 등)만 아래 legacy* 옛 방식으로 확인한다.
+  //    보안 규칙 1단계 배포 후에는 옛 방식이 비밀번호 문서를 읽을 수 없어 자연히 실패한다(= 서버 로그인만 남음).
+  const showError = (msg, ms = 3000) => { setError(msg); setTimeout(() => setError(''), ms); };
+  const serverLogin = async (kind, fields, legacyFn) => {
+    if (busy) return;
+    setBusy(true); setError('확인 중...');
+    try {
+      const profile = await paranSignIn(kind, { ...fields, password });
+      window.__paranLegacyLogin = false;
+      setError('');
+      if (kind === 'student' || kind === 'parent') {
+        const sameId = (s) => s && String(s.id) === String(profile.studentId);
+        let rec = getStudents().find(sameId);
+        if (!rec) { const fresh = await findStudent(profile.name, true); rec = sameId(fresh.student) ? fresh.student : null; }
+        onLogin(kind, rec || { id: profile.studentId, name: profile.name });
+      } else if (kind === 'teacher') {
+        const t = teacherOptions.find(x => String(x.id) === String(profile.teacherId));
+        onLogin('teacher', { ...(t || {}), id: t ? t.id : profile.teacherId, name: profile.name, role: profile.role });
+      } else {
+        onLogin(kind, null);
+      }
+    } catch (e) {
+      if (e instanceof AuthUnavailableError) {
+        console.warn('⚠️ 로그인 서버 응답 없음 — 옛 방식으로 확인:', e.message);
+        setError('');
+        window.__paranLegacyLogin = true;
+        await legacyFn();
+      } else {
+        showError(e?.message || '로그인에 실패했습니다.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminLogin = (type) => serverLogin(type, {}, () => legacyAdminLogin(type));
+  const handleTeacherLogin = () => {
+    if (!selectedTeacherId) { showError('선생님을 선택해주세요.', 2000); return; }
+    return serverLogin('teacher', { teacherId: selectedTeacherId }, legacyTeacherLogin);
+  };
+  const handleParentLogin = () => {
+    if (!studentName.trim()) { showError('자녀 이름을 입력해주세요.', 2000); return; }
+    return serverLogin('parent', { name: studentName.trim() }, legacyParentLogin);
+  };
+  const handleStudentLogin = () => {
+    if (!studentName.trim()) { showError('이름을 입력해주세요.', 2000); return; }
+    return serverLogin('student', { name: studentName.trim() }, legacyStudentLogin);
+  };
+
+  // ── 옛 방식(브라우저에서 비교) — 로그인 서버가 응답하지 않을 때만 ──
+  const legacyAdminLogin = (type) => {
     const pwKey = type === 'superadmin' ? 'superadmin' : type === 'director-readonly' ? 'directorReadonly' : 'director';
     const correct = passwords[pwKey];
-    if (password === correct) {
+    if (correct && password === correct) {
       onLogin(type, null);
     } else {
       setError('비밀번호가 틀렸습니다.');
@@ -3271,10 +4714,10 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
     }
   };
 
-  const handleTeacherLogin = () => {
+  const legacyTeacherLogin = () => {
     const teacher = teachers.find(t => t.id === selectedTeacherId);
     if (!teacher) { setError('선생님을 선택해주세요.'); setTimeout(() => setError(''), 2000); return; }
-    if (password === teacher.password) { onLogin('teacher', teacher); }
+    if (teacher.password && password === teacher.password) { const { password: _pw, ...t } = teacher; onLogin('teacher', t); }
     else { setError('비밀번호가 틀렸습니다.'); setTimeout(() => setError(''), 2000); }
   };
 
@@ -3343,7 +4786,23 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
     return { student: null, totalCount: fromState.length, allNames: getNames(fromState) };
   };
 
-  const handleParentLogin = async () => {
+  // 🔐 비밀번호 확인 — 학생 '본인 문서' 하나만 읽는다 (paran:pw:{이름}).
+  //    예전엔 전체 학생 목록에 실린 평문 비밀번호로 비교해서, 로그인하는 기기가
+  //    모든 집의 비밀번호를 함께 내려받았다.
+  //    개인 문서가 아직 없으면(이전 데이터) 목록에 남아 있던 값으로 대체 확인한다.
+  const verifyPassword = async (student, kind, input) => {
+    let doc = null;
+    try {
+      const r = await window.storage?.get(`paran:pw:${student.name}`);
+      if (r?.value) doc = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+    } catch (e) {}
+    const expected = kind === 'parent'
+      ? (doc ? doc.parentPassword : student.parentPassword) || '0000'
+      : (doc ? (doc.studentPassword || doc.parentPassword) : (student.studentPassword || student.parentPassword)) || '0000';
+    return String(input) === String(expected);
+  };
+
+  const legacyParentLogin = async () => {
     if (!studentName.trim()) { setError('자녀 이름을 입력해주세요.'); setTimeout(() => setError(''), 2000); return; }
     let { student, totalCount, allNames } = await findStudent(studentName);
     // ★ 학생을 찾지 못하면 Firebase에서 최신본 강제 조회 후 재시도 (모바일 캐시 이슈 대응)
@@ -3359,19 +4818,15 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
     }
     if (student.status === 'withdrawn') { setError('퇴원 처리된 학생입니다. 로그인이 제한됩니다.'); setTimeout(() => setError(''), 4000); return; }
     if (student.status === 'transferred') { setError('관이동 처리된 학생입니다. 로그인이 제한됩니다.'); setTimeout(() => setError(''), 4000); return; }
-    let pw = student.parentPassword || '0000';
-    if (password === pw) { onLogin('parent', student); return; }
-    // ★ 비밀번호 불일치: Firebase 최신본으로 한 번 더 확인 (다른 기기에서 변경했을 수 있음)
+    if (await verifyPassword(student, 'parent', password)) { onLogin('parent', student); return; }
+    // ★ 비밀번호 불일치: 최신본으로 한 번 더 확인 (다른 기기에서 변경했을 수 있음)
     setError('비밀번호 확인 중...');
     const fresh = await findStudent(studentName, true);
-    if (fresh.student) {
-      const freshPw = fresh.student.parentPassword || '0000';
-      if (password === freshPw) { onLogin('parent', fresh.student); return; }
-    }
+    if (fresh.student && await verifyPassword(fresh.student, 'parent', password)) { onLogin('parent', fresh.student); return; }
     setError('비밀번호가 틀렸습니다. (기본값: 0000)'); setTimeout(() => setError(''), 3000);
   };
 
-  const handleStudentLogin = async () => {
+  const legacyStudentLogin = async () => {
     if (!studentName.trim()) { setError('이름을 입력해주세요.'); setTimeout(() => setError(''), 2000); return; }
     let { student, totalCount, allNames } = await findStudent(studentName);
     // ★ 학생을 찾지 못하면 Firebase에서 최신본 강제 조회 후 재시도 (모바일 캐시 이슈 대응)
@@ -3387,19 +4842,17 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
     }
     if (student.status === 'withdrawn') { setError('퇴원 처리된 학생입니다. 로그인이 제한됩니다.'); setTimeout(() => setError(''), 4000); return; }
     if (student.status === 'transferred') { setError('관이동 처리된 학생입니다. 로그인이 제한됩니다.'); setTimeout(() => setError(''), 4000); return; }
-    const pw = student.studentPassword || student.parentPassword || '0000';
-    if (password === pw) { onLogin('student', student); return; }
-    // ★ 비밀번호 불일치: Firebase 최신본으로 한 번 더 확인 (다른 기기에서 변경했을 수 있음)
+    if (await verifyPassword(student, 'student', password)) { onLogin('student', student); return; }
+    // ★ 비밀번호 불일치: 최신본으로 한 번 더 확인 (다른 기기에서 변경했을 수 있음)
     setError('비밀번호 확인 중...');
     const fresh = await findStudent(studentName, true);
-    if (fresh.student) {
-      const freshPw = fresh.student.studentPassword || fresh.student.parentPassword || '0000';
-      if (password === freshPw) { onLogin('student', fresh.student); return; }
-    }
+    if (fresh.student && await verifyPassword(fresh.student, 'student', password)) { onLogin('student', fresh.student); return; }
     setError('비밀번호가 틀렸습니다.'); setTimeout(() => setError(''), 2000);
   };
 
   const resetForm = () => { goMode('select'); };
+  // 랜딩의 '학부모 게시판' 메뉴·버튼 → 학부모 로그인 → 로그인하면 게시판부터 열린다 (ParentView 가 이 표시를 읽는다)
+  const openParentBoard = () => { try { sessionStorage.setItem('paran:openCommunity', String(Date.now())); } catch (e) {} goMode('parent'); };
 
   const features = [
     { icon: lc.feat0_icon, title: lc.feat0_title, desc: lc.feat0_desc },
@@ -3536,13 +4989,13 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
                 <h2 className="text-2xl font-black text-slate-800 mb-1">선생님 로그인</h2>
                 <p className="text-sm text-gray-400 mb-6">담당 선생님 계정으로 로그인하세요</p>
                 <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5">선생님 선택</label>
-                {teachers.length === 0 ? (
-                  <p className="text-gray-400 text-sm p-3 bg-gray-100 rounded-xl mb-4">등록된 선생님이 없습니다.</p>
+                {teacherOptions.length === 0 ? (
+                  <p className="text-gray-400 text-sm p-3 bg-gray-100 rounded-xl mb-4">선생님 목록을 불러오는 중입니다…</p>
                 ) : (
                   <select value={selectedTeacherId} onChange={e => setSelectedTeacherId(e.target.value)}
                     className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:border-blue-500 text-sm mb-4">
                     <option value="">선생님을 선택하세요</option>
-                    {teachers.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    {teacherOptions.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
                 )}
                 <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5">비밀번호</label>
@@ -3693,24 +5146,13 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
         transition: 'all 0.3s ease'
       }}>
         <div className="landing-nav-inner" style={{ maxWidth: 1200, margin: '0 auto', padding: '0 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 64, gap: 8 }}>
-          <div className="landing-nav-brand" style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '0 1 auto', overflow: 'hidden' }}>
-            <img src="/logo-icon.png?v=3" alt="" className="landing-nav-logo" style={{
-              width: 38, height: 38, objectFit: 'contain', flexShrink: 0,
-              // 스크롤 전(어두운 파랑 hero): 밝게 + 글로우 / 스크롤 후(흰색): 약간 어둡게 + 대비
-              filter: scrolled
-                ? 'brightness(0.92) contrast(1.15) saturate(1.08)'
-                : 'brightness(1.3) saturate(1.2) drop-shadow(0 0 8px rgba(255,255,255,0.55))'
-            }} />
-            <div className="landing-nav-brand-text" style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', wordBreak: 'keep-all', lineHeight: 1.2 }}>
-              <span className="landing-nav-name" style={{ fontSize: 17, fontWeight: 900, color: scrolled ? '#1e3a5f' : '#fff', fontFamily: "'Noto Serif KR', serif", letterSpacing: '-0.5px', whiteSpace: 'nowrap', wordBreak: 'keep-all' }}>{lc.nav_name}</span>
-              <span className="landing-nav-sub" style={{ fontSize: 13, color: scrolled ? '#60a5fa' : '#93c5fd', fontWeight: 600, marginLeft: 6, whiteSpace: 'nowrap', wordBreak: 'keep-all' }}>{lc.nav_sub}</span>
-            </div>
+          <div className="landing-nav-brand" style={{ display: 'flex', alignItems: 'center', minWidth: 0, flex: '0 1 auto' }}>
+            {/* 로고 + 학원명 워드마크 (public/wordmark-*.png, 3배 해상도) — 어두운 hero 위에서는 흰 글자, 스크롤 후 흰 배경에서는 네이비 글자 */}
+            <img src={scrolled ? '/wordmark-light.png' : '/wordmark-dark.png'} alt={`${lc.nav_name} ${lc.nav_sub}`} className="landing-nav-wordmark"
+              style={{ height: 46, width: 'auto', display: 'block', transition: 'opacity .3s' }} />
           </div>
           <div className="landing-nav-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <a href="#features" style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 500, textDecoration: 'none', padding: '6px 12px', display: 'none' }}
-              className="nav-link">특장점</a>
-            <a href="#programs" style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 500, textDecoration: 'none', padding: '6px 12px', display: 'none' }}
-              className="nav-link">프로그램</a>
+            <MolipNav lc={lc} scrolled={scrolled} onParentBoard={openParentBoard} />
             <a href="/blog" onClick={(e) => { e.preventDefault(); navigateTo('/blog'); }}
               className="landing-nav-blog"
               style={{ fontSize: 13, color: scrolled ? '#475569' : '#e2e8f0', fontWeight: 600, textDecoration: 'none', padding: '6px 12px', whiteSpace: 'nowrap', wordBreak: 'keep-all', display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -3737,59 +5179,47 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
       <header style={{
         minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
         position: 'relative', overflow: 'hidden', textAlign: 'center',
-        background: 'linear-gradient(150deg, #0f2057 0%, #1e3a8a 30%, #1e40af 55%, #2563eb 75%, #3b82f6 100%)'
+        background: 'radial-gradient(1200px 600px at 20% -10%, #24407a 0%, transparent 60%), radial-gradient(900px 500px at 90% 110%, #1b3566 0%, transparent 60%), #0f1f3d'
       }}>
-        {/* 배경 도형 장식 */}
-        <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}>
-          <div style={{ position: 'absolute', width: 600, height: 600, borderRadius: '50%', background: 'rgba(99,102,241,0.2)', top: -200, right: -200, filter: 'blur(60px)' }} />
-          <div style={{ position: 'absolute', width: 400, height: 400, borderRadius: '50%', background: 'rgba(59,130,246,0.25)', bottom: -100, left: -100, filter: 'blur(50px)' }} />
-          {/* 수식 파티클 */}
-          {['x²+y²=r²', '∫f(x)dx', 'sin²θ+cos²θ=1', 'lim(n→∞)', 'a²+b²=c²', '√2', 'π≈3.14', 'Σn', 'dy/dx'].map((m, i) => (
-            <div key={i} style={{
-              position: 'absolute', color: 'rgba(147,197,253,0.18)', fontSize: 14 + (i%3)*4, fontWeight: 600,
-              top: `${8 + (i*11)%80}%`, left: `${(i*13)%90}%`,
-              animation: `float${i%3} ${4+i*0.5}s ease-in-out infinite`,
-              fontFamily: 'monospace'
-            }}>{m}</div>
-          ))}
-        </div>
+        {/* 배경 — 은은한 격자 + 금빛 원 */}
+        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px)', backgroundSize: '56px 56px', maskImage: 'radial-gradient(ellipse at center, #000 30%, transparent 75%)' }} />
+        <div style={{ position: 'absolute', width: 520, height: 520, borderRadius: '50%', border: '1px solid rgba(198,169,105,0.22)', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', pointerEvents: 'none' }} />
+        <div style={{ position: 'absolute', width: 760, height: 760, borderRadius: '50%', border: '1px solid rgba(198,169,105,0.10)', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', pointerEvents: 'none' }} />
+        {['x²+y²=r²', '∫f(x)dx', 'sin²θ+cos²θ=1', 'lim n→∞', 'a²+b²=c²', '√2', 'π', 'Σ', 'dy/dx'].map((m, i) => (
+          <div key={i} style={{ position: 'absolute', color: 'rgba(198,169,105,0.16)', fontSize: 13 + (i % 3) * 3, top: `${8 + (i * 11) % 80}%`, left: `${(i * 13) % 90}%`, animation: `float${i % 3} ${5 + i * 0.5}s ease-in-out infinite`, fontFamily: "'Noto Serif KR', serif", pointerEvents: 'none' }}>{m}</div>
+        ))}
 
-        <div style={{ position: 'relative', maxWidth: 780, padding: '120px 24px 80px', zIndex: 1 }}>
-          {/* 배지 */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: 'rgba(255,255,255,0.12)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 100, padding: '7px 18px', marginBottom: 28 }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#4ade80', animation: 'pulse 2s infinite', display: 'inline-block' }} />
-            <span style={{ color: '#bfdbfe', fontSize: 13, fontWeight: 600 }}>{lc.hero_badge}</span>
+        <div style={{ position: 'relative', maxWidth: 820, padding: '120px 24px 72px', zIndex: 1 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, border: '1px solid rgba(198,169,105,0.45)', borderRadius: 100, padding: '7px 18px', marginBottom: 30 }}>
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#c6a969', display: 'inline-block' }} />
+            <span style={{ color: '#e6d4a8', fontSize: 12.5, fontWeight: 600, letterSpacing: '0.08em' }}>{lc.hero_badge}</span>
           </div>
 
-          {/* 메인 헤드라인 */}
-          <h1 style={{ fontSize: 'clamp(32px, 6vw, 62px)', fontWeight: 900, color: '#fff', lineHeight: 1.2, marginBottom: 20, fontFamily: "'Noto Serif KR', serif", letterSpacing: '-1px' }}>
+          <h1 style={{ fontSize: 'clamp(30px, 5.6vw, 58px)', fontWeight: 900, color: '#fff', lineHeight: 1.28, marginBottom: 22, fontFamily: "'Noto Sans KR', sans-serif", letterSpacing: '-1.5px', wordBreak: 'keep-all' }}>
             {lc.hero_headline1}<br />
-            <span style={{ background: 'linear-gradient(90deg, #60a5fa, #a78bfa, #60a5fa)', backgroundSize: '200%', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', animation: 'shimmer 3s linear infinite' }}>
-              {lc.hero_headline2}
-            </span>
+            <span style={{ color: lc.hero_headline2_color || '#e6c77a' }}>{lc.hero_headline2}</span>
           </h1>
 
-          <p style={{ fontSize: 'clamp(15px, 2.2vw, 19px)', color: '#bfdbfe', lineHeight: 1.8, marginBottom: 40, fontWeight: 300 }}>
+          <p style={{ fontSize: 'clamp(15px, 2vw, 18px)', color: '#b7c3da', lineHeight: 1.85, marginBottom: 40, fontWeight: 300, wordBreak: 'keep-all' }}>
             {lc.hero_sub1}<br />
-            <strong style={{ color: '#93c5fd', fontWeight: 700 }}>{lc.hero_sub2}</strong>
+            <strong style={{ color: '#fff', fontWeight: 600 }}>{lc.hero_sub2}</strong>
           </p>
 
-          {/* CTA 버튼 */}
           <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button onClick={() => { goMode('select'); }}
-              style={{ padding: '16px 36px', borderRadius: 14, fontWeight: 800, fontSize: 16, background: '#fff', color: '#1e40af', border: 'none', cursor: 'pointer', boxShadow: '0 8px 32px rgba(0,0,0,0.2)', transition: 'all 0.2s', letterSpacing: '-0.3px' }}
-              onMouseOver={e => { e.currentTarget.style.transform='translateY(-2px)'; e.currentTarget.style.boxShadow='0 14px 40px rgba(0,0,0,0.3)'; }}
-              onMouseOut={e => { e.currentTarget.style.transform='translateY(0)'; e.currentTarget.style.boxShadow='0 8px 32px rgba(0,0,0,0.2)'; }}>
+              style={{ padding: '15px 34px', borderRadius: 12, fontWeight: 800, fontSize: 15.5, background: '#c6a969', color: '#0f1f3d', border: 'none', cursor: 'pointer', boxShadow: '0 10px 30px rgba(198,169,105,0.25)', transition: 'transform .2s' }}
+              onMouseOver={e => { e.currentTarget.style.transform = 'translateY(-2px)'; }}
+              onMouseOut={e => { e.currentTarget.style.transform = 'translateY(0)'; }}>
               {lc.hero_cta1}
             </button>
-            <a href="#features"
-              style={{ padding: '16px 36px', borderRadius: 14, fontWeight: 700, fontSize: 16, background: 'rgba(255,255,255,0.12)', color: '#fff', textDecoration: 'none', backdropFilter: 'blur(8px)', border: '1.5px solid rgba(255,255,255,0.3)', transition: 'all 0.2s', letterSpacing: '-0.3px' }}>
+            <a href="#proof"
+              style={{ padding: '15px 34px', borderRadius: 12, fontWeight: 600, fontSize: 15.5, background: 'transparent', color: '#fff', textDecoration: 'none', border: '1px solid rgba(255,255,255,0.35)' }}>
               {lc.hero_cta2}
             </a>
           </div>
 
-          {/* 숫자 통계 */}
-          <div style={{ display: 'flex', gap: 32, justifyContent: 'center', flexWrap: 'wrap', marginTop: 60, borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 36 }}>
+          {/* 숫자 — 검증된 성과 */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 24, marginTop: 64, borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 34 }}>
             {[
               { num: lc.stat0_num, label: lc.stat0_label },
               { num: lc.stat1_num, label: lc.stat1_label },
@@ -3797,171 +5227,224 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
               { num: lc.stat3_num, label: lc.stat3_label },
             ].map((s, i) => (
               <div key={i} style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 'clamp(24px, 4vw, 36px)', fontWeight: 900, color: '#fff', fontFamily: "'Noto Serif KR', serif" }}>{s.num}</div>
-                <div style={{ fontSize: 12, color: '#93c5fd', marginTop: 4, fontWeight: 500 }}>{s.label}</div>
+                <div style={{ fontSize: 'clamp(26px, 4vw, 38px)', fontWeight: 800, color: '#fff', fontFamily: "'Noto Serif KR', serif", lineHeight: 1 }}>{s.num}</div>
+                <div style={{ fontSize: 12.5, color: '#9fb0cf', marginTop: 8, fontWeight: 500, wordBreak: 'keep-all' }}>{s.label}</div>
               </div>
             ))}
           </div>
+          <p style={{ color: '#6f7f9f', fontSize: 11.5, marginTop: 14 }}>{lc.stat_note}</p>
         </div>
-
-        {/* 스크롤 화살표 */}
-        <div style={{ position: 'absolute', bottom: 28, left: '50%', transform: 'translateX(-50%)', color: 'rgba(255,255,255,0.5)', animation: 'bounce 2s infinite', fontSize: 22 }}>↓</div>
+        <div style={{ position: 'absolute', bottom: 24, left: '50%', transform: 'translateX(-50%)', color: 'rgba(255,255,255,0.4)', animation: 'bounce 2s infinite', fontSize: 20 }}>↓</div>
       </header>
 
-      {/* ===== 특장점 섹션 ===== */}
-      <section id="features" style={{ padding: '100px 24px', background: '#fff' }}>
-        <div style={{ maxWidth: 1100, margin: '0 auto' }}>
-          <div style={{ textAlign: 'center', marginBottom: 60 }}>
-            <span style={{ display: 'inline-block', padding: '6px 16px', background: '#eff6ff', color: '#2563eb', borderRadius: 100, fontSize: 13, fontWeight: 700, marginBottom: 16 }}>
-              {lc.feat_section_badge}
-            </span>
-            <h2 style={{ fontSize: 'clamp(26px, 4vw, 42px)', fontWeight: 900, color: '#0f172a', lineHeight: 1.25, fontFamily: "'Noto Serif KR', serif", marginBottom: 16 }}>
+      {/* ===== 🏫 사진 슬라이드 (사진이 있을 때만) ===== */}
+      <MolipGallery lc={lc} />
+
+      {/* ===== 📰 학원 소식 · 공지 게시판 (글이 있을 때만) ===== */}
+      <LandingNewsBoard />
+
+      {/* ===== 숫자로 증명 ===== */}
+      <section id="proof" style={{ padding: '96px 24px', background: '#fff' }}>
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 48, alignItems: 'center' }}>
+            <div>
+              <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>{lc.proof_badge}</span>
+              <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 18, wordBreak: 'keep-all' }}>
+                {lc.proof_h2a}<br />{lc.proof_h2b}
+              </h2>
+              <p style={{ color: '#526078', fontSize: 15.5, lineHeight: 1.9, marginBottom: 24, wordBreak: 'keep-all' }}>{lc.proof_desc}</p>
+              <a href="/blog/hanhakgi-hyangsangdo-75percent" onClick={(e) => { e.preventDefault(); navigateTo('/blog/hanhakgi-hyangsangdo-75percent'); }}
+                style={{ color: '#0f1f3d', fontWeight: 700, fontSize: 14.5, textDecoration: 'none', borderBottom: '2px solid #c6a969', paddingBottom: 2 }}>
+                {lc.proof_link} →
+              </a>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+              {[
+                { n: lc.proof0_num, l: lc.proof0_label, big: true },
+                { n: lc.proof1_num, l: lc.proof1_label },
+                { n: lc.proof2_num, l: lc.proof2_label },
+                { n: lc.proof3_num, l: lc.proof3_label },
+              ].map((c, i) => (
+                <div key={i} style={{ gridColumn: c.big ? '1 / -1' : 'auto', background: c.big ? '#0f1f3d' : '#f4f6fa', borderRadius: 18, padding: c.big ? '30px 28px' : '22px 20px', border: c.big ? 'none' : '1px solid #e3e8f0' }}>
+                  <div style={{ fontSize: c.big ? 'clamp(40px, 6vw, 60px)' : 30, fontWeight: 800, color: c.big ? '#c6a969' : '#0f1f3d', fontFamily: "'Noto Serif KR', serif", lineHeight: 1 }}>{c.n}</div>
+                  <div style={{ fontSize: 13.5, color: c.big ? '#b7c3da' : '#526078', marginTop: 10, fontWeight: 500, wordBreak: 'keep-all', lineHeight: 1.5 }}>{c.l}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ===== 🏫 학원장 인사말 ===== */}
+      <MolipGreeting lc={lc} />
+
+      {/* ===== 4대 특장점 ===== */}
+      <section id="features" style={{ padding: '96px 24px', background: '#f4f6fa' }}>
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ textAlign: 'center', marginBottom: 56 }}>
+            <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>{lc.feat_section_badge}</span>
+            <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 14, wordBreak: 'keep-all' }}>
               {lc.feat_section_h2a}<br />{lc.feat_section_h2b}
             </h2>
-            <p style={{ color: '#64748b', fontSize: 16, fontWeight: 400, maxWidth: 480, margin: '0 auto' }}>
-              {lc.feat_section_desc}
-            </p>
+            <p style={{ color: '#526078', fontSize: 15.5, maxWidth: 560, margin: '0 auto', lineHeight: 1.8, wordBreak: 'keep-all' }}>{lc.feat_section_desc}</p>
           </div>
-
-          {/* 특장점 카드 그리드 */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 24 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 18 }}>
             {features.map((f, i) => (
               <div key={i}
-                onMouseOver={e => e.currentTarget.style.transform='translateY(-6px)'}
-                onMouseOut={e => e.currentTarget.style.transform='translateY(0)'}
-                style={{
-                  background: i===activeFeature ? 'linear-gradient(135deg, #1e40af, #3730a3)' : '#f8faff',
-                  borderRadius: 20, padding: '32px 28px',
-                  border: i===activeFeature ? 'none' : '1.5px solid #e2e8f0',
-                  boxShadow: i===activeFeature ? '0 20px 60px rgba(30,64,175,0.25)' : '0 2px 12px rgba(0,0,0,0.04)',
-                  transition: 'all 0.4s ease', cursor: 'default'
-                }}>
-                <div style={{ fontSize: 36, marginBottom: 16 }}>{f.icon}</div>
-                <h3 style={{ fontSize: 18, fontWeight: 800, color: i===activeFeature ? '#fff' : '#0f172a', marginBottom: 10 }}>{f.title}</h3>
-                <p style={{ fontSize: 14, color: i===activeFeature ? '#bfdbfe' : '#64748b', lineHeight: 1.7 }}>{f.desc}</p>
+                style={{ background: i === activeFeature ? '#0f1f3d' : '#fff', borderRadius: 18, padding: '30px 26px', border: '1px solid ' + (i === activeFeature ? '#0f1f3d' : '#e3e8f0'), transition: 'all .4s ease', boxShadow: i === activeFeature ? '0 18px 44px rgba(15,31,61,0.22)' : 'none' }}>
+                <div style={{ fontSize: 30, marginBottom: 14 }}>{f.icon}</div>
+                <h3 style={{ fontSize: 17.5, fontWeight: 800, color: i === activeFeature ? '#fff' : '#0f1f3d', marginBottom: 10, wordBreak: 'keep-all' }}>{f.title}</h3>
+                <p style={{ fontSize: 14, color: i === activeFeature ? '#b7c3da' : '#526078', lineHeight: 1.75, wordBreak: 'keep-all' }}>{f.desc}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ===== 학원 특징 상세 ===== */}
-      <section style={{ padding: '80px 24px', background: '#f1f5f9' }}>
-        <div style={{ maxWidth: 1100, margin: '0 auto' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 20 }}>
+      {/* ===== 하나로 이어진 시스템 (흐름) ===== */}
+      <section id="system" style={{ padding: '96px 24px', background: '#0f1f3d', color: '#fff', scrollMarginTop: 64 }}>
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ textAlign: 'center', marginBottom: 52 }}>
+            <span style={{ display: 'inline-block', color: '#c6a969', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>{lc.flow_badge}</span>
+            <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 14, wordBreak: 'keep-all' }}>
+              {lc.flow_h2a}<br />{lc.flow_h2b}
+            </h2>
+            <p style={{ color: '#b7c3da', fontSize: 15.5, maxWidth: 620, margin: '0 auto', lineHeight: 1.8, wordBreak: 'keep-all' }}>{lc.flow_desc}</p>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
+            {[0, 1, 2, 3, 4].map(i => (
+              <div key={i} style={{ position: 'relative', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.10)', borderRadius: 16, padding: '24px 20px' }}>
+                <div style={{ fontSize: 12, color: '#c6a969', fontWeight: 700, letterSpacing: '0.1em', marginBottom: 10 }}>STEP {i + 1}</div>
+                <div style={{ fontSize: 26, marginBottom: 10 }}>{lc[`flow${i}_icon`]}</div>
+                <h3 style={{ fontSize: 16.5, fontWeight: 800, marginBottom: 8, wordBreak: 'keep-all' }}>{lc[`flow${i}_title`]}</h3>
+                <p style={{ fontSize: 13.5, color: '#b7c3da', lineHeight: 1.7, wordBreak: 'keep-all' }}>{lc[`flow${i}_desc`]}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
-            {[
-              { dKey: 'detail0', grad: 'linear-gradient(135deg, #3b82f6, #6366f1)', dotBg: '#eff6ff', dotBorder: '#93c5fd', dotColor: '#3b82f6' },
-              { dKey: 'detail1', grad: 'linear-gradient(135deg, #10b981, #3b82f6)', dotBg: '#f0fdf4', dotBorder: '#86efac', dotColor: '#16a34a' },
-              { dKey: 'detail2', grad: 'linear-gradient(135deg, #f59e0b, #ef4444)', dotBg: '#fff7ed', dotBorder: '#fdba74', dotColor: '#ea580c' },
-              { dKey: 'detail3', grad: 'linear-gradient(135deg, #8b5cf6, #ec4899)', dotBg: '#faf5ff', dotBorder: '#c4b5fd', dotColor: '#7c3aed' },
-              { dKey: 'detail4', grad: 'linear-gradient(135deg, #0ea5e9, #10b981)', dotBg: '#f0f9ff', dotBorder: '#7dd3fc', dotColor: '#0284c7' },
-              { dKey: 'detail5', grad: 'linear-gradient(135deg, #f43f5e, #fb923c)', dotBg: '#fff1f2', dotBorder: '#fca5a5', dotColor: '#dc2626' },
-            ].map(({ dKey, grad, dotBg, dotBorder, dotColor }) => (
-              <div key={dKey} style={{ background: '#fff', borderRadius: 20, padding: '32px', border: '1.5px solid #e2e8f0' }}>
-                <div style={{ width: 52, height: 52, borderRadius: 14, background: grad, display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 20, fontSize: 24 }}>{lc[`${dKey}_icon`]}</div>
-                <h3 style={{ fontSize: 19, fontWeight: 800, color: '#0f172a', marginBottom: 10 }}>{lc[`${dKey}_title`]}</h3>
-                <p style={{ color: '#64748b', fontSize: 14, lineHeight: 1.8, marginBottom: 16 }}>{lc[`${dKey}_desc`]}</p>
+      {/* ===== 시스템 상세 6 ===== */}
+      <section style={{ padding: '96px 24px', background: '#fff' }}>
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ textAlign: 'center', marginBottom: 52 }}>
+            <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>{lc.detail_badge}</span>
+            <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", wordBreak: 'keep-all' }}>
+              {lc.detail_h2a}<br />{lc.detail_h2b}
+            </h2>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 18 }}>
+            {['detail0', 'detail1', 'detail2', 'detail3', 'detail4', 'detail5'].map(dKey => (
+              <div key={dKey} style={{ background: '#fff', borderRadius: 18, padding: '30px 28px', border: '1px solid #e3e8f0' }}>
+                <div style={{ width: 48, height: 48, borderRadius: 12, background: '#f4f6fa', border: '1px solid #e3e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 18, fontSize: 22 }}>{lc[`${dKey}_icon`]}</div>
+                <h3 style={{ fontSize: 18.5, fontWeight: 800, color: '#0f1f3d', marginBottom: 10, wordBreak: 'keep-all' }}>{lc[`${dKey}_title`]}</h3>
+                <p style={{ color: '#526078', fontSize: 14, lineHeight: 1.8, marginBottom: 16, wordBreak: 'keep-all' }}>{lc[`${dKey}_desc`]}</p>
                 <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
                   {[lc[`${dKey}_b1`], lc[`${dKey}_b2`], lc[`${dKey}_b3`]].map((t, i) => (
-                    <li key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#475569', marginBottom: 6 }}>
-                      <span style={{ width: 18, height: 18, borderRadius: '50%', background: dotBg, border: `1.5px solid ${dotBorder}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: dotColor, flexShrink: 0 }}>✓</span>
-                      {t}
+                    <li key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13.5, color: '#3d4a63', marginBottom: 7, wordBreak: 'keep-all' }}>
+                      <span style={{ color: '#c6a969', fontWeight: 800, flexShrink: 0, lineHeight: 1.5 }}>—</span>{t}
                     </li>
                   ))}
                 </ul>
               </div>
             ))}
-
           </div>
         </div>
       </section>
 
-      {/* ===== 프로그램 섹션 ===== */}
-      <section id="programs" style={{ padding: '100px 24px', background: '#fff' }}>
-        <div style={{ maxWidth: 1100, margin: '0 auto' }}>
-          <div style={{ textAlign: 'center', marginBottom: 60 }}>
-            <span style={{ display: 'inline-block', padding: '6px 16px', background: '#eff6ff', color: '#2563eb', borderRadius: 100, fontSize: 13, fontWeight: 700, marginBottom: 16 }}>
-              {lc.prog_section_badge}
-            </span>
-            <h2 style={{ fontSize: 'clamp(26px, 4vw, 42px)', fontWeight: 900, color: '#0f172a', lineHeight: 1.25, fontFamily: "'Noto Serif KR', serif", marginBottom: 16 }}>
+      {/* ===== 프로그램 ===== */}
+      <section id="programs" style={{ padding: '96px 24px', background: '#f4f6fa' }}>
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ textAlign: 'center', marginBottom: 52 }}>
+            <span style={{ display: 'inline-block', color: '#a88a4a', fontSize: 12.5, fontWeight: 700, letterSpacing: '0.12em', marginBottom: 14 }}>{lc.prog_section_badge}</span>
+            <h2 style={{ fontSize: 'clamp(26px, 3.8vw, 40px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", wordBreak: 'keep-all' }}>
               {lc.prog_section_h2a}<br />{lc.prog_section_h2b}
             </h2>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 20 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 18 }}>
             {programs.map((p, i) => (
-              <div key={i}
-                onMouseOver={e => e.currentTarget.style.transform='translateY(-8px)'}
-                onMouseOut={e => e.currentTarget.style.transform='translateY(0)'}
-                style={{ borderRadius: 22, overflow: 'hidden', boxShadow: '0 4px 24px rgba(0,0,0,0.08)', transition: 'all 0.3s ease' }}>
-                <div style={{ background: `linear-gradient(135deg, ${p.color.split(' ')[0].replace('from-','').replace('-',' #').trim()})`, padding: '32px 24px', textAlign: 'center' }}>
-                  <span style={{ fontSize: 42 }}>{p.icon}</span>
-                  <h3 style={{ color: '#fff', fontSize: 26, fontWeight: 900, marginTop: 12, fontFamily: "'Noto Serif KR', serif" }}>{p.grade}</h3>
-                  <p style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, marginTop: 4 }}>{p.sub}</p>
-                </div>
-                <div style={{ background: '#fff', padding: '20px 24px' }}>
-                  <p style={{ color: '#475569', fontSize: 14, lineHeight: 1.7 }}>{p.desc}</p>
-                </div>
+              <div key={i} style={{ background: '#fff', borderRadius: 18, border: '1px solid #e3e8f0', padding: '28px 24px', borderTop: '4px solid ' + (i === 3 ? '#c6a969' : '#0f1f3d') }}>
+                <span style={{ fontSize: 30 }}>{p.icon}</span>
+                <h3 style={{ color: '#0f1f3d', fontSize: 24, fontWeight: 800, marginTop: 12, fontFamily: "'Noto Serif KR', serif" }}>{p.grade}</h3>
+                <p style={{ color: '#a88a4a', fontSize: 12.5, fontWeight: 700, marginTop: 4, letterSpacing: '0.06em' }}>{p.sub}</p>
+                <p style={{ color: '#526078', fontSize: 14, lineHeight: 1.75, marginTop: 14, wordBreak: 'keep-all' }}>{p.desc}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ===== 학습 불안 해소 섹션 ===== */}
-      <section style={{ padding: '80px 24px', background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)' }}>
-        <div style={{ maxWidth: 900, margin: '0 auto', textAlign: 'center' }}>
-          <h2 style={{ fontSize: 'clamp(24px, 4vw, 38px)', fontWeight: 900, color: '#fff', lineHeight: 1.35, fontFamily: "'Noto Serif KR', serif", marginBottom: 16 }}>
-            {lc.cta_h2a}<br />{lc.cta_h2b}
+      {/* ===== 🏫 중등 커리큘럼 ===== */}
+      <MolipCurriculum lc={lc} />
+
+      {/* ===== 철학 CTA ===== */}
+      <section style={{ padding: '96px 24px', background: '#0f1f3d' }}>
+        <div style={{ maxWidth: 880, margin: '0 auto', textAlign: 'center' }}>
+          <h2 style={{ fontSize: 'clamp(24px, 3.8vw, 38px)', fontWeight: 800, color: '#fff', lineHeight: 1.4, fontFamily: "'Noto Serif KR', serif", marginBottom: 16, wordBreak: 'keep-all' }}>
+            {lc.cta_h2a}<br /><span style={{ color: '#c6a969' }}>{lc.cta_h2b}</span>
           </h2>
-          <p style={{ color: '#93c5fd', fontSize: 16, lineHeight: 1.8, marginBottom: 48, fontWeight: 300 }}>
+          <p style={{ color: '#b7c3da', fontSize: 15.5, lineHeight: 1.85, marginBottom: 44, fontWeight: 300, wordBreak: 'keep-all' }}>
             {lc.cta_sub1}<br />{lc.cta_sub2}
           </p>
-          <div style={{ display: 'flex', gap: 20, justifyContent: 'center', flexWrap: 'wrap', marginBottom: 48 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14, marginBottom: 44 }}>
             {[
               { q: lc.cta_q0, a: lc.cta_a0 },
               { q: lc.cta_q1, a: lc.cta_a1 },
               { q: lc.cta_q2, a: lc.cta_a2 },
             ].map((item, i) => (
-              <div key={i} style={{ background: 'rgba(255,255,255,0.08)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 16, padding: '24px', flex: '1', minWidth: 200, textAlign: 'left' }}>
-                <p style={{ color: '#fbbf24', fontSize: 14, fontWeight: 700, marginBottom: 8 }}>{item.q}</p>
-                <p style={{ color: '#bfdbfe', fontSize: 15, fontWeight: 600 }}>→ {item.a}</p>
+              <div key={i} style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.10)', borderRadius: 16, padding: '22px', textAlign: 'left' }}>
+                <p style={{ color: '#c6a969', fontSize: 13.5, fontWeight: 700, marginBottom: 8 }}>{item.q}</p>
+                <p style={{ color: '#fff', fontSize: 15, fontWeight: 600, wordBreak: 'keep-all' }}>{item.a}</p>
               </div>
             ))}
           </div>
           <button onClick={() => goMode('select')}
-            style={{ padding: '16px 40px', borderRadius: 14, fontWeight: 800, fontSize: 17, background: '#fff', color: '#1e40af', border: 'none', cursor: 'pointer', boxShadow: '0 8px 32px rgba(0,0,0,0.3)', transition: 'all 0.2s' }}
-            onMouseOver={e => e.currentTarget.style.transform='translateY(-2px)'}
-            onMouseOut={e => e.currentTarget.style.transform='translateY(0)'}>
+            style={{ padding: '15px 38px', borderRadius: 12, fontWeight: 800, fontSize: 16, background: '#c6a969', color: '#0f1f3d', border: 'none', cursor: 'pointer' }}>
             {lc.cta_btn}
           </button>
         </div>
       </section>
 
-      {/* ===== 📝 최신 교육 소식 (블로그 티저) ===== */}
+      {/* ===== 🏫 공지사항 · 학사 일정 · 가정통신문 · 오시는 길 · 상담 예약 ===== */}
+      <MolipNoticeSections lc={lc} />
+      <MolipConsult lc={lc} />
+      <MolipEventWidget />
+
+      {/* ===== 👪 학부모 게시판 입구 — 글은 학부모 로그인 뒤에만 읽고 쓴다 (랜딩에는 내용이 나오지 않는다) ===== */}
+      <section id="parent-board" style={{ padding: '56px 24px', background: '#f4f6fa' }}>
+        <div style={{ maxWidth: 700, margin: '0 auto', background: '#fff', border: '1px solid #e3e8f0', borderLeft: '4px solid #c6a969', borderRadius: 16, padding: '28px 26px', display: 'flex', gap: 20, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 300px', minWidth: 0 }}>
+            <p style={{ color: '#8a6f3a', fontSize: 13, fontWeight: 700, marginBottom: 6 }}>재원생 학부모 전용</p>
+            <h2 style={{ fontSize: 22, fontWeight: 800, color: '#0f1f3d', fontFamily: "'Noto Serif KR', serif", marginBottom: 8 }}>학부모 게시판</h2>
+            <p style={{ color: '#526078', fontSize: 14.5, lineHeight: 1.75, wordBreak: 'keep-all' }}>
+              학원에 부탁하실 일이나 건의를 편하게 남겨 주세요. 원장이 직접 읽고 답글을 드립니다. 비밀글도 쓰실 수 있습니다.
+            </p>
+          </div>
+          <button onClick={openParentBoard}
+            style={{ padding: '13px 26px', borderRadius: 12, fontWeight: 800, fontSize: 15, background: '#0f1f3d', color: '#fff', border: 'none', cursor: 'pointer', flexShrink: 0 }}>
+            게시판 들어가기 →
+          </button>
+        </div>
+      </section>
+
       <LandingBlogTeaser />
 
-      {/* ===== 하단 로그인 CTA ===== */}
+      {/* ===== 로그인 ===== */}
       <section style={{ padding: '80px 24px', background: '#fff' }}>
         <div style={{ maxWidth: 700, margin: '0 auto', textAlign: 'center' }}>
-          <h2 style={{ fontSize: 'clamp(22px, 3.5vw, 34px)', fontWeight: 900, color: '#0f172a', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 12 }}>
-            {lc.login_h2}
-          </h2>
-          <p style={{ color: '#64748b', fontSize: 15, marginBottom: 40 }}>{lc.login_sub}</p>
-          <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
+          <h2 style={{ fontSize: 'clamp(22px, 3.5vw, 32px)', fontWeight: 800, color: '#0f1f3d', lineHeight: 1.3, fontFamily: "'Noto Serif KR', serif", marginBottom: 12, wordBreak: 'keep-all' }}>{lc.login_h2}</h2>
+          <p style={{ color: '#526078', fontSize: 15, marginBottom: 36, wordBreak: 'keep-all' }}>{lc.login_sub}</p>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
             {[
-              { label: '학부모 로그인', color: '#059669', type: 'parent' },
-              { label: '학생 로그인', color: '#0891b2', type: 'student' },
-              { label: '선생님 로그인', color: '#2563eb', type: 'teacher' },
-              { label: '원장 로그인', color: '#1e293b', type: 'director' },
-              { label: '원장(열람)', color: '#6b7280', type: 'director-readonly' },
+              { label: '학부모', type: 'parent', bg: '#0f1f3d', fg: '#fff' },
+              { label: '학생', type: 'student', bg: '#0f1f3d', fg: '#fff' },
+              { label: '선생님', type: 'teacher', bg: '#fff', fg: '#0f1f3d' },
+              { label: '원장', type: 'director', bg: '#fff', fg: '#0f1f3d' },
+              { label: '원장(열람)', type: 'director-readonly', bg: '#fff', fg: '#526078' },
             ].map(btn => (
-              <button key={btn.type}
-                onClick={() => goMode(btn.type)}
-                style={{ padding: '12px 24px', borderRadius: 12, fontWeight: 700, fontSize: 14, background: btn.color, color: '#fff', border: 'none', cursor: 'pointer', transition: 'all 0.2s', boxShadow: '0 4px 14px rgba(0,0,0,0.1)' }}
-                onMouseOver={e => e.currentTarget.style.transform='translateY(-2px)'}
-                onMouseOut={e => e.currentTarget.style.transform='translateY(0)'}>
-                {btn.label}
+              <button key={btn.type} onClick={() => goMode(btn.type)}
+                style={{ padding: '12px 24px', borderRadius: 10, fontWeight: 700, fontSize: 14, background: btn.bg, color: btn.fg, border: '1px solid #0f1f3d', cursor: 'pointer' }}>
+                {btn.label} 로그인
               </button>
             ))}
           </div>
@@ -3969,24 +5452,15 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
       </section>
 
       {/* ===== 푸터 ===== */}
-      <footer style={{ background: '#0f172a', padding: '40px 24px', textAlign: 'center' }}>
+      <footer style={{ background: '#0a1630', padding: '44px 24px', textAlign: 'center' }}>
         <div style={{ maxWidth: 800, margin: '0 auto' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, marginBottom: 16 }}>
-            <img src="/logo-icon.png?v=3" alt="" style={{
-              width: 36, height: 36, objectFit: 'contain',
-              filter: 'brightness(1.4) saturate(1.25) drop-shadow(0 0 6px rgba(96,165,250,0.5))'
-            }} />
-            <span style={{ color: '#fff', fontWeight: 900, fontSize: 18, fontFamily: "'Noto Serif KR', serif" }}>{lc.footer_name}</span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, marginBottom: 14 }}>
+            <img src="/wordmark-dark.png" alt={lc.footer_name} style={{ height: 52, width: 'auto' }} />
           </div>
-          <p style={{ color: '#475569', fontSize: 13, lineHeight: 1.8, marginBottom: 12 }}>
-            {lc.footer_tagline}
-          </p>
-          <p style={{ color: '#334155', fontSize: 12 }}>
-            © {new Date().getFullYear()} {lc.footer_name}. All rights reserved.
-          </p>
+          <p style={{ color: '#7f8fae', fontSize: 13, lineHeight: 1.8, marginBottom: 10, wordBreak: 'keep-all' }}>{lc.footer_tagline}</p>
+          <p style={{ color: '#4c5c7c', fontSize: 12 }}>© {new Date().getFullYear()} {lc.footer_name}. All rights reserved.</p>
         </div>
       </footer>
-
       {/* ===== CSS 애니메이션 ===== */}
       <style>{`
         @keyframes float0 { 0%,100%{transform:translateY(0) rotate(0deg)} 50%{transform:translateY(-14px) rotate(3deg)} }
@@ -4015,7 +5489,7 @@ function LoginScreen({ students: propStudents, teachers, passwords, onLogin }) {
 
         @media (max-width: 640px) {
           .landing-nav-inner { padding: 0 12px !important; gap: 6px !important; }
-          .landing-nav-logo { width: 30px !important; height: 30px !important; }
+          .landing-nav-wordmark { height: 34px !important; }
           .landing-nav-name { font-size: 13px !important; letter-spacing: -0.8px !important; }
           .landing-nav-sub { display: none !important; }
           .landing-nav-actions { gap: 4px !important; }
@@ -4213,7 +5687,7 @@ function formatAlertProblems(alert) {
 }
 
 function PVTeacherAlerts({ reportData }) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = kstDateStr();
   const teacherAlerts = (reportData?.repeatAlerts || []).filter(a =>
     a.enabled && (a.visibleTo === 'parent' || a.visibleTo === 'both') && a.alertDate <= todayStr
   );
@@ -4429,7 +5903,7 @@ function PVGraphReport({ reportData }) {
 
 
 function PVAlertsSection({ reportData, student, alertSettings, saveAlertSettings }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
 
   // ── 실데이터에서 알림 생성 ──────────────────────────────
   const generateAlerts = () => {
@@ -4903,7 +6377,9 @@ function PVReportStats({ reportData, pvPage, setPvPage, showReportDetail, setSho
                                 {tb}{a.pages ? ` p.${a.pages}` : ''}
                                 {(a.completed === true || a.completed === 'completed') && <span className="text-xs text-green-500">✅완료</span>}
                                 {a.completed === 'partial' && <span className="text-xs text-yellow-500">⚠️약간미완</span>}
+                                {a.completed === 'some' && <span className="text-xs text-amber-500">🔶일부미완</span>}
                                 {a.completed === 'no-textbook' && <span className="text-xs text-orange-500">📕교재미지참</span>}
+                                {a.completed === 'exempt' && <span className="text-xs text-purple-600">🎫면제</span>}
                                 {a.completed === 'absent' && <span className="text-xs text-red-500">🚫과제미지참</span>}
                               </div>
                             );
@@ -4921,6 +6397,7 @@ function PVReportStats({ reportData, pvPage, setPvPage, showReportDetail, setSho
                             <p key={ti} className="text-sm text-gray-700">
                               {t.testType === '정기고사' ? `📋 ${t.customTestName || '정기고사'}: ${t.testScore}/${t.testTotal}점` :
                                t.testType === '성취도평가' ? `📊 ${t.customTestName || '성취도평가'}: ${t.testScore}/${t.testTotal}점` :
+                               t.testType === '월말테스트' ? `📅 월말테스트: ${t.testScore}/${t.testTotal}점` :
                                `${t.testType}: ${t.testScore}/${t.testTotal}점`}
                             </p>
                           ))}
@@ -4973,7 +6450,15 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
   const [pvTerritories, setPvTerritories] = useState(null); // 영토 점령
 
   // 새로운 기능 상태들
-  const [activeSection, setActiveSection] = useState('dashboard');
+  // 랜딩의 '학부모 게시판' 버튼으로 들어와 로그인했으면(10분 안) 게시판부터 연다
+  const [activeSection, setActiveSection] = useState(() => {
+    try {
+      const t = Number(sessionStorage.getItem('paran:openCommunity') || 0);
+      sessionStorage.removeItem('paran:openCommunity');
+      if (t && Date.now() - t < 600000) return 'community';
+    } catch (e) {}
+    return 'dashboard';
+  });
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [pvPage, setPvPage] = useState(0); // 수업 기록 페이지네이션
@@ -5021,7 +6506,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
   }, [student.id, student.name]);
   
   // 반복 학습 통계 계산 — ★ wrongNotes 병합 + 선생님 통제 반영
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const reviewControl = student.reviewControl || {};
 
   const allParentReview = React.useMemo(() => {
@@ -5086,7 +6571,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         return {
           ...n,
           reviewHistory: nh,
-          nextReviewDate: nd.toISOString().split('T')[0],
+          nextReviewDate: kstDateStr(nd),
           lastReviewDate: nowIso.slice(0, 10),
           conquered: sc >= 5,
           pendingParentApproval: false,
@@ -5200,6 +6685,8 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         // 🆕 tower 변화(층수·보상·페널티·면제권)도 감지 → 학부모 화면 stale 방지
         const towerSig = (t) => JSON.stringify({
           f: t?.currentFloor, h: t?.highestFloor,
+          // 🆕 나무 변화(물방울·정원·마지막 물주기)도 감지 — 빠져 있어 학부모 화면의 나무가 갱신되지 않았다
+          w: t?.tree?.waterCount, g: t?.tree?.gardenCount, lw: t?.tree?.lastWateredAt,
           r: (t?.rewards || []).map(r => `${r.id}:${r.status}`).sort(),
           p: (t?.pendingPenalties || []).map(p => `${p.type}-${p.sessionDate}:${p.status}`).sort(),
           q: (t?.ticketRequests || []).map(r => `${r.id}:${r.status}`).sort(),
@@ -5243,7 +6730,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         const r = await window.storage.get('paran:attendance');
         if (stopped || !r?.value) return;
         const data = JSON.parse(r.value);
-        const today = new Date().toISOString().split('T')[0];
+        const today = kstDateStr();
         const key = `${today}_${student.id}`;
         const rec = data[key];
         const newStatus = rec?.status || null;
@@ -5528,7 +7015,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
   const recentHomework = (() => {
     // 🆕 과제 완료 상태 판정 헬퍼 — 선생님 드롭다운 5단계(completed/partial/incomplete/no-textbook/absent)를
     //    boolean으로 정확히 매핑. 오직 true 또는 'completed'만 완료로 인정.
-    const isCompletedStatus = (v) => v === true || v === 'completed';
+    const isCompletedStatus = (v) => v === true || v === 'completed' || v === 'exempt'; // 🎫 면제권으로 면제한 과제는 남은 숙제로 치지 않는다
     const homeworkList = [];
 
     // student.homework에서 (기존 방식)
@@ -6032,6 +7519,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         <div className="max-w-2xl mx-auto flex overflow-x-auto" style={{scrollbarWidth:'none', msOverflowStyle:'none', WebkitOverflowScrolling:'touch'}}>
           {[
             { id: 'dashboard', label: '📊', sublabel: '대시보드' },
+            { id: 'community', label: '👪', sublabel: '학부모게시판' },
             { id: 'report',    label: '📋', sublabel: '학습보고서' },
             { id: 'studytime', label: '⏱', sublabel: '자습시간' },
             { id: 'graph',     label: '📈', sublabel: '성적그래프' },
@@ -6068,6 +7556,17 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
 
         {/* ========== 대시보드 섹션 ========== */}
         {activeSection === 'dashboard' && (<>
+
+        {/* 👪 학부모 게시판 바로가기 — 메뉴를 옆으로 넘기지 않아도 보이도록 대시보드 맨 위에 둔다 */}
+        <button onClick={() => { setActiveSection('community'); window.scrollTo(0, 0); }}
+          className="w-full text-left bg-white rounded-xl shadow p-4 border-l-4 border-green-500 flex items-center gap-3 hover:bg-green-50 transition-colors">
+          <span className="text-2xl flex-shrink-0">👪</span>
+          <span className="flex-1 min-w-0">
+            <span className="block font-bold text-gray-800">학부모 게시판</span>
+            <span className="block text-sm text-gray-500">학원에 부탁하실 일이나 건의를 남겨 주세요. 비밀글도 됩니다.</span>
+          </span>
+          <span className="text-green-700 font-bold text-sm flex-shrink-0">글 남기기 →</span>
+        </button>
 
         {/* 🏫 원장 공지사항 배너 */}
         {directorNotices.length > 0 && (
@@ -6576,9 +8075,9 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
         </div>
 
         {/* 🆕 ⚠️ 자녀 페널티·보충 안내 (학부모용) — PENALTY_START_DATE 이후 형성된 것만 */}
-        {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).length > 0 && (
+        {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && p.status !== 'dismissed' && isPenaltyActive(p)).length > 0 && (
           <div className="space-y-2">
-            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && p.status !== 'dismissed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
               <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
                 <div className="flex items-start gap-2">
                   <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
@@ -6615,6 +8114,13 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
             ))}
           </div>
         )}
+
+        {/* 🧾 수업 중 체크 기록 (강사용 수업체크 앱 연동 — 기록이 있을 때만 표시) */}
+        <LessonCheckCard studentId={student.id} title="🧾 오늘 수업에서 있었던 일" />
+
+        {/* 🏝️ 몰입관 생존 섬 (학습 생존 게임, 새 창) */}
+        <IslandGameCard student={student} kind="parent" />
+        <IslandGuideLink kind="parent" />
 
         {/* 🏰 몰입의 탑 (학부모용) */}
         {(() => {
@@ -6847,7 +8353,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
           ) : (
             <div className="space-y-2">
               {recentHomework.map((hw, idx) => {
-                const isOverdue = !hw.completed && hw.dueDate && new Date(hw.dueDate) < new Date(new Date().toISOString().split('T')[0]);
+                const isOverdue = !hw.completed && hw.dueDate && new Date(hw.dueDate) < new Date(kstDateStr());
                 return (
                   <div key={idx} className={`flex justify-between items-center p-3 rounded-lg ${ hw.completed ? 'bg-green-50' : isOverdue ? 'bg-gray-100' : 'bg-gray-50' }`}>
                     <div>
@@ -7168,7 +8674,7 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
                                 이해 {session.understanding}
                               </span>
                               <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded">
-                                참여 {session.participation}
+                                참여 {session.participation || '-'}
                               </span>
                               <span className="px-2 py-1 bg-cyan-100 text-cyan-700 rounded">
                                 집중 {session.concentration || 3}
@@ -7525,6 +9031,9 @@ function ParentView({ student, students, saveStudents, setLoggedInStudent, onLog
           </div>
         )}
 
+        {/* ========== 학부모 게시판 (학원에 남기는 글 · 비밀글 · 학원 공지) ========== */}
+        {activeSection === 'community' && <CommunityBoard mode="parent" notices={directorNotices} />}
+
         {/* ========== 알림 섹션 (실데이터 기반) ========== */}
         {activeSection === 'alerts' && <PVAlertsSection reportData={reportData} student={student} alertSettings={alertSettings} saveAlertSettings={saveAlertSettings} />}
 
@@ -7583,6 +9092,10 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   // 🆕 미스터리 박스 결과 모달
   const [mysteryResult, setMysteryResult] = useState(null); // { reward, detail, celebrateLevel }
   const [boxAnimating, setBoxAnimating] = useState(false);
+  // 🆕 몰입의 숲 — 수확 결과 모달 / 이름 짓기
+  const [harvestResult, setHarvestResult] = useState(null); // { friend, isNew, becameHolo, gardens, floorBonus, setBonusNow, durationDays }
+  const [nicknameInput, setNicknameInput] = useState('');
+  const harvestingRef = React.useRef(false);
   const boxOpeningRef = React.useRef(false); // 🆕 동기 잠금 (연타 방지 — state는 비동기라 race 발생)
   const [pickSelection, setPickSelection] = useState([]); // 선택한 보상 타입들
   const [selectedSessionIdx, setSelectedSessionIdx] = useState(null);
@@ -7651,31 +9164,23 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
       const cooldownOver = daysSinceBonus >= CONQUEROR_BONUS_COOLDOWN_DAYS;
       const curTickets = student.tower?.tickets || { homework: 0, retest: 0 };
 
-      if (isConq && !claimed && cooldownOver && !isTicketFull(curTickets, 'homework')) {
-        // 🆕 등극 보너스: 숙제 면제권 +1만 (재시험 제외), 보유 상한 준수
-        const newTickets = addTicketCapped(curTickets, 'homework');
-        const newHistory = [...(student.tower?.rewardHistory || []), {
-          reward: '👑 몰입영주 등극 보너스 (숙제 면제권 +1)',
-          cost: 0,
-          date: new Date().toISOString(),
-          floor: myFloor,
-        }];
+      // 🆕 2026-10-30 원장 결정: 영주 등극은 '칭호'만 — 면제권은 탑 층수 도달로만 받는다.
+      //    (등극 보너스 면제권 지급 중단. 아래 블록은 등극 사실만 기록한다.)
+      void cooldownOver; void curTickets;
+      if (isConq && !claimed) {
         const updated = (students || []).map(s => s.id === student.id ? {
           ...s,
           tower: {
             ...(s.tower || {}),
-            tickets: newTickets,
-            rewardHistory: newHistory,
             conquerorBonusClaimed: true,
-            lastConquerorBonusAt: new Date().toISOString(), // 🆕 30일 쿨다운 기준
             lastConqueredAt: new Date().toISOString(),
             lastConqueredFloor: myFloor,
           },
         } : s);
         saveStudents(updated);
         try {
-          showNotif('👑 몰입영주 등극! 보상 도착', {
-            body: '숙제 면제권 1장을 받았어요! 🎁 (다음 보너스는 30일 후)',
+          showNotif('👑 몰입영주 등극!', {
+            body: '탑 최고층을 점령했어요! 몰입영주 칭호를 받았어요 👑',
             tag: 'stu-conqueror-' + myFloor,
             url: '/',
           });
@@ -7733,10 +9238,25 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             const localIds = new Set(localReqs.map(r => r.id));
             docReqs.forEach(dr => { if (dr.id && !localIds.has(dr.id)) mergedReqs.push(dr); });
 
-            const mergedTickets = {
+            // 🆕 잔액 계산 — 새 사용 신청이 생기지 않았는데(요청 수 동일) 기존 문서보다 잔액이 낮으면
+            //    옛 캐시 기기의 되돌림으로 보고 기존 문서 값을 유지 (원장 지급·복구분 보존).
+            const docTickets = (existingDoc?.tickets && typeof existingDoc.tickets === 'object') ? existingDoc.tickets : null;
+            const baseTickets = {
               homework: (Number(localTickets.homework) || 0) + deniedRefund.homework,
               retest: (Number(localTickets.retest) || 0) + deniedRefund.retest,
+              ...(localTickets.passEase !== undefined ? { passEase: Number(localTickets.passEase) || 0 } : {}),
             };
+            const newUsageAdded = mergedReqs.length > docReqs.length;
+            const mergedTickets = (docTickets && !newUsageAdded)
+              ? {
+                  ...baseTickets,
+                  homework: Math.max(baseTickets.homework, Number(docTickets.homework) || 0),
+                  retest: Math.max(baseTickets.retest, Number(docTickets.retest) || 0),
+                  ...(baseTickets.passEase !== undefined || docTickets.passEase !== undefined
+                    ? { passEase: Math.max(Number(baseTickets.passEase) || 0, Number(docTickets.passEase) || 0) }
+                    : {}),
+                }
+              : baseTickets;
 
             const payload = {
               studentId: student.id,
@@ -7748,8 +9268,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             await window.storage.set(PS_KEY, JSON.stringify(payload));
             console.log('🎫 면제권 학생 문서 merge 백업:', student.name, '신청 ' + mergedReqs.length + '건' + (statusChanged ? ' (처리 결과 반영됨)' : ''));
 
-            // 3) 🆕 선생님 처리 결과가 감지되면 students state에도 반영 → UI 즉시 갱신 (재로그인 불필요)
-            if (statusChanged && typeof saveStudents === 'function') {
+            // 3) 🆕 선생님 처리 결과 또는 잔액 보정이 감지되면 students state에도 반영 → UI 즉시 갱신 (재로그인 불필요)
+            //    (원장이 지급·복구한 면제권이 옛 로컬값 때문에 0으로 보이던 문제 자동 회복)
+            const ticketsChanged =
+              (Number(mergedTickets.homework) || 0) !== (Number(localTickets.homework) || 0) ||
+              (Number(mergedTickets.retest) || 0) !== (Number(localTickets.retest) || 0);
+            if ((statusChanged || ticketsChanged) && typeof saveStudents === 'function') {
               const updated = (students || []).map(s => s.id === student.id
                 ? { ...s, tower: { ...(s.tower || {}), ticketRequests: mergedReqs, tickets: mergedTickets } }
                 : s);
@@ -7809,10 +9333,18 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
           absorbed.pendingPenalties = ftActivePenalties;
           changed = true;
         }
-        // 2) 물방울 선물/타기기 물주기: fresh가 더 최근이면 tree 채택
-        if (ft.tree?.lastWateredAt && (!lt.tree?.lastWateredAt || ft.tree.lastWateredAt > lt.tree.lastWateredAt)) {
-          absorbed.tree = ft.tree;
-          changed = true;
+        // 2) 물방울 선물/타기기 물주기: 서버 나무가 '더 자란' 상태면 채택
+        //    🆕 예전엔 lastWateredAt이 더 최근일 때만 채택해서, 옛 캐시(씨앗)로 로그인한 기기가
+        //       그 씨앗에 물을 한 번 주면 자기 시각이 더 최근이 되어 서버의 91.5회 나무를 영영 못 받았다.
+        //       정원 완성 횟수·물방울 수가 서버가 더 크면 서버를 따른다 (저장 병합의 max 규칙과 같은 방향).
+        {
+          const st = ft.tree, ltt = lt.tree || {};
+          if (st) {
+            const sG = Number(st.gardenCount) || 0, lG = Number(ltt.gardenCount) || 0;
+            const sW = Number(st.waterCount) || 0, lW = Number(ltt.waterCount) || 0;
+            const newer = !!st.lastWateredAt && (!ltt.lastWateredAt || st.lastWateredAt > ltt.lastWateredAt);
+            if (sG > lG || (sG === lG && (sW > lW || newer))) { absorbed.tree = st; changed = true; }
+          }
         }
         // 3) 선생님 포인트 지급: pointHistory가 늘었으면 포인트 3종 채택 (지급은 append-only라 안전)
         if ((ft.pointHistory?.length || 0) > (lt.pointHistory?.length || 0)) {
@@ -7979,6 +9511,17 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   }, [student.name]);
 
   // ★ 몰입의 탑: reportData 로드 후 자동으로 타워 층수 계산 & 저장
+  // 🆕 보고서 외에 층수에 영향을 주는 값들의 서명 — 미스터리 박스 층수, 나무 완성 보너스, 보상 사용,
+  //    선생님 포인트/차감, 면제권 승인, 숙제 완료가 바뀌면 다시 계산해 저장한다.
+  //    (예전엔 보고서가 새로 읽힐 때만 계산해서, 박스에서 +10층을 받아도 랭킹·최고층이 한참 뒤에 반영됐다)
+  const towerInputKey = JSON.stringify([
+    student.tower?.mysteryBonus, student.tower?.treeBonus, student.tower?.lessonCheckBonus, student.tower?.manualPoints,
+    student.tower?.manualDefense, student.tower?.defenseOverride, student.tower?.baselineAdjustment,
+    (student.tower?.usedMilestones || []).map(u => [u.m, u.revokedAt || '']),
+    (student.tower?.rewards || []).map(r => [r.earnedFromMilestone, r.status, r.restoredAt || '']),
+    (student.tower?.ticketRequests || []).filter(r => r.status === 'approved').map(r => [r.type, r.sessionDate]),
+    (student.homework || []).map(h => [h.dueDate, !!h.completed]),
+  ]);
   useEffect(() => {
     if (!student.id || !reportData) return;
     const tower = calculateTowerFloor(reportData, student);
@@ -8028,7 +9571,8 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         if (cfg) {
           // 🆕 내구 사용 원장(usedMilestones)에 이 마일스톤 사용 기록이 있으면 used로 복구
           //    (rewards 유실 → 재발급 시 사용 이력·층수 차감이 부활하지 않고 그대로 보존)
-          const usedRec = (student.tower?.usedMilestones || []).find(u => u.m === m);
+          //    단, 원장이 되돌린(revokedAt) 사용은 제외 — 거절된 보상이 used로 재발급되지 않게
+          const usedRec = (student.tower?.usedMilestones || []).find(u => u.m === m && !u.revokedAt);
           newRewards.push({
             id: `r-${m}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             earnedFromMilestone: m,
@@ -8038,7 +9582,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             floorCost: cfg.cost,
             earnedAt: new Date().toISOString(),
             status: usedRec ? 'used' : 'available',
-            ...(usedRec ? { usedAt: usedRec.usedAt, usedSessionDate: (usedRec.usedAt || '').slice(0, 10) } : {}),
+            ...(usedRec ? { usedAt: usedRec.usedAt, usedSessionDate: usedRec.usedAt ? kstDateStr(usedRec.usedAt) : '' } : {}),
           });
           if (!newClaimed.includes(m)) newClaimed.push(m);
         }
@@ -8114,22 +9658,47 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
         } catch (e) {}
       });
     }
-  }, [reportData, student.id]); // eslint-disable-line
+  }, [reportData, student.id, towerInputKey]); // eslint-disable-line
 
   // 🆕 몰입의 나무 자동 물주기 — 오늘 활동(세션/숙제 완료)이 있으면 하루 1회 자동 물주기
   //    물방울 양은 최근 세션의 학습 태도 평균에 따라 결정:
   //    ≥4.5→3, ≥4.0→2, ≥3.5→1, ≥3.0→0.5, ≥2.5→0, <2.5→0+즉시 시듦
   useEffect(() => {
     if (!student.id) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = kstDateStr();
     const tree = student.tower?.tree || {};
-    const lastWaterDate = tree.lastWateredAt ? tree.lastWateredAt.slice(0, 10) : null;
+    // 🇰🇷 마지막 물주기 날짜는 한국 날짜로 (ISO는 UTC라 자정~오전 9시 물주기가 '전날'로 잡혀 하루 두 번 줄 수 있었음)
+    const lastWaterDate = tree.lastWateredAt ? kstDateStr(tree.lastWateredAt) : null;
     if (lastWaterDate === today) return; // 이미 오늘 물 줌
 
-    // 오늘 활동 감지
-    const hasSessionToday = reportData?.sessions?.some(s => (s.date || '').slice(0, 10) === today);
-    const hasHwCompletedToday = (student.homework || []).some(h => (h.completedAt || '').slice(0, 10) === today);
-    if (!hasSessionToday && !hasHwCompletedToday) return; // 활동 없음
+    // 활동 날짜 집합 (세션 날짜는 날짜 문자열, 숙제 완료는 ISO → 한국 날짜)
+    const sessionDates = new Set((reportData?.sessions || []).map(s => (s.date || '').slice(0, 10)).filter(Boolean));
+    const hwDates = new Set((student.homework || []).filter(h => h.completedAt).map(h => kstDateStr(h.completedAt)));
+    const hasSessionToday = sessionDates.has(today);
+    const hasHwCompletedToday = hwDates.has(today);
+    const hasToday = hasSessionToday || hasHwCompletedToday;
+
+    // 🆕 밀린 물주기 — 수업·숙제가 있었지만 그날 앱을 열지 않아 물을 못 받은 날을 최근 7일 안에서 보충
+    //    (예전엔 '오늘' 활동만 인정해서, 금요일 수업 후 토요일에 앱을 열면 금요일 물이 사라졌고
+    //     앱을 매일 열지 않는 학생의 나무는 공부를 해도 계속 시들었다. '하루 1회' 규칙은 날짜별로 그대로)
+    const CATCH_UP_DAYS = 7;
+    const missedDates = [];
+    for (let i = 1; i <= CATCH_UP_DAYS; i++) {
+      const d = kstDateStr(Date.now() - i * 86400000);
+      if (lastWaterDate && d <= lastWaterDate) break; // 이미 물 준 날과 그 이전은 대상 아님
+      if (sessionDates.has(d) || hwDates.has(d)) missedDates.push(d);
+    }
+    // 밀린 날짜별 물 양 — 그날 세션의 태도 점수 기준 (태도 데이터 없으면 기본 1)
+    const amountForDate = (d) => {
+      const scores = [];
+      (reportData?.sessions || []).filter(s => (s.date || '').slice(0, 10) === d).forEach(x =>
+        [x.understanding, x.participation, x.concentration, x.attitude, x.persistence].forEach(v => { if (v && Number(v) > 0) scores.push(Number(v)); }));
+      if (scores.length < 3) return 1;
+      const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+      return avg >= 4.5 ? 3 : avg >= 4.0 ? 2 : avg >= 3.5 ? 1 : avg >= 3.0 ? 0.5 : 0;
+    };
+    const catchUpAmount = Math.round(missedDates.reduce((s, d) => s + amountForDate(d), 0) * 10) / 10;
+    if (!hasToday && catchUpAmount <= 0) return; // 오늘도, 밀린 날도 활동 없음
 
     // 🆕 최근 세션 태도 평균 계산 (최근 3세션 평균)
     let attitudeAvg = null;
@@ -8161,31 +9730,45 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
       else                          { waterAmount = 0;   attitudeLabel = '💀 심각'; }
     }
 
-    const newTree = {
-      ...(tree || {}),
-      plantedAt: tree.plantedAt || new Date().toISOString(),
-      lastWateredAt: new Date().toISOString(),
-      waterCount: Math.round(((tree.waterCount || 0) + waterAmount) * 10) / 10,
+    // 🆕 물주기 (100회 도달 시 '수확 대기' — 실제 수확은 학생이 🍎 수확하기 버튼으로)
+    const todayAmount = hasToday ? waterAmount : 0;
+    const totalAmount = Math.round((todayAmount + catchUpAmount) * 10) / 10;
+    // 🆕 오늘 활동은 있지만 태도가 낮아 물이 0인 날 — lastWateredAt이 갱신되지 않아 이 효과가
+    //    보고서를 읽을 때마다 같은 내용을 다시 저장했다. 하루 한 번만 기록하고 끝낸다.
+    if (totalAmount <= 0 && tree.lastAutoWaterCheck === today) return;
+    const res = applyTreeWater(tree, totalAmount, {
       lastAttitudeAvg: attitudeAvg,
       lastAttitudeLabel: attitudeLabel,
-      lastWaterAmount: waterAmount,
-    };
-
-    // 열매 나무(100회) 도달 시 정원 완성 축하 + 새 나무 시작
-    const completed = newTree.waterCount >= 100 && (tree.waterCount || 0) < 100;
-    if (completed) {
-      const garden = [...(tree.garden || []), { plantedAt: tree.plantedAt, completedAt: new Date().toISOString(), waters: 100 }];
-      // 새 씨앗 심기 + 정원 저장
-      const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), tree: { plantedAt: new Date().toISOString(), waterCount: 0, lastWateredAt: null, garden, gardenCount: (tree.gardenCount || 0) + 1 } } } : s);
-      saveStudents(updated);
-      try {
-        showNotif('🏆 몰입의 나무 완성!', { body: '열매 나무 완성! 정원에 저장되고 새 나무를 심었어요.', tag: 'tree-complete-' + Date.now(), url: '/' });
-      } catch (e) {}
-      return;
-    }
-
-    const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), tree: newTree } } : s);
+      lastWaterAmount: todayAmount,
+      lastAutoWaterCheck: today,
+      // 🆕 주기 시작 층수 기록 (첫 나무도 수확 때 상승폭 판정이 가능하도록)
+      cycleStartFloor: Number(student.tower?.currentFloor) || 0,
+      // 🆕 선생님이 태도 불량으로 시들게 한 나무는, 화면 안내대로 태도가 '양호(3.5)' 이상으로
+      //    돌아오면 자동 회복한다 (예전엔 선생님이 직접 '회복'을 눌러야만 풀렸다)
+      ...(tree.forcedWilt === true && attitudeAvg !== null && attitudeAvg >= 3.5
+        ? { forcedWilt: false, forcedWiltRecoveredAt: new Date().toISOString() } : {}),
+      ...(catchUpAmount > 0 ? { lastCatchUp: { dates: missedDates, amount: catchUpAmount, at: new Date().toISOString() } } : {}),
+    }, 'auto');
+    const updated = students.map(s => s.id === student.id
+      ? { ...s, tower: { ...(s.tower || {}), tree: res.tree } }
+      : s);
     saveStudents(updated);
+    if (catchUpAmount > 0) {
+      try {
+        showNotif('💧 밀린 물주기 적용', {
+          body: `앱을 열지 않았던 ${missedDates.length}일치 물 ${catchUpAmount}회를 나무에 주었어요.`,
+          tag: 'tree-catchup-' + today, url: '/',
+        });
+      } catch (e) {}
+    }
+    if (res.readyToHarvest && (Number(tree.waterCount) || 0) < TREE_COMPLETE_WATERS) {
+      try {
+        showNotif('🍎 열매가 열렸어요!', {
+          body: '몰입의 나무가 100회를 채웠어요. 앱에서 수확하고 숲 친구를 만나보세요!',
+          tag: 'tree-ready-' + Date.now(), url: '/',
+        });
+      } catch (e) {}
+    }
   }, [reportData, student.id]); // eslint-disable-line
 
   // ★ 영토 점령 배틀: 데이터 로드
@@ -8452,7 +10035,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
       const session = { ...newSessions[sessionIdx] };
       session.additionalClasses = [
         ...(session.additionalClasses || []),
-        { type, date: new Date().toISOString().split('T')[0], content: '' }
+        { type, date: kstDateStr(), content: '' }
       ];
       newSessions[sessionIdx] = session;
       const updated = { ...prev, sessions: newSessions };
@@ -8505,7 +10088,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
   // 학생이 새 학습 일지 추가
   const addNewJournalSession = async () => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = kstDateStr();
     const newSession = {
       id: Date.now(),
       date: today,
@@ -8597,7 +10180,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
   const expProgress = ((student.exp || 0) - prevLevelExp) / (nextLevelExp - prevLevelExp) * 100;
 
   // ========== 반복 학습 시스템 ==========
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   
   // ★ wrongNotes(교재+시험)를 reviewProblems 형식으로 변환 후 병합
   // ★ 핵심 수정: student.wrongNotes(prop)를 사용 — 선생님이 saveStudents()로 저장한 공식 데이터
@@ -8725,8 +10308,10 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
     // 🆕 fromReport도 동일 키로 중복 제거 — fromBank/fromNotes에 없는 보고서 세션 오답만 추가
     const accumulatedIds = new Set([...bankIds, ...uniqueNotes.map(idKey)]);
     const uniqueFromReport = fromReport.filter(r => !accumulatedIds.has(idKey(r)));
-    return [...fromBank, ...uniqueNotes, ...uniqueFromReport];
-  }, [reviewProblems, wrongNotes, student.wrongNotes, student.id, student.grade, student.schoolGrade, student.schoolSemester, reportData?.schoolGrade, reportData?.schoolSemester, reportData?.studentInfo?.schoolGrade, reportData?.studentInfo?.schoolSemester, reportData?.sessions]);
+    // 📅 선생님이 '지난 학기 오답 정리'를 했으면 그 기준보다 앞 학기 문제는 복습 목록에서도 뺀다
+    const merged = [...fromBank, ...uniqueNotes, ...uniqueFromReport];
+    return student.wrongNoteCutoff ? merged.filter(p => !isBeforeCutoff(p, student.wrongNoteCutoff)) : merged;
+  }, [reviewProblems, wrongNotes, student.wrongNotes, student.wrongNoteCutoff, student.id, student.grade, student.schoolGrade, student.schoolSemester, reportData?.schoolGrade, reportData?.schoolSemester, reportData?.studentInfo?.schoolGrade, reportData?.studentInfo?.schoolSemester, reportData?.sessions]);
 
   // 📚 정렬 우선순위 — 쎈 → 바이블 → 기타 교재 → 주간 → 일일 → 기타 시험
   //   (기존 코드 호환을 위해 1~6 범위의 거친 우선순위 함수도 유지)
@@ -8904,7 +10489,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
           reviewStatus: successCount >= 5 ? 'completed' : 'pending',
           reviewHistory: newHistory,
           reviewCount: newHistory.length,
-          nextReviewDate: nextDate.toISOString().split('T')[0],
+          nextReviewDate: kstDateStr(nextDate),
           lastReviewDate: today
         };
       }
@@ -8923,7 +10508,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
       const ni = success ? reviewIntervals[Math.min(sc, reviewIntervals.length - 1)] : 1;
       const nd = new Date(); nd.setDate(nd.getDate() + ni);
       const updNotes = wrongNotes.map(n => n.id === problemId ? {
-        ...n, reviewHistory: nh, nextReviewDate: nd.toISOString().split('T')[0], conquered: sc >= 5
+        ...n, reviewHistory: nh, nextReviewDate: kstDateStr(nd), conquered: sc >= 5
       } : n);
       setWrongNotes(updNotes);
       try {
@@ -9100,10 +10685,12 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
   // 랭킹 계산
   const getRankings = () => {
+    // 🆕 퇴원·전원 학생은 랭킹에서 제외
+    const activeList = students.filter(s => !isInactiveStudent(s));
     const rankings = {
-      exp: [...students].sort((a, b) => (b.exp || 0) - (a.exp || 0)),
-      streak: [...students].sort((a, b) => (b.streak || 0) - (a.streak || 0)),
-      badges: [...students].sort((a, b) => (b.badges?.length || 0) - (a.badges?.length || 0))
+      exp: [...activeList].sort((a, b) => (b.exp || 0) - (a.exp || 0)),
+      streak: [...activeList].sort((a, b) => (b.streak || 0) - (a.streak || 0)),
+      badges: [...activeList].sort((a, b) => (b.badges?.length || 0) - (a.badges?.length || 0))
     };
     
     return {
@@ -9261,6 +10848,69 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                           🥀 {treeState.forcedWiltReason || '학습 태도 불량'} — 태도를 개선하면 회복돼요
                         </p>
                       )}
+                      {/* 🍎 수확하기 — 100회를 채우면 학생이 직접 수확해 숲 친구를 얻는다 */}
+                      {treeState.waters >= TREE_COMPLETE_WATERS && (
+                        <button
+                          onClick={() => {
+                            if (harvestingRef.current) return;
+                            harvestingRef.current = true;
+                            try {
+                              const tree = student.tower?.tree || {};
+                              const forest = student.tower?.forest || {};
+                              // 이번 주기(시작일 이후) 시험 기록으로 판정 보조 지표 계산
+                              const startedAt = tree.cycle?.startedAt || tree.plantedAt || '';
+                              let testCount = 0, wrongTotal = 0, calcWrong = 0;
+                              (reportData?.sessions || []).forEach(sess => {
+                                if (startedAt && (sess.date || '') < startedAt.slice(0, 10)) return;
+                                const all = [...(sess.testType ? [sess] : []), ...(sess.tests || [])];
+                                all.forEach(t => {
+                                  if (!t.testType || t.testType === '기타') return;
+                                  const ans = t.testAnswers || [];
+                                  if (ans.filter(a => a !== null && a !== undefined).length === 0) return;
+                                  testCount++;
+                                  ans.forEach((a, i) => {
+                                    if (a === false) {
+                                      wrongTotal++;
+                                      if ((t.testErrorTypes || [])[i] === 'calculation') calcWrong++;
+                                    }
+                                  });
+                                });
+                              });
+                              const res = harvestTree(tree, forest, {
+                                attitudeAvg: tree.lastAttitudeAvg ?? null,
+                                currentFloor: Number(student.tower?.currentFloor) || 0,
+                                testCount,
+                                calcErrorRatio: wrongTotal > 0 ? calcWrong / wrongTotal : null,
+                              });
+                              if (!res) { harvestingRef.current = false; return; }
+                              const updated = students.map(s => s.id === student.id
+                                ? { ...s, tower: {
+                                    ...(s.tower || {}),
+                                    tree: res.tree,
+                                    forest: res.forest,
+                                    treeBonus: (Number(s.tower?.treeBonus) || 0) + res.floorBonus,
+                                    // 📅 층수 변화 일지용
+                                    bonusLog: [...(s.tower?.bonusLog || []), ...(res.floorBonus ? [{ id: `tree-${Date.now()}`, date: kstDateStr(), amount: res.floorBonus, reason: `몰입의 나무 완성 · 수확 (정원 ${Number(res.tree?.gardenCount) || Number(res.forest?.length) || ''}그루)`, cat: 'tree' }] : [])],
+                                  } }
+                                : s);
+                              saveStudents(updated);
+                              setNicknameInput('');
+                              setHarvestResult(res);
+                              try {
+                                showNotif('🎉 숲 친구가 태어났어요!', {
+                                  body: `${res.friend.emoji} ${res.friend.name} 획득! 몰입의 탑 +${res.floorBonus}층`,
+                                  tag: 'forest-friend-' + Date.now(), url: '/',
+                                });
+                              } catch (e) {}
+                            } finally {
+                              setTimeout(() => { harvestingRef.current = false; }, 1200);
+                            }
+                          }}
+                          className="mt-2 w-full py-2 rounded-xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-white text-sm font-black shadow-lg active:scale-95 animate-pulse"
+                        >
+                          🍎 수확하기 — 숲 친구 만나기!
+                        </button>
+                      )}
                     </div>
                     {treeState.nextStage && (
                       <div className="mt-2">
@@ -9329,7 +10979,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
               {/* 🎁 미스터리 박스 */}
               {(() => {
-                const today = new Date().toISOString().slice(0, 10);
+                const today = kstDateStr();
                 const box = student.tower?.mysteryBox || {};
                 // 🆕 기기 잠금 (최종 안전망) — state/저장 어느 쪽이 어긋나도 같은 기기에서 하루 1회만
                 const DEVICE_LOCK_KEY = `paran:mbox:${(student.name || '').trim()}:${today}`;
@@ -9376,12 +11026,16 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   const newBox = { ...lockedBox };
                   let newTree = tower.tree || {};
                   let newMysteryBonus = Number(tower.mysteryBonus) || 0;
+                  let newTreeBonus = Number(tower.treeBonus) || 0;
                   let rewardDetail = '';
 
                   if (selected.effect.startsWith('water:')) {
                     const amount = parseInt(selected.effect.split(':')[1]);
-                    newTree = { ...(newTree || {}), plantedAt: newTree.plantedAt || new Date().toISOString(), waterCount: (newTree.waterCount || 0) + amount, lastWateredAt: new Date().toISOString() };
-                    rewardDetail = `몰입의 나무에 물 ${amount}회`;
+                    // 🆕 공통 헬퍼 — 박스 물방울도 주기 기록(box)에 반영, 100회 도달 시 수확 대기
+                    const res = applyTreeWater(newTree, amount, {}, 'box');
+                    newTree = res.tree;
+                    rewardDetail = `몰입의 나무에 물 ${amount}회`
+                      + (res.readyToHarvest ? ' · 🍎 열매 완성! 수확할 수 있어요' : '');
                   } else if (selected.effect.startsWith('floor:')) {
                     const amount = parseInt(selected.effect.split(':')[1]);
                     newMysteryBonus += amount;
@@ -9405,7 +11059,10 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
                   // 🆕 즉시 저장 (잠금 확정) — id 실패 시 이름 매칭으로도 저장 보장
                   const matchesMe = (s) => s.id === latestStudent.id || s.id === student.id || (s.name && s.name === student.name);
-                  const updated = students.map(s => matchesMe(s) ? { ...s, tower: { ...(s.tower || {}), mysteryBox: newBox, tree: newTree, mysteryBonus: newMysteryBonus } } : s);
+                  // 📅 층수 변화 일지용 — 박스에서 얻은 층수는 날짜와 함께 남긴다 (append-only, 병합은 union)
+                  const boxDelta = Math.round((newMysteryBonus - (Number(tower.mysteryBonus) || 0)) * 10) / 10;
+                  const boxLogItem = boxDelta ? [{ id: `box-${Date.now()}`, date: kstDateStr(), amount: boxDelta, reason: `미스터리 박스 — ${rewardDetail}`, cat: 'box' }] : [];
+                  const updated = students.map(s => matchesMe(s) ? { ...s, tower: { ...(s.tower || {}), mysteryBox: newBox, tree: newTree, mysteryBonus: newMysteryBonus, treeBonus: newTreeBonus, bonusLog: [...(s.tower?.bonusLog || []), ...boxLogItem] } } : s);
                   saveStudents(updated);
 
                   // 애니메이션 후 결과 모달 표시
@@ -9443,7 +11100,15 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     )}
                     {/* 카드 콜렉션 */}
                     <details className="mt-2">
-                      <summary className="text-[10px] text-purple-800 cursor-pointer font-bold">📚 수학자 카드 ({uniqueCards.size}/{MATH_CARDS.length})</summary>
+                      {/* 🆕 접힌 상태에서도 모은 카드가 보이도록 요약줄에 이모지 표시 (카드가 사라진 것으로 오해하지 않게) */}
+                      <summary className="text-[10px] text-purple-800 cursor-pointer font-bold">
+                        📚 수학자 카드 ({uniqueCards.size}/{MATH_CARDS.length})
+                        {uniqueCards.size > 0 && (
+                          <span className="ml-1 text-xs">
+                            {MATH_CARDS.filter(c => uniqueCards.has(c.id)).map(c => c.emoji).join('')}
+                          </span>
+                        )}
+                      </summary>
                       <div className="grid grid-cols-5 gap-1 mt-2">
                         {MATH_CARDS.map(c => {
                           const has = uniqueCards.has(c.id);
@@ -9482,6 +11147,204 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               </div>
             )}
 
+            {/* 🆕 🌳 수확 결과 — 숲 친구 탄생 모달 (이름 짓기 + 프사 저장) */}
+            {harvestResult && (() => {
+              const f = harvestResult.friend;
+              const tier = FOREST_TIERS[f.tier] || FOREST_TIERS.common;
+              const saved = (student.tower?.forest?.friends || []).find(x => x.id === f.id) || {};
+              return (
+                <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4" onClick={() => setHarvestResult(null)}>
+                  <div className={`bg-gradient-to-br ${tier.bg} rounded-3xl p-5 max-w-sm w-full shadow-2xl border-4 ${tier.ring} max-h-[90vh] overflow-y-auto`} onClick={e => e.stopPropagation()}>
+                    <div className="text-center">
+                      <p className={`text-[11px] font-black ${tier.text} mb-1`}>
+                        {tier.label}{saved.holo ? ' · ✨홀로그램' : ''} {harvestResult.isNew ? '· 🆕 새 친구!' : harvestResult.becameHolo ? '· ⬆️ 홀로그램 승급!' : '· 또 만났어요'}
+                      </p>
+                      <div className="flex justify-center my-2 paran-pop drop-shadow-xl">
+                        <ForestFriendArt id={f.id} size={168} float />
+                      </div>
+                      <h2 className="text-xl font-black text-gray-800">{f.name}</h2>
+                      <p className="text-[11px] text-gray-600 mt-1">{f.how}</p>
+                      <p className="text-xs text-gray-700 italic mt-2 bg-white/70 rounded-lg px-3 py-2">“{f.quote}”</p>
+
+                      <div className="mt-3 bg-white/70 rounded-lg p-2 text-[11px] text-gray-700 space-y-0.5">
+                        <p>🏆 정원 완성 <b>{harvestResult.tree.gardenCount}그루</b> · {harvestResult.durationDays}일 걸렸어요</p>
+                        <p>🏰 몰입의 탑 <b className="text-emerald-700">+{harvestResult.floorBonus}층</b> 보너스!</p>
+                        {harvestResult.setBonusNow && <p className="text-fuchsia-700 font-bold">🎊 도감 12종 완성! +{FOREST_SET_BONUS_FLOORS}층 추가</p>}
+                        {harvestResult.tree.waterCount > 0 && <p>💧 초과 물방울 {harvestResult.tree.waterCount}회는 새 나무로 이월</p>}
+                      </div>
+
+                      {/* 이름 짓기 */}
+                      <div className="mt-3 text-left">
+                        <label className="text-[11px] font-bold text-gray-700">✏️ 이름을 지어주세요 (선택)</label>
+                        <div className="flex gap-1 mt-1">
+                          <input
+                            value={nicknameInput}
+                            onChange={(e) => setNicknameInput(e.target.value.slice(0, 10))}
+                            placeholder={saved.nickname || f.name.split(' ').pop()}
+                            className="flex-1 min-w-0 p-2 border rounded-lg text-sm"
+                          />
+                          <button
+                            onClick={() => {
+                              const nick = nicknameInput.trim();
+                              if (!nick) return;
+                              const updated = students.map(s => s.id === student.id
+                                ? { ...s, tower: { ...(s.tower || {}), forest: {
+                                    ...(s.tower?.forest || {}),
+                                    friends: (s.tower?.forest?.friends || []).map(x => x.id === f.id ? { ...x, nickname: nick } : x),
+                                  } } }
+                                : s);
+                              saveStudents(updated);
+                              alert(`이제부터 '${nick}'라고 부를게요! 🌿`);
+                            }}
+                            className="px-3 py-2 bg-emerald-600 text-white text-xs font-bold rounded-lg whitespace-nowrap active:scale-95">저장</button>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2 mt-3">
+                        <button onClick={() => downloadFriendCard(f, nicknameInput.trim() || saved.nickname || '', !!saved.holo)}
+                          className="flex-1 py-2 rounded-xl bg-white text-gray-800 text-xs font-bold border-2 border-gray-300 active:scale-95">
+                          📸 프사로 저장
+                        </button>
+                        <button onClick={() => setHarvestResult(null)}
+                          className="flex-1 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-sm font-bold shadow active:scale-95">
+                          확인
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 🆕 🌳 몰입의 숲 — 친구 도감 */}
+            {(() => {
+              const forest = student.tower?.forest || {};
+              const owned = forest.friends || [];
+              const ownedMap = new Map(owned.map(f => [f.id, f]));
+              const guardianId = forest.guardianId || null;
+              const setGuardian = (id) => {
+                const next = guardianId === id ? null : id;
+                const updated = students.map(s => s.id === student.id
+                  ? { ...s, tower: { ...(s.tower || {}), forest: { ...(s.tower?.forest || {}), guardianId: next } } }
+                  : s);
+                saveStudents(updated);
+                alert(next
+                  ? '🛡️ 수호자로 배치했어요! 나무가 시드는 시점을 2일 늦춰줍니다.'
+                  : '수호자 배치를 해제했어요.');
+              };
+              // 🆕 대표 친구 — 수호자 우선, 없으면 가장 높은 등급 → 최근 획득 순
+              const TIER_ORDER = { legendary: 4, epic: 3, rare: 2, common: 1 };
+              const heroOwned = owned.length === 0 ? null : (
+                owned.find(f => f.id === guardianId) ||
+                [...owned].sort((a, b) => {
+                  const fa = FOREST_FRIENDS.find(x => x.id === a.id), fb = FOREST_FRIENDS.find(x => x.id === b.id);
+                  const d = (TIER_ORDER[fb?.tier] || 0) - (TIER_ORDER[fa?.tier] || 0);
+                  return d !== 0 ? d : String(b.gotAt || '').localeCompare(String(a.gotAt || ''));
+                })[0]
+              );
+              const heroDef = heroOwned ? FOREST_FRIENDS.find(x => x.id === heroOwned.id) : null;
+              const heroTier = heroDef ? (FOREST_TIERS[heroDef.tier] || FOREST_TIERS.common) : null;
+              return (
+                <div className="bg-gradient-to-br from-emerald-50 to-teal-50 rounded-xl p-4 border border-emerald-200 shadow">
+                  <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
+                    <h3 className="font-bold text-emerald-800 flex items-center gap-1.5">🌳 몰입의 숲</h3>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-full font-bold">
+                        {ownedMap.size}/{FOREST_FRIENDS.length} 종
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => downloadForestGuideDoc()}
+                        className="text-[10px] px-2 py-0.5 bg-white text-emerald-700 border border-emerald-300 rounded-full font-bold active:scale-95"
+                        title="숲 친구 도감 안내문을 워드로 저장"
+                      >📥 안내문</button>
+                    </div>
+                  </div>
+
+                  {/* ⭐ 대표 캐릭터 히어로 카드 — 학생 페이지에서 가장 눈에 띄는 자리 */}
+                  {heroDef ? (
+                    <div className={`relative rounded-2xl p-3 mb-3 border-4 ${heroTier.ring} bg-gradient-to-br ${heroTier.bg} shadow-lg overflow-hidden`}>
+                      {heroOwned.holo && <div className="paran-holo absolute inset-0 pointer-events-none" />}
+                      <div className="flex items-center gap-3 relative">
+                        <div className="shrink-0 drop-shadow-lg">
+                          <ForestFriendArt id={heroDef.id} size={104} float />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white/80 ${heroTier.text}`}>{heroTier.label}</span>
+                            {heroOwned.holo && <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-white/80 text-fuchsia-600">✨홀로그램</span>}
+                            {guardianId === heroDef.id && <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">🛡️ 수호 중</span>}
+                          </div>
+                          <p className="font-black text-gray-800 text-base leading-tight mt-1 truncate">
+                            {heroOwned.nickname || heroDef.name.split(' ').pop()}
+                          </p>
+                          <p className="text-[10px] text-gray-600 truncate">{heroDef.name}</p>
+                          <p className="text-[11px] text-gray-700 italic mt-1 bg-white/70 rounded-lg px-2 py-1 leading-snug">“{heroDef.quote}”</p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => downloadFriendCard(heroDef, heroOwned.nickname || '', !!heroOwned.holo)}
+                        className="mt-2 w-full py-1.5 rounded-lg bg-white/80 text-gray-800 text-[11px] font-bold border border-white active:scale-95"
+                      >📸 프사로 저장하기</button>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl p-4 mb-3 border-2 border-dashed border-emerald-300 bg-white/60 text-center">
+                      <div className="flex justify-center gap-1 opacity-70">
+                        <ForestFriendLocked id="ddori" size={52} />
+                        <ForestFriendLocked id="dasi" size={52} />
+                        <ForestFriendLocked id="paran" size={52} />
+                      </div>
+                      <p className="text-[11px] font-bold text-emerald-800 mt-1">아직 만난 친구가 없어요</p>
+                      <p className="text-[10px] text-emerald-600">🍎 나무를 100회 채워 수확하면 첫 친구가 태어나요!</p>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] text-emerald-700 mb-2 bg-white/60 rounded py-1 px-2">
+                    🍎 나무를 100회 채워 <b>수확</b>하면, 그동안 <b>어떻게 키웠는지</b>에 따라 친구가 태어나요!
+                  </p>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {FOREST_FRIENDS.map(f => {
+                      const mine = ownedMap.get(f.id);
+                      const tier = FOREST_TIERS[f.tier] || FOREST_TIERS.common;
+                      return (
+                        <button
+                          key={f.id}
+                          onClick={() => {
+                            if (!mine) { alert(`❓ 아직 만나지 못한 친구예요.\n\n획득 조건: ${f.how}`); return; }
+                            const go = window.confirm(
+                              `${mine.nickname ? `${mine.nickname} (${f.name})` : f.name}\n\n` +
+                              `등급: ${tier.label}${mine.holo ? ' ✨홀로그램' : ''}\n조건: ${f.how}\n\n“${f.quote}”\n\n` +
+                              `${guardianId === f.id ? '지금 수호자예요. 해제할까요?' : '이 친구를 다음 나무의 수호자로 배치할까요?\n(시듦이 2일 늦춰져요)'}`
+                            );
+                            if (go) setGuardian(f.id);
+                          }}
+                          className={`relative aspect-square rounded-lg p-0.5 flex flex-col items-center justify-center border-2 transition-all overflow-hidden ${
+                            mine ? `bg-gradient-to-br ${tier.bg} ${tier.ring} ${guardianId === f.id ? 'ring-2 ring-emerald-500' : ''} active:scale-95` : 'bg-gray-100 border-gray-200'
+                          }`}
+                          title={mine ? f.name : '???'}
+                        >
+                          {mine ? <ForestFriendArt id={f.id} size={44} /> : <ForestFriendLocked id={f.id} size={44} />}
+                          <p className={`text-[7px] font-bold truncate w-full text-center leading-tight ${mine ? 'text-gray-700' : 'text-gray-400'}`}>
+                            {mine ? (mine.nickname || f.name.split(' ').pop()) : '???'}
+                          </p>
+                          {mine?.holo && <span className="absolute top-0.5 right-0.5 text-[8px]">✨</span>}
+                          {guardianId === f.id && <span className="absolute top-0.5 left-0.5 text-[8px]">🛡️</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {guardianId && (
+                    <p className="text-[10px] text-emerald-700 text-center mt-2 font-bold">
+                      🛡️ 수호자 배치 중 — 나무가 시드는 시점이 2일 늦춰져요
+                    </p>
+                  )}
+                  {ownedMap.size === FOREST_FRIENDS.length && (
+                    <p className="text-[11px] text-fuchsia-700 font-bold text-center mt-2">🎊 도감 완성! 몰입의 탑 +{FOREST_SET_BONUS_FLOORS}층 보너스 획득!</p>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* 🆕 🎁 마일스톤 보상 보관함 — 자동 부여 + 70+/100층 선택 */}
             {((student.tower?.rewards || []).length > 0 || (student.tower?.pendingMilestonePicks || []).length > 0) && (() => {
               const rewards = student.tower?.rewards || [];
@@ -9508,7 +11371,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 }
                 // 🆕 면제형 보상(숙제/재시험)은 적용할 날짜를 먼저 물어봄 — 승인 시 그 날짜 세션에 면제 적용
                 const isExemptType = targetR.type === 'homework-exempt' || targetR.type === 'retest-exempt';
-                let sessionDate = new Date().toISOString().slice(0, 10);
+                let sessionDate = kstDateStr();
                 if (isExemptType) {
                   const input = window.prompt(`${targetR.typeName}을 적용할 날짜를 입력하세요 (YYYY-MM-DD):`, sessionDate);
                   if (input === null) return; // 취소
@@ -9522,10 +11385,16 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 );
                 // 🆕 내구 사용 원장(usedMilestones) — rewards 배열이 stale 저장으로 유실·재발급돼도
                 //    사용 기록·층수 차감이 보존되도록 마일스톤 단위로 기록 (claimedMilestones처럼 union 병합됨)
+                //    🆕 같은 마일스톤에 '되돌림(revokedAt)' 기록이 남아 있으면 새 사용으로 교체 —
+                //       그대로 두면 이번 정당한 재사용이 기록되지 않아 층수 차감이 누락된다.
                 const prevUsedLedger = student.tower?.usedMilestones || [];
-                const newUsedLedger = prevUsedLedger.some(u => u.m === targetR.earnedFromMilestone)
-                  ? prevUsedLedger
-                  : [...prevUsedLedger, { m: targetR.earnedFromMilestone, floorCost: Number(targetR.floorCost) || 0, usedAt, typeName: targetR.typeName || '' }];
+                const existingRec = prevUsedLedger.find(u => u.m === targetR.earnedFromMilestone);
+                const newEntry = { m: targetR.earnedFromMilestone, floorCost: Number(targetR.floorCost) || 0, usedAt, typeName: targetR.typeName || '' };
+                const newUsedLedger = !existingRec
+                  ? [...prevUsedLedger, newEntry]
+                  : existingRec.revokedAt
+                    ? prevUsedLedger.map(u => u.m === targetR.earnedFromMilestone ? newEntry : u) // 되돌림 이후 재사용 → 새 기록으로 교체 (revokedAt 제거)
+                    : prevUsedLedger; // 유효한 사용 기록이 이미 있음 → 유지
                 const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...(s.tower || {}), rewards: newRewards, usedMilestones: newUsedLedger } } : s);
                 saveStudents(updated);
 
@@ -9763,9 +11632,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             )}
 
             {/* 🆕 ⚠️ 벌칙·보충 안내 (3회+ 미통과 → 30문제 / 5회+ → 보충) — PENALTY_START_DATE 이후만 */}
-            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).length > 0 && (
+            {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && p.status !== 'dismissed' && isPenaltyActive(p)).length > 0 && (
               <div className="space-y-2">
-                {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
+                {(student.tower?.pendingPenalties || []).filter(p => p.status !== 'completed' && p.status !== 'dismissed' && isPenaltyActive(p)).slice(-5).map((p, idx) => (
                   <div key={idx} className={`rounded-xl p-4 border-l-4 shadow ${p.type === 'remedial' ? 'bg-amber-50 border-amber-500' : 'bg-rose-50 border-rose-500'}`}>
                     <div className="flex items-start gap-2">
                       <span className="text-2xl">{p.type === 'remedial' ? '📢' : '⚠️'}</span>
@@ -9877,6 +11746,13 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
               </p>
             </div>
 
+            {/* 🧾 수업 중 체크 기록 (강사용 수업체크 앱 연동 — 기록이 있을 때만 표시) */}
+            <LessonCheckCard studentId={student.id} title="🧾 오늘 수업 체크" />
+
+            {/* 🏝️ 몰입관 생존 섬 (학습 생존 게임, 새 창) */}
+            <IslandGameCard student={student} kind="student" />
+            <IslandGuideLink kind="student" />
+
             {/* 🏰 몰입의 탑 */}
             {(() => {
               const tower = calculateTowerFloor(reportData, student);
@@ -9925,6 +11801,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                     </div>
                   </div>
 
+                  {/* 📅 층수 변화 일지 — 왜 올랐고 왜 내렸는지 날짜별로 */}
+                  <TowerChangeLog events={tower.events} />
+
                   {/* 층수 획득 내역 */}
                   <div className="grid grid-cols-4 gap-1.5 text-center text-[10px]">
                     <div className="bg-white/10 rounded-lg p-1.5">
@@ -9966,7 +11845,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   {isConqueror && (
                     <div className="mt-2 text-center py-2 bg-gradient-to-r from-yellow-500/30 to-amber-500/30 rounded-lg border border-yellow-400/50">
                       <p className="text-yellow-200 font-bold text-sm">👑 몰입영주</p>
-                      <p className="text-[10px] text-yellow-300">탑 최고층 점령! 재시험+숙제 면제권 획득!</p>
+                      <p className="text-[10px] text-yellow-300">탑 최고층 점령! 몰입영주 칭호 획득!</p>
                     </div>
                   )}
 
@@ -10107,8 +11986,9 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       </div>
                       <div className="pt-1 border-t border-indigo-600">
                         <p className="text-amber-300">🏆 <strong>보상!</strong></p>
-                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호 + 등극 보너스 (숙제 면제권 +1장, 30일에 1번)</p>
+                        <p>👑 탑 최고층 점령 → <strong>몰입영주</strong> 칭호</p>
                         <p>🔟 <strong>{TICKET_MILESTONE_FLOORS.join('·')}층</strong> 달성 시 → 재시험 or 숙제 면제권 택1 (보유 최대 {TICKET_CAP}장)</p>
+                        <p className="text-cyan-200">🎫 면제권은 <strong>탑 층수 도달로만</strong> 받을 수 있어요 (포인트 상점에서는 교환 불가)</p>
                         <p className="text-orange-300">🗓️ <strong>월 사용 한도</strong> → 숙제 {MONTHLY_USE_LIMITS['homework-exempt'].limit}번 · 재시험 {MONTHLY_USE_LIMITS['retest-exempt'].limit}번 · CT {MONTHLY_USE_LIMITS['ct-exempt'].limit}번</p>
                         <p>📊 주간/월간 1위 → 명예의 전당 등극!</p>
                       </div>
@@ -10144,7 +12024,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                         disabled={(tickets.homework || 0) === 0}
                         onClick={() => {
                           setTicketRequestModal({ type: 'homework' });
-                          setTicketRequestDate(new Date().toISOString().split('T')[0]);
+                          setTicketRequestDate(kstDateStr());
                           setTicketRequestReason('');
                         }}
                         className={`w-full py-1.5 rounded text-xs font-bold ${(tickets.homework || 0) > 0 ? 'bg-blue-500 hover:bg-blue-600 text-white' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}>
@@ -10159,7 +12039,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                         disabled={(tickets.retest || 0) === 0}
                         onClick={() => {
                           setTicketRequestModal({ type: 'retest' });
-                          setTicketRequestDate(new Date().toISOString().split('T')[0]);
+                          setTicketRequestDate(kstDateStr());
                           setTicketRequestReason('');
                         }}
                         className={`w-full py-1.5 rounded text-xs font-bold ${(tickets.retest || 0) > 0 ? 'bg-purple-500 hover:bg-purple-600 text-white' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}>
@@ -10182,7 +12062,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                       <button
                         onClick={() => {
                           setTicketRequestModal({ type: 'passEase' });
-                          setTicketRequestDate(new Date().toISOString().split('T')[0]);
+                          setTicketRequestDate(kstDateStr());
                           setTicketRequestReason('');
                         }}
                         className="w-full py-1.5 rounded text-xs font-bold bg-teal-500 hover:bg-teal-600 text-white">
@@ -10208,20 +12088,28 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                               // 🆕 'pass-ease' 신청은 보유함 키가 'passEase'이므로 되돌려 매핑
                               const restoreKey = r.type === 'pass-ease' ? 'passEase' : r.type;
                               const restored = { ...curTickets, [restoreKey]: (curTickets[restoreKey] || 0) + 1 };
-                              const updatedReqs = allRequests.filter(x => x.id !== r.id);
+                              // 🆕 배열에서 빼지 않고 'cancelled'로 표시한다.
+                              //    (저장 병합이 '기존에만 있는 신청'을 보존하도록 바뀌어서,
+                              //     삭제로 처리하면 다음 저장 때 취소한 신청이 되살아난다)
+                              const cancelledAt = new Date().toISOString();
+                              const updatedReqs = allRequests.map(x =>
+                                x.id === r.id ? { ...x, status: 'cancelled', resolvedAt: cancelledAt } : x
+                              );
                               const updated = students.map(s => s.id === student.id ? { ...s, tower: { ...s.tower, tickets: restored, ticketRequests: updatedReqs } } : s);
                               saveStudents(updated);
-                              // 글로벌 신청함에서도 제거
+                              // 글로벌 신청함에서도 취소 표시 (승인 대기 목록에서 사라짐)
                               try {
                                 if (window.storage) {
                                   const TR_KEY = 'paran:ticket-requests';
                                   const fb = await window.storage.get(TR_KEY);
                                   const list = fb?.value ? JSON.parse(fb.value) : [];
-                                  const filtered = list.filter(x => x.id !== r.id);
-                                  await window.storage.set(TR_KEY, JSON.stringify(filtered));
+                                  const marked = list.map(x => x.id === r.id ? { ...x, status: 'cancelled', resolvedAt: cancelledAt } : x);
+                                  await window.storage.set(TR_KEY, JSON.stringify(marked));
                                 }
                                 const cached = JSON.parse(localStorage.getItem('paran:ticket-requests') || '[]');
-                                localStorage.setItem('paran:ticket-requests', JSON.stringify(cached.filter(x => x.id !== r.id)));
+                                localStorage.setItem('paran:ticket-requests', JSON.stringify(
+                                  cached.map(x => x.id === r.id ? { ...x, status: 'cancelled', resolvedAt: cancelledAt } : x)
+                                ));
                               } catch (e) { console.log('ticket-requests 취소 동기화 오류:', e); }
                             }}
                             className="text-red-500 text-[10px] underline">취소</button>
@@ -10244,7 +12132,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                   )}
 
                   {(tickets.homework || 0) === 0 && (tickets.retest || 0) === 0 && pendingReqs.length === 0 && (
-                    <p className="text-[11px] text-gray-400 text-center py-1">아직 보유한 면제권이 없어요. 몰입의 탑 {TICKET_MILESTONE_FLOORS.join('·')}층 달성이나 보상 상점(숙제 50P·재시험 60P)에서 받을 수 있어요!</p>
+                    <p className="text-[11px] text-gray-400 text-center py-1">아직 보유한 면제권이 없어요. 몰입의 탑 {TICKET_MILESTONE_FLOORS.join('·')}층에 도달하면 받을 수 있어요!</p>
                   )}
                 </div>
               );
@@ -10303,6 +12191,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 : lifetimePoints;
               const rewards = REWARD_SHOP_ITEMS; // 🆕 단일 정의 사용 (모든 화면·문서 자동 동기화)
               const rewardHistory = student.tower?.rewardHistory || [];
+              if (!rewards.length) return null; // 🆕 상점 폐지 (2026-10-30) — 포인트는 층수로만
               return (
                 <div className="bg-white rounded-xl shadow p-4">
                   <div className="flex items-center justify-between mb-3">
@@ -10539,7 +12428,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
             {/* 🔔 선생님 반복 학습 알림 (학생용) */}
             {(() => {
-              const todayStr = new Date().toISOString().split('T')[0];
+              const todayStr = kstDateStr();
               const teacherAlerts = (reportData?.repeatAlerts || []).filter(a =>
                 a.enabled && (a.visibleTo === 'student' || a.visibleTo === 'both') && a.alertDate <= todayStr
                 && a.type !== 'penalty30' && a.type !== 'inAcademy'
@@ -10605,7 +12494,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
             {/* ⚠️ 재시험 벌칙 알림 (학생용) */}
             {(() => {
-              const todayStr = new Date().toISOString().split('T')[0];
+              const todayStr = kstDateStr();
               const penalties = (reportData?.retestPenalties || []).filter(p =>
                 (p.penalty30.assigned && !p.penalty30.completed) ||
                 (p.inAcademy.assigned && !p.inAcademy.completed)
@@ -11611,9 +13500,11 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
             <div className="bg-white rounded-xl shadow-lg p-4">
               <h3 className="font-bold text-gray-800 text-sm mb-3">🏆 영주 랭킹 TOP 5</h3>
               {(() => {
+                // 🆕 퇴원·전원 학생은 영주 랭킹에서 제외
+                const inactiveIds = new Set(students.filter(s => isInactiveStudent(s)).map(s => String(s.id)));
                 const lordCount = {};
                 Object.values(territories).forEach(t => {
-                  if (t.lordId) { lordCount[t.lordId] = lordCount[t.lordId] || { name: t.lordName, count: 0 }; lordCount[t.lordId].count++; }
+                  if (t.lordId && !inactiveIds.has(String(t.lordId))) { lordCount[t.lordId] = lordCount[t.lordId] || { name: t.lordName, count: 0 }; lordCount[t.lordId].count++; }
                 });
                 const ranked = Object.entries(lordCount).sort((a, b) => b[1].count - a[1].count).slice(0, 5);
                 if (ranked.length === 0) return <p className="text-gray-400 text-sm text-center py-4">아직 영토를 점령한 학생이 없습니다</p>;
@@ -11868,7 +13759,7 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
                 const myFloorForRank = Math.max(myLiveFloor, myStoredHighest);
 
                 const towerList = students
-                  .filter(s => s.status !== 'graduated')
+                  .filter(s => s.status !== 'graduated' && !isInactiveStudent(s)) // 🆕 퇴원·전원 제외
                   .map(s => ({
                     ...s,
                     // 본인은 실시간 반영값, 나머지는 저장된 최고 기록
@@ -11959,10 +13850,10 @@ function StudentView({ student: rawStudent, students = [], saveStudents, onLogou
 
         {/* ========== 📚 숙제 현황 탭 ========== */}
         {activeTab === 'homework' && (() => {
-          const today = new Date().toISOString().split('T')[0];
+          const today = kstDateStr();
           // 🆕 과제 완료 상태 판정 — 선생님 드롭다운(completed/partial/incomplete/no-textbook/absent) 대응
           //    true 또는 'completed'만 진짜 완료. 'incomplete'·'absent' 등은 미완료.
-          const isCompletedStatus = (v) => v === true || v === 'completed';
+          const isCompletedStatus = (v) => v === true || v === 'completed' || v === 'exempt'; // 🎫 면제권으로 면제한 과제는 남은 숙제로 치지 않는다
           // 일반 숙제 (student.homework)
           const directHomework = (student.homework || []).map(hw => ({ ...hw, completed: isCompletedStatus(hw.completed), source: 'direct' }));
           // 학습보고서 과제
@@ -12804,7 +14695,7 @@ function StudentErrorChecklist({ student, students, saveStudents, reportData, se
   // ─── 시험 체크리스트 상태 (선생님 tests 폼과 동일) ───
   const defaultTest = () => ({
     id: Date.now(),
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     testType: '기타',
     customTestName: '',
     testScope: '',
@@ -12820,7 +14711,7 @@ function StudentErrorChecklist({ student, students, saveStudents, reportData, se
   // ─── 교재 체크리스트 상태 (선생님 problemSets 폼과 동일) ───
   const defaultTextbook = () => ({
     id: Date.now(),
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     textbook: '기타',
     customTextbook: '',
     grade: '',
@@ -12991,47 +14882,9 @@ function StudentErrorChecklist({ student, students, saveStudents, reportData, se
     const cl = { id: entry.id, type: 'test', date: entry.date, testName: entry.customTestName || entry.testType, totalQuestions: entry.testQuestionCount, items: entry.testAnswers.map((a,i)=>({ number:i+1, isWrong: a===false, errorTypes: entry.testErrorTypes[i] ? [entry.testErrorTypes[i]] : [] })), summary: {}, savedAt: new Date().toISOString() };
     await persistChecklists([...checklists.filter(c=>c.id!==cl.id), cl]);
 
-    // ★ 시험 오답노트 즉시 동기화 (교재 오답과 동일하게 선생님 페이지에 반영)
-    if (setReportData && students && saveStudents) {
-      const testName = entry.customTestName || entry.testType || '시험';
-      const newNotes = entry.testAnswers
-        .map((ans, idx) => ({ ans, idx, errorType: entry.testErrorTypes[idx] || '' }))
-        .filter(({ ans }) => ans === false) // 오답(false)만 추출
-        .map(({ idx, errorType }) => ({
-          id: `cl_test_${entry.date}_${idx + 1}_${entry.id}`,
-          textbook: '시험',
-          customTextbook: testName,
-          page: '',
-          problemNumber: String(idx + 1),
-          grade: entry.grade || student?.grade || '',
-          semester: '',
-          unit: '',
-          type: errorType,
-          explanation: '',
-          selfReflection: '',
-          wrongAnswer: '', correctAnswer: '',
-          conquered: false,
-          createdAt: new Date().toISOString(),
-          sessionDate: entry.date,
-          autoImported: true,
-          source: 'test',
-          textbookName: testName,
-          testType: entry.testType || '',
-        }));
-      if (newNotes.length > 0) {
-        const updatedStudents = students.map(s => {
-          if (s.name === student.name) {
-            const existing = s.wrongNotes || [];
-            const unique = newNotes.filter(n => !existing.some(e =>
-              e.source === 'test' && e.problemNumber === n.problemNumber && e.sessionDate === n.sessionDate && e.customTextbook === n.customTextbook
-            ));
-            return unique.length > 0 ? { ...s, wrongNotes: [...existing, ...unique] } : s;
-          }
-          return s;
-        });
-        saveStudents(updatedStudents);
-      }
-    }
+    // 🔁 시험 오답은 더 이상 오답노트에 넣지 않는다 — '오답 정복' 메뉴가 전담한다.
+    //    (오답 정복은 이 시험 기록에서 오답을 자동으로 파생하므로 별도 저장이 필요 없다.
+    //     예전엔 오답노트에도 복사해 두어 같은 오답이 두 메뉴에 중복 표시됐다.)
 
     setSaveStatus('saved');
     setTimeout(() => { setSaveStatus(''); setMode('list'); setTestData(defaultTest()); }, 1500);
@@ -13078,10 +14931,13 @@ function StudentErrorChecklist({ student, students, saveStudents, reportData, se
         const updatedStudents = students.map(s => {
           if (s.name === student.name) {
             const existing = s.wrongNotes || [];
-            const unique = newNotes.filter(n => !existing.some(e =>
+            const unique = newNotes.filter(n => !isBeforeCutoff(n, s.wrongNoteCutoff) && !existing.some(e =>
               e.textbook === n.textbook && e.page === n.page && e.problemNumber === n.problemNumber && e.sessionDate === n.sessionDate
             ));
-            return unique.length > 0 ? { ...s, wrongNotes: [...existing, ...unique] } : s;
+            // 📦 빈 칸은 빼고, 학생 문서 용량 한도 안에서만 (최근 것부터)
+            const fit = fitNotesToBudget(s, unique.map(slimNote));
+            warnNoteBudget(s.name, fit.skipped);
+            return fit.notes.length > 0 ? { ...s, wrongNotes: [...existing, ...fit.notes] } : s;
           }
           return s;
         });
@@ -13176,6 +15032,7 @@ function StudentErrorChecklist({ student, students, saveStudents, reportData, se
                   <option value="주간테스트">주간테스트</option>
                   <option value="정기고사">정기고사</option>
                   <option value="성취도평가">성취도평가</option>
+                  <option value="월말테스트">월말테스트</option>
                   <option value="체킹누적테스트">체킹누적테스트</option>
                   <option value="일요모의고사">일요모의고사</option>
                   <option value="종합 개념 테스트">종합 개념 테스트</option>
@@ -13418,6 +15275,8 @@ function ParentPasswordTab({ students, saveStudents }) {
   const [searchTerm, setSearchTerm] = useState('');
 
   const handleSave = (studentId, type) => {
+    // 🔐 서버가 4자 이상만 받는다 (해시로 저장 — 저장한 뒤에는 다시 볼 수 없음)
+    if (String(tempPassword).length < 4) { alert('비밀번호는 4자 이상으로 입력해 주세요.'); return; }
     const updated = students.map(s => {
       if (s.id === studentId) {
         if (type === 'student') {
@@ -13439,12 +15298,11 @@ function ParentPasswordTab({ students, saveStudents }) {
   const handleEdit = (student, type) => {
     setEditingId(student.id);
     setEditType(type);
-    if (type === 'student') {
-      setTempPassword(student.studentPassword || '0000');
-    } else {
-      setTempPassword(student.parentPassword || '0000');
-    }
+    // 🔐 저장된 비밀번호는 화면에서 볼 수 없다 — 새 비밀번호를 입력받는다
+    setTempPassword('');
   };
+  // 이번 화면에서 방금 정한 값만 보이고, 그 외에는 '설정됨'으로 가린다
+  const pwText = (v) => (isRealPw(v) && typeof v === 'string' && v !== '' ? v : '••••');
 
   const handleBulkReset = (type) => {
     if (!confirm(`모든 ${type === 'student' ? '학생' : '학부모'} 비밀번호를 0000으로 초기화하시겠습니까?`)) return;
@@ -13484,7 +15342,7 @@ function ParentPasswordTab({ students, saveStudents }) {
             <h3 className="font-bold text-blue-800">학생 비밀번호</h3>
           </div>
           <p className="text-sm text-blue-700">학생이 직접 로그인할 때 사용하는 비밀번호입니다.</p>
-          <p className="text-xs text-blue-500 mt-1">기본값: 0000</p>
+          <p className="text-xs text-blue-500 mt-1">정하지 않으면 학부모 비밀번호로 로그인합니다.</p>
         </div>
         <div className="bg-purple-50 border border-purple-200 rounded-xl p-4">
           <div className="flex items-center gap-2 mb-2">
@@ -13596,7 +15454,7 @@ function ParentPasswordTab({ students, saveStudents }) {
                         ) : (
                           <>
                             <code className="px-2 py-1 bg-white text-blue-800 rounded font-mono text-sm border">
-                              {student.studentPassword || '0000'}
+                              {pwText(student.studentPassword)}
                             </code>
                             {saved === `${student.id}_student` ? (
                               <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs">✓</span>
@@ -13648,7 +15506,7 @@ function ParentPasswordTab({ students, saveStudents }) {
                         ) : (
                           <>
                             <code className="px-2 py-1 bg-white text-purple-800 rounded font-mono text-sm border">
-                              {student.parentPassword || '0000'}
+                              {pwText(student.parentPassword)}
                             </code>
                             {saved === `${student.id}_parent` ? (
                               <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs">✓</span>
@@ -13675,8 +15533,9 @@ function ParentPasswordTab({ students, saveStudents }) {
       {/* 안내 */}
       <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4">
         <p className="text-sm text-yellow-800">
-          <strong>💡 안내:</strong> 비밀번호를 변경한 후 해당 학생 또는 학부모님께 새 비밀번호를 알려주세요. 
-          비밀번호는 영문, 숫자 조합으로 최대 10자까지 설정할 수 있습니다.
+          <strong>💡 안내:</strong> 비밀번호를 변경한 후 해당 학생 또는 학부모님께 새 비밀번호를 알려주세요.
+          비밀번호는 4~10자로 설정할 수 있습니다.
+          🔐 비밀번호는 서버에 암호화(해시)되어 저장되므로 저장한 뒤에는 누구도 다시 볼 수 없습니다(••••로 표시). 잊어버리면 '변경'으로 새로 정해 주세요.
         </p>
       </div>
     </div>
@@ -14040,6 +15899,7 @@ function DirectorReportsView({ students, allReports, teachers }) {
               const testName = test.testType === '기타' ? (test.customTestName || '기타')
                 : test.testType === '정기고사' ? `📋 정기고사${test.customTestName ? ` (${test.customTestName})` : ''}`
                 : test.testType === '성취도평가' ? `📊 성취도평가${test.customTestName ? ` (${test.customTestName})` : ''}`
+                : test.testType === '월말테스트' ? `📅 월말테스트${test.testScore && test.testTotal ? `: ${test.testScore}/${test.testTotal}점` : ''}`
                 : test.testType;
               const wrongNums = (test.testAnswers || []).map((a, i) => a === false ? i + 1 : null).filter(Boolean);
               const correctNums = (test.testAnswers || []).map((a, i) => a === true ? i + 1 : null).filter(Boolean);
@@ -14072,7 +15932,7 @@ function DirectorReportsView({ students, allReports, teachers }) {
                           {acc}%
                         </span>
                       )}
-                      {!isSimpleEntry && test.testType !== '기타' && (wrongNums.length <= (reportData?.passThreshold ?? 5) ? (
+                      {!isSimpleEntry && test.testType !== '기타' && !isPassNotApplied(reportData, session.date) && (wrongNums.length <= (reportData?.passThreshold ?? 5) ? (
                         <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-bold">✅ 통과</span>
                       ) : (
                         <span className="px-2 py-1 bg-red-100 text-red-700 rounded text-xs font-bold">🔄 재시험</span>
@@ -14155,7 +16015,7 @@ function DirectorReportsView({ students, allReports, teachers }) {
                     {a.wrongProblems && <span className="text-xs text-red-600">틀린: {a.wrongProblems}</span>}
                   </div>
                   <span className={`text-xs px-2 py-0.5 rounded ${a.completed ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                    {(a.completed === true || a.completed === 'completed') ? '✅완료' : a.completed === 'partial' ? '⚠️약간미완' : a.completed === 'no-textbook' ? '📕교재미지참' : a.completed === 'absent' ? '🚫과제미지참' : '❌미완료'}
+                    {(a.completed === true || a.completed === 'completed') ? '✅완료' : a.completed === 'partial' ? '⚠️약간미완' : a.completed === 'some' ? '🔶일부미완' : a.completed === 'no-textbook' ? '📕교재미지참' : a.completed === 'absent' ? '🚫과제미지참' : a.completed === 'exempt' ? '🎫면제' : '❌미완료'}
                   </span>
                 </div>
               );
@@ -15715,30 +17575,10 @@ function WithdrawnStudentsView({ students, saveStudents, teachers }) {
 }
 
 // ========== 랜딩 페이지 편집기 (원장 전용) ==========
-function LandingEditorView() {
-  const [content, setContent] = useState(() => loadLandingContent());
-  const [saved, setSaved] = useState(false);
-  const [activeTab, setActiveTab] = useState('hero');
-  const [searchText, setSearchText] = useState('');
-
-  const save = () => {
-    localStorage.setItem('paran:landingContent', JSON.stringify(content));
-    window.dispatchEvent(new Event('landingContentUpdated'));
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
-  };
-
-  const reset = () => {
-    if (!window.confirm('모든 내용을 기본값으로 초기화할까요?')) return;
-    localStorage.removeItem('paran:landingContent');
-    setContent({ ...DEFAULT_LANDING });
-    window.dispatchEvent(new Event('landingContentUpdated'));
-  };
-
-  const set = (key, val) => setContent(prev => ({ ...prev, [key]: val }));
-
-  // 편집 필드 렌더러
-  const Field = ({ label, k, multiline, placeholder }) => {
+// canManageEditors: 원장·최고관리자 — 편집 권한을 줄 선생님을 고를 수 있다. editorName: 저장한 사람 기록용
+// 편집 필드 — ⚠️ LandingEditorView 안에서 정의하면 글자를 칠 때마다 새 컴포넌트가 되어 입력칸이 다시 만들어진다
+//   (포커스가 빠지고 한글 조합이 끊겨 'ㅂㅜ원장'처럼 입력됨 — 2026-10-11). 그래서 바깥에 둔다.
+const LandingField = React.memo(function LandingField({ label, k, multiline, placeholder, content, searchText, set }) {
     const val = content[k] ?? '';
     if (searchText && !label.includes(searchText) && !val.includes(searchText)) return null;
     return (
@@ -15767,9 +17607,9 @@ function LandingEditorView() {
         )}
       </div>
     );
-  };
+  });
 
-  const SectionBox = ({ title, children }) => (
+const LandingSectionBox = ({ title, children }) => (
     <div style={{ background: '#fff', borderRadius: 16, border: '1.5px solid #e2e8f0', padding: '24px', marginBottom: 20 }}>
       <h3 style={{ fontSize: 15, fontWeight: 800, color: '#1e3a5f', marginBottom: 20, paddingBottom: 12, borderBottom: '1.5px solid #f1f5f9', display: 'flex', alignItems: 'center', gap: 8 }}>
         {title}
@@ -15778,12 +17618,63 @@ function LandingEditorView() {
     </div>
   );
 
+
+function LandingEditorView({ canManageEditors = false, teachers = [], editorName = '' }) {
+  const [content, setContent] = useState(() => loadLandingContent());
+  const [saved, setSaved] = useState(false);
+  const [activeTab, setActiveTab] = useState('hero');
+  const [searchText, setSearchText] = useState('');
+  const [editors, setEditors] = useState({ teacherIds: [], names: [] });
+  const [lastInfo, setLastInfo] = useState('');
+
+  // 서버에 저장된 최신 문구로 시작 (다른 사람이 고친 내용을 덮어쓰지 않도록)
+  useEffect(() => {
+    loadLandingFromFirebase().then(remote => { if (remote) setContent({ ...DEFAULT_LANDING, ...remote }); });
+    loadLandingEditors().then(setEditors);
+  }, []);
+
+  // 🌐 저장 = 서버의 공개 문서에 기록 → 모든 방문자에게 반영 (예전엔 이 기기 브라우저에만 저장돼 다른 사람에게 보이지 않았다)
+  const save = async () => {
+    try {
+      await saveLandingToFirebase(content, editorName);
+      // 이 기기 캐시는 실패해도 괜찮다 — 서버 저장이 끝난 뒤라 다른 방문자에게는 이미 반영됐다
+      //   (localStorage 가 가득 차면 setItem 이 QuotaExceeded 를 던져 '저장 실패'로 잘못 보였다 — 2026-10-11)
+      try { localStorage.setItem('paran:landingContent:v2', JSON.stringify(content)); }
+      catch (e) { try { localStorage.removeItem('paran:landingContent:v2'); } catch (e2) { /* 무시 */ } console.log('랜딩 캐시 저장 생략:', e?.message || e); }
+      window.dispatchEvent(new Event('landingContentUpdated'));
+      setSaved(true); setLastInfo(`${new Date().toLocaleTimeString('ko-KR')} 저장 — 홈페이지 방문자 전체에 반영됩니다`);
+      setTimeout(() => setSaved(false), 2500);
+    } catch (e) {
+      alert('저장하지 못했습니다. 편집 권한이 없거나 인터넷 연결에 문제가 있습니다.\n' + (e?.message || e));
+    }
+  };
+
+  const reset = async () => {
+    if (!window.confirm('모든 내용을 기본값으로 초기화할까요? (홈페이지 방문자 전체에 반영됩니다)')) return;
+    try { await saveLandingToFirebase({}, editorName); } catch (e) { alert('초기화하지 못했습니다: ' + (e?.message || e)); return; }
+    localStorage.removeItem('paran:landingContent:v2');
+    setContent({ ...DEFAULT_LANDING });
+    window.dispatchEvent(new Event('landingContentUpdated'));
+  };
+
+  const toggleEditor = async (t) => {
+    const on = editors.teacherIds.includes(String(t.id));
+    const nextTeachers = on
+      ? teachers.filter(x => editors.teacherIds.includes(String(x.id)) && String(x.id) !== String(t.id))
+      : [...teachers.filter(x => editors.teacherIds.includes(String(x.id))), t];
+    try { await saveLandingEditors(nextTeachers); setEditors({ teacherIds: nextTeachers.map(x => String(x.id)), names: nextTeachers.map(x => x.name) }); }
+    catch (e) { alert('권한을 저장하지 못했습니다: ' + (e?.message || e)); }
+  };
+
+  const set = (key, val) => setContent(prev => ({ ...prev, [key]: val }));
+
   const tabs = [
     { id: 'hero',     label: '🏠 히어로' },
     { id: 'features', label: '⭐ 특장점' },
     { id: 'details',  label: '📋 상세 특징' },
     { id: 'programs', label: '🎓 프로그램' },
     { id: 'cta',      label: '💬 CTA' },
+    { id: 'molip',    label: '🏫 학원 소개·커리큘럼' },
     { id: 'etc',      label: '🔤 기타' },
   ];
 
@@ -15793,7 +17684,22 @@ function LandingEditorView() {
       <div style={{ background: 'linear-gradient(135deg, #0f4c81, #1e40af)', borderRadius: 16, padding: '24px 28px', marginBottom: 24, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h2 style={{ color: '#fff', fontSize: 22, fontWeight: 900, marginBottom: 4 }}>🌐 랜딩 페이지 편집</h2>
-          <p style={{ color: '#93c5fd', fontSize: 13 }}>학원 홈페이지 문구를 직접 수정하고 즉시 반영할 수 있습니다.</p>
+          <p style={{ color: '#93c5fd', fontSize: 13 }}>학원 홈페이지 문구를 직접 수정합니다. 저장하면 모든 방문자에게 반영됩니다.{lastInfo ? ` · ${lastInfo}` : ''}</p>
+          {canManageEditors && (
+            <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span style={{ color: '#bfdbfe', fontSize: 12, fontWeight: 700 }}>✏️ 편집 권한 선생님</span>
+              {(teachers || []).map(t => {
+                const on = editors.teacherIds.includes(String(t.id));
+                return (
+                  <button key={t.id} type="button" onClick={() => toggleEditor(t)}
+                    style={{ padding: '4px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700, cursor: 'pointer', border: '1.5px solid rgba(255,255,255,0.5)', background: on ? '#fff' : 'transparent', color: on ? '#1e40af' : '#fff' }}>
+                    {on ? '✓ ' : ''}{t.name}
+                  </button>
+                );
+              })}
+              <span style={{ color: '#93c5fd', fontSize: 11 }}>체크한 선생님은 로그인 후 「🌐 랜딩 페이지」·「📝 블로그·소식·공지」 탭을 쓸 수 있습니다</span>
+            </div>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <button onClick={reset}
@@ -15846,60 +17752,94 @@ function LandingEditorView() {
         {/* 히어로 탭 */}
         {(searchText || activeTab === 'hero') && (
           <>
-            <SectionBox title="🧭 내비게이션">
+            <LandingSectionBox title="🧭 내비게이션">
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="학원명" k="nav_name" />
-                <Field label="부제목 (몰입관)" k="nav_sub" />
+                <LandingField content={content} searchText={searchText} set={set} label="학원명" k="nav_name" />
+                <LandingField content={content} searchText={searchText} set={set} label="부제목 (몰입관)" k="nav_sub" />
               </div>
-            </SectionBox>
+            </LandingSectionBox>
 
-            <SectionBox title="🏠 히어로 — 배지 & 헤드라인">
-              <Field label="상단 배지 문구" k="hero_badge" />
+            <LandingSectionBox title="🏠 히어로 — 배지 & 헤드라인">
+              <LandingField content={content} searchText={searchText} set={set} label="상단 배지 문구" k="hero_badge" />
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="헤드라인 1번째 줄" k="hero_headline1" />
-                <Field label="헤드라인 2번째 줄 (강조)" k="hero_headline2" />
+                <LandingField content={content} searchText={searchText} set={set} label="헤드라인 1번째 줄" k="hero_headline1" />
+                <LandingField content={content} searchText={searchText} set={set} label="헤드라인 2번째 줄 (강조)" k="hero_headline2" />
+                <LandingField content={content} searchText={searchText} set={set} label="헤드라인 2번째 줄 색상 (예: #c6a969)" k="hero_headline2_color" />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="설명 1번째 줄" k="hero_sub1" />
-                <Field label="설명 2번째 줄 (굵게)" k="hero_sub2" />
+                <LandingField content={content} searchText={searchText} set={set} label="설명 1번째 줄" k="hero_sub1" />
+                <LandingField content={content} searchText={searchText} set={set} label="설명 2번째 줄 (굵게)" k="hero_sub2" />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="버튼1 (파란 배경)" k="hero_cta1" />
-                <Field label="버튼2 (투명)" k="hero_cta2" />
+                <LandingField content={content} searchText={searchText} set={set} label="버튼1 (파란 배경)" k="hero_cta1" />
+                <LandingField content={content} searchText={searchText} set={set} label="버튼2 (투명)" k="hero_cta2" />
               </div>
-            </SectionBox>
+            </LandingSectionBox>
 
-            <SectionBox title="📊 히어로 — 숫자 통계 4개">
+            <LandingSectionBox title="📊 히어로 — 숫자 통계 4개">
               {[0,1,2,3].map(i => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 12, marginBottom: 8 }}>
-                  <Field label={`숫자 ${i+1}`} k={`stat${i}_num`} />
-                  <Field label={`설명 ${i+1}`} k={`stat${i}_label`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`숫자 ${i+1}`} k={`stat${i}_num`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`설명 ${i+1}`} k={`stat${i}_label`} />
                 </div>
               ))}
-            </SectionBox>
+              <LandingField content={content} searchText={searchText} set={set} label="통계 아래 각주" k="stat_note" />
+            </LandingSectionBox>
+
+            <LandingSectionBox title="📈 숫자로 증명 섹션">
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 배지 (영문 소제목)" k="proof_badge" />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="proof_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="proof_h2b" />
+              </div>
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="proof_desc" multiline />
+              <LandingField content={content} searchText={searchText} set={set} label="링크 문구 (성적 향상 블로그로 이동)" k="proof_link" />
+              {[0,1,2,3].map(i => (
+                <div key={i} style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 12, marginBottom: 8 }}>
+                  <LandingField content={content} searchText={searchText} set={set} label={`숫자 ${i+1}${i===0?' (큰 카드)':''}`} k={`proof${i}_num`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`설명 ${i+1}`} k={`proof${i}_label`} />
+                </div>
+              ))}
+            </LandingSectionBox>
+
+            <LandingSectionBox title="🔗 하나로 이어진 시스템 (5단계)">
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 배지 (영문 소제목)" k="flow_badge" />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="flow_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="flow_h2b" />
+              </div>
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="flow_desc" multiline />
+              {[0,1,2,3,4].map(i => (
+                <div key={i} style={{ display: 'grid', gridTemplateColumns: '70px 160px 1fr', gap: 12, marginBottom: 8 }}>
+                  <LandingField content={content} searchText={searchText} set={set} label={`아이콘`} k={`flow${i}_icon`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`STEP ${i+1} 제목`} k={`flow${i}_title`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`설명`} k={`flow${i}_desc`} />
+                </div>
+              ))}
+            </LandingSectionBox>
           </>
         )}
 
         {/* 특장점 탭 */}
         {(searchText || activeTab === 'features') && (
           <>
-            <SectionBox title="⭐ 특장점 섹션 — 헤더">
-              <Field label="섹션 배지 문구" k="feat_section_badge" />
+            <LandingSectionBox title="⭐ 특장점 섹션 — 헤더">
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 배지 문구" k="feat_section_badge" />
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="제목 1번째 줄" k="feat_section_h2a" />
-                <Field label="제목 2번째 줄" k="feat_section_h2b" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="feat_section_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="feat_section_h2b" />
               </div>
-              <Field label="섹션 설명" k="feat_section_desc" multiline />
-            </SectionBox>
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 설명" k="feat_section_desc" multiline />
+            </LandingSectionBox>
 
             {[0,1,2,3].map(i => (
-              <SectionBox key={i} title={`⭐ 특장점 카드 ${i+1}`}>
+              <LandingSectionBox key={i} title={`⭐ 특장점 카드 ${i+1}`}>
                 <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr', gap: 12 }}>
-                  <Field label="아이콘 이모지" k={`feat${i}_icon`} />
-                  <Field label="카드 제목" k={`feat${i}_title`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="아이콘 이모지" k={`feat${i}_icon`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="카드 제목" k={`feat${i}_title`} />
                 </div>
-                <Field label="카드 설명" k={`feat${i}_desc`} multiline />
-              </SectionBox>
+                <LandingField content={content} searchText={searchText} set={set} label="카드 설명" k={`feat${i}_desc`} multiline />
+              </LandingSectionBox>
             ))}
           </>
         )}
@@ -15907,19 +17847,26 @@ function LandingEditorView() {
         {/* 상세 특징 탭 */}
         {(searchText || activeTab === 'details') && (
           <>
+            <LandingSectionBox title="📋 상세 섹션 — 헤더">
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 배지 (영문 소제목)" k="detail_badge" />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="detail_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="detail_h2b" />
+              </div>
+            </LandingSectionBox>
             {[0,1,2,3,4,5].map(i => (
-              <SectionBox key={i} title={`📋 상세 특징 카드 ${i+1}`}>
+              <LandingSectionBox key={i} title={`📋 상세 특징 카드 ${i+1}`}>
                 <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr', gap: 12 }}>
-                  <Field label="아이콘" k={`detail${i}_icon`} />
-                  <Field label="제목" k={`detail${i}_title`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="아이콘" k={`detail${i}_icon`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="제목" k={`detail${i}_title`} />
                 </div>
-                <Field label="설명" k={`detail${i}_desc`} multiline />
+                <LandingField content={content} searchText={searchText} set={set} label="설명" k={`detail${i}_desc`} multiline />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginTop: 4 }}>
-                  <Field label="체크포인트 1" k={`detail${i}_b1`} />
-                  <Field label="체크포인트 2" k={`detail${i}_b2`} />
-                  <Field label="체크포인트 3" k={`detail${i}_b3`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="체크포인트 1" k={`detail${i}_b1`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="체크포인트 2" k={`detail${i}_b2`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="체크포인트 3" k={`detail${i}_b3`} />
                 </div>
-              </SectionBox>
+              </LandingSectionBox>
             ))}
           </>
         )}
@@ -15927,23 +17874,23 @@ function LandingEditorView() {
         {/* 프로그램 탭 */}
         {(searchText || activeTab === 'programs') && (
           <>
-            <SectionBox title="🎓 프로그램 섹션 — 헤더">
-              <Field label="섹션 배지" k="prog_section_badge" />
+            <LandingSectionBox title="🎓 프로그램 섹션 — 헤더">
+              <LandingField content={content} searchText={searchText} set={set} label="섹션 배지" k="prog_section_badge" />
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="제목 1번째 줄" k="prog_section_h2a" />
-                <Field label="제목 2번째 줄" k="prog_section_h2b" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="prog_section_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="prog_section_h2b" />
               </div>
-            </SectionBox>
+            </LandingSectionBox>
 
             {[0,1,2,3].map(i => (
-              <SectionBox key={i} title={`🎓 프로그램 카드 ${i+1}`}>
+              <LandingSectionBox key={i} title={`🎓 프로그램 카드 ${i+1}`}>
                 <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr 1fr', gap: 12 }}>
-                  <Field label="아이콘" k={`prog${i}_icon`} />
-                  <Field label="과정명 (크게 표시)" k={`prog${i}_grade`} />
-                  <Field label="대상 (작게 표시)" k={`prog${i}_sub`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="아이콘" k={`prog${i}_icon`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="과정명 (크게 표시)" k={`prog${i}_grade`} />
+                  <LandingField content={content} searchText={searchText} set={set} label="대상 (작게 표시)" k={`prog${i}_sub`} />
                 </div>
-                <Field label="과정 설명" k={`prog${i}_desc`} multiline />
-              </SectionBox>
+                <LandingField content={content} searchText={searchText} set={set} label="과정 설명" k={`prog${i}_desc`} multiline />
+              </LandingSectionBox>
             ))}
           </>
         )}
@@ -15951,35 +17898,90 @@ function LandingEditorView() {
         {/* CTA 탭 */}
         {(searchText || activeTab === 'cta') && (
           <>
-            <SectionBox title="💬 감성 CTA 섹션">
+            <LandingSectionBox title="💬 감성 CTA 섹션">
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                <Field label="제목 1번째 줄" k="cta_h2a" />
-                <Field label="제목 2번째 줄" k="cta_h2b" />
-                <Field label="부제목 1번째 줄" k="cta_sub1" />
-                <Field label="부제목 2번째 줄" k="cta_sub2" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 1번째 줄" k="cta_h2a" />
+                <LandingField content={content} searchText={searchText} set={set} label="제목 2번째 줄" k="cta_h2b" />
+                <LandingField content={content} searchText={searchText} set={set} label="부제목 1번째 줄" k="cta_sub1" />
+                <LandingField content={content} searchText={searchText} set={set} label="부제목 2번째 줄" k="cta_sub2" />
               </div>
               {[0,1,2].map(i => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
-                  <Field label={`질문 ${i+1}`} k={`cta_q${i}`} />
-                  <Field label={`답변 ${i+1}`} k={`cta_a${i}`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`질문 ${i+1}`} k={`cta_q${i}`} />
+                  <LandingField content={content} searchText={searchText} set={set} label={`답변 ${i+1}`} k={`cta_a${i}`} />
                 </div>
               ))}
-              <Field label="CTA 버튼 텍스트" k="cta_btn" />
-            </SectionBox>
+              <LandingField content={content} searchText={searchText} set={set} label="CTA 버튼 텍스트" k="cta_btn" />
+            </LandingSectionBox>
 
-            <SectionBox title="🔐 하단 로그인 섹션">
-              <Field label="제목" k="login_h2" />
-              <Field label="설명" k="login_sub" />
-            </SectionBox>
+            <LandingSectionBox title="🔐 하단 로그인 섹션">
+              <LandingField content={content} searchText={searchText} set={set} label="제목" k="login_h2" />
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="login_sub" />
+            </LandingSectionBox>
+          </>
+        )}
+
+        {/* 학원 소개 · 커리큘럼 · 공지 탭 (src/MolipSections.jsx) */}
+        {(searchText || activeTab === 'molip') && (
+          <>
+            <LandingSectionBox title="🧭 상단 메뉴 이름">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="메뉴 1" k="mj_nav1" /><LandingField content={content} searchText={searchText} set={set} label="메뉴 2" k="mj_nav2" /><LandingField content={content} searchText={searchText} set={set} label="메뉴 3" k="mj_nav3" />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+                {[1,2,3,4,5,6,7,8,9,10,11].map(n => <LandingField content={content} searchText={searchText} set={set} key={n} label={`하위 메뉴 ${n}`} k={`mj_sub${n}`} />)}
+              </div>
+            </LandingSectionBox>
+            <LandingSectionBox title="👤 학원장 인사말 (사진은 paranmath.com 관리자 → 사진 탭 → 몰입관)">
+              <LandingField content={content} searchText={searchText} set={set} label="배지" k="mj_gr_badge" />
+              <LandingField content={content} searchText={searchText} set={set} label="제목 (줄바꿈 가능)" k="mj_gr_h2" multiline />
+              <LandingField content={content} searchText={searchText} set={set} label="인사말 본문" k="mj_gr_body" multiline />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="직함" k="mj_gr_role" /><LandingField content={content} searchText={searchText} set={set} label="원장 이름" k="mj_gr_name" />
+              </div>
+            </LandingSectionBox>
+            <LandingSectionBox title="🖼 사진 슬라이드 (사진은 paranmath.com 관리자 → 사진 탭 → 몰입관, 순서대로 최대 10장 · 사진이 없으면 숨김)">
+              <LandingField content={content} searchText={searchText} set={set} label="배지" k="mj_ga_badge" /><LandingField content={content} searchText={searchText} set={set} label="제목" k="mj_ga_h2" />
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="mj_ga_desc" /><LandingField content={content} searchText={searchText} set={set} label="슬라이드 아래 안내 (※ 이미지는 연출 예시입니다. — 실제 사진으로 바꾸면 지우세요, 비우면 숨김)" k="mj_ga_notice" />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                {[1,2,3,4,5,6,7,8,9,10].map(n => <LandingField content={content} searchText={searchText} set={set} key={n} label={`기본 사진 ${n} 설명`} k={`mj_gs_c${n}`} />)}
+              </div>
+            </LandingSectionBox>
+            <LandingSectionBox title="📚 중등 커리큘럼 표 (칸을 모두 비우면 그 줄은 숨겨집니다)">
+              <LandingField content={content} searchText={searchText} set={set} label="배지" k="mj_rd_badge" /><LandingField content={content} searchText={searchText} set={set} label="제목" k="mj_rd_h2" />
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="mj_rd_desc" multiline />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="머리글 1" k="mj_rd_h1" /><LandingField content={content} searchText={searchText} set={set} label="머리글 2" k="mj_rd_h2c" /><LandingField content={content} searchText={searchText} set={set} label="머리글 3" k="mj_rd_h3" /><LandingField content={content} searchText={searchText} set={set} label="머리글 4" k="mj_rd_h4" />
+                {[1,2,3,4,5].flatMap(r => [1,2,3,4].map(c => <LandingField content={content} searchText={searchText} set={set} key={`${r}${c}`} label={`${r}줄 ${c}칸`} k={`mj_rd_r${r}_c${c}`} />))}
+              </div>
+              <LandingField content={content} searchText={searchText} set={set} label="아래 안내" k="mj_rd_note" />
+            </LandingSectionBox>
+            <LandingSectionBox title="📢 공지사항 · 학사 일정 · 가정통신문 (글은 paranmath.com 관리자 → 소식·설명회, 관 = 몰입관)">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <LandingField content={content} searchText={searchText} set={set} label="공지 배지" k="mj_nt_badge" /><LandingField content={content} searchText={searchText} set={set} label="공지 제목" k="mj_nt_h2" />
+                <LandingField content={content} searchText={searchText} set={set} label="일정 배지" k="mj_cal_badge" /><LandingField content={content} searchText={searchText} set={set} label="일정 제목" k="mj_cal_h2" />
+                <LandingField content={content} searchText={searchText} set={set} label="통신문 배지" k="mj_lt_badge" /><LandingField content={content} searchText={searchText} set={set} label="통신문 제목" k="mj_lt_h2" />
+              </div>
+              <LandingField content={content} searchText={searchText} set={set} label="일정 설명" k="mj_cal_desc" />
+            </LandingSectionBox>
+            <LandingSectionBox title="📍 오시는 길 (주소·전화·운영시간은 paranmath.com 홈 ‘오시는 길’과 같은 글)">
+              <LandingField content={content} searchText={searchText} set={set} label="배지" k="mj_lo_badge" /><LandingField content={content} searchText={searchText} set={set} label="제목" k="mj_lo_h2" />
+              <LandingField content={content} searchText={searchText} set={set} label="교통 · 주차 안내" k="mj_lo_traffic" multiline />
+            </LandingSectionBox>
+            <LandingSectionBox title="☎ 상담 예약 (신청은 paranmath.com 관리자 → 상담 신청에 ‘몰입관’으로 들어옵니다)">
+              <LandingField content={content} searchText={searchText} set={set} label="배지" k="mj_cs_badge" />
+              <LandingField content={content} searchText={searchText} set={set} label="제목 (줄바꿈 가능)" k="mj_cs_h2" multiline />
+              <LandingField content={content} searchText={searchText} set={set} label="설명" k="mj_cs_desc" multiline />
+            </LandingSectionBox>
           </>
         )}
 
         {/* 기타 탭 */}
         {(searchText || activeTab === 'etc') && (
-          <SectionBox title="🔤 푸터">
-            <Field label="푸터 학원명" k="footer_name" />
-            <Field label="푸터 태그라인" k="footer_tagline" multiline />
-          </SectionBox>
+          <LandingSectionBox title="🔤 푸터">
+            <LandingField content={content} searchText={searchText} set={set} label="푸터 학원명" k="footer_name" />
+            <LandingField content={content} searchText={searchText} set={set} label="푸터 태그라인" k="footer_tagline" multiline />
+          </LandingSectionBox>
         )}
 
       </div>
@@ -16092,7 +18094,7 @@ function DirectorWrongNotesView({ students }) {
 // ========== 📊 반별 성적 현황 대시보드 ==========
 // 구조: 선생님 → 반 → 학생
 function ClassScoresDashboard({ students, reportCache, teachers = [] }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const classOptions = ['중등몰입A', '중등몰입B', '중등몰입C', '고등몰입A'];
   const [viewType, setViewType] = useState('today');
   const [expandedStudents, setExpandedStudents] = useState({});
@@ -16597,26 +18599,15 @@ function DirectorDashboardTab({ students, saveStudents, teachers, isReadOnly = f
   // ★ 원장 대시보드용 보고서 캐시 로드 (window.storage + localStorage)
   useEffect(() => {
     const loadDirectorReports = async () => {
-      const cache = {};
-      for (const st of students) {
-        try {
-          let rd = null;
-          if (window.storage) {
-            const r = await window.storage.get(`paran:report:${st.name}`, true);
-            if (r?.value) rd = JSON.parse(r.value);
-            if (!rd) { const r2 = await window.storage.get(`report:${st.name}`, true); if (r2?.value) rd = JSON.parse(r2.value); }
-          }
-          if (!rd) { const s = localStorage.getItem(`paran:report:${st.name}`) || localStorage.getItem(`report:${st.name}`); if (s) rd = JSON.parse(s); }
-          if (rd) cache[st.name] = rd;
-        } catch (e) {}
-      }
-      setDirectorReportCache(cache);
+      // 🆕 공용 캐시 + 병렬 로드 (예전엔 41명을 순차로 읽어 수 초가 걸렸다)
+      const cache = await fetchReportsFor(students.map(s => s.name));
+      setDirectorReportCache(Object.fromEntries(Object.entries(cache).filter(([, v]) => v)));
     };
     if (students.length > 0) loadDirectorReports();
   }, [students]);
 
-  const today = new Date().toISOString().split('T')[0];
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const today = kstDateStr();
+  const currentMonth = kstMonthStr();
   
   // 데이터 로드
   useEffect(() => {
@@ -16730,6 +18721,8 @@ function DirectorDashboardTab({ students, saveStudents, teachers, isReadOnly = f
 
   return (
     <div className="space-y-6">
+      {/* 🔗 연동 도구: 수업체크 앱, 생존 섬 관리자 보기 */}
+      <AdminLinks />
       {/* 헤더 */}
       <div className="bg-gradient-to-r from-indigo-600 to-purple-700 rounded-xl p-4 text-white">
         <div className="flex justify-between items-center gap-2">
@@ -16877,7 +18870,7 @@ function DirectorDashboardTab({ students, saveStudents, teachers, isReadOnly = f
 
       {/* ========== 랜딩 편집 뷰 ========== */}
       {selectedView === 'landing' && (
-        <LandingEditorView />
+        <LandingEditorView canManageEditors teachers={teachers} editorName="원장" />
       )}
 
       {/* ========== 반이동 관리 뷰 ========== */}
@@ -17423,7 +19416,7 @@ function StatisticsTab({ students, isReadOnly = false }) {
     load();
   }, [students]);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
 
   // 날짜 범위 필터 적용 세션 추출
   const filterSessions = (sessions) => {
@@ -18190,14 +20183,9 @@ function LoginPasswordChanger({ userType, passwords, saveSettings }) {
   const [message, setMessage] = useState(null);
   const [editTarget, setEditTarget] = useState(userType === 'superadmin' ? 'superadmin' : 'director');
   
-  const handleChange = () => {
+  const handleChange = async () => {
     setMessage(null);
-    
-    const actualCurrent = passwords[editTarget];
-    if (currentPw !== actualCurrent) {
-      setMessage({ type: 'error', text: '현재 비밀번호가 일치하지 않습니다.' });
-      return;
-    }
+    // 🔐 현재 비밀번호 확인은 서버가 한다 (화면에는 비밀번호가 없다)
     if (newPw.length < 4) {
       setMessage({ type: 'error', text: '새 비밀번호는 4자 이상이어야 합니다.' });
       return;
@@ -18211,8 +20199,12 @@ function LoginPasswordChanger({ userType, passwords, saveSettings }) {
       return;
     }
     
-    const updated = { ...passwords, [editTarget]: newPw };
-    saveSettings(updated);
+    try {
+      await saveSettings({ [editTarget]: newPw }, { currentPassword: currentPw });
+    } catch (e) {
+      setMessage({ type: 'error', text: e?.message || '비밀번호 변경에 실패했습니다.' });
+      return;
+    }
     setCurrentPw(''); setNewPw(''); setConfirmPw('');
     setMessage({ type: 'success', text: '비밀번호가 변경되었습니다! 다음 로그인부터 적용됩니다.' });
     setTimeout(() => setMessage(null), 4000);
@@ -18311,7 +20303,7 @@ function LoginPasswordChanger({ userType, passwords, saveSettings }) {
       {/* 현재 비밀번호 힌트 (개발 중) */}
       <div className="mt-3 p-3 bg-gray-50 rounded-lg border">
         <p className="text-xs text-gray-500 flex items-center gap-1">
-          💡 <span>기본 비밀번호 — 최고 관리자: <code className="bg-gray-200 px-1 rounded">admin1234</code>, 원장: <code className="bg-gray-200 px-1 rounded">director1234</code></span>
+          🔐 <span>비밀번호는 서버에 암호화(해시)되어 저장됩니다.</span>
         </p>
         <p className="text-xs text-gray-400 mt-1">변경 후에는 새 비밀번호로만 로그인할 수 있습니다. 반드시 기억해 주세요.</p>
       </div>
@@ -18785,10 +20777,23 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
           console.log(`추가 입력된 학생: ${additionalStudents.length}명`);
           
           if (hasStudentsInBackup) {
-            // 백업의 학생 데이터 사용
-            finalStudents = [...dataToImport['paran:students']];
-            studentSource = '백업 파일';
-            console.log(`백업 파일에서 학생 ${finalStudents.length}명 로드`);
+            // 🛡️ 백업의 학생 목록으로 서버 명부를 '통째로' 덮지 않는다 (2026-10-15).
+            //    옛 백업을 가져오면 학생 id 가 옛 값으로 바뀌어 반 편성·수업체크·탑이 어긋났다 (10/14~15 두 차례).
+            //    → 지금 서버 명부를 기준으로, 백업에만 있는 '이름'의 학생만 추가한다. 같은 이름은 서버 쪽(현재 id·현재 탑)을 그대로 둔다.
+            let current = [];
+            try { const r = await window.storage.get('paran:students', true); current = r?.value ? JSON.parse(r.value) : []; if (!Array.isArray(current)) current = []; } catch (e) { current = []; }
+            const backupList = [...dataToImport['paran:students']];
+            if (current.length > 0) {
+              const names = new Set(current.map(x => x?.name));
+              const added = backupList.filter(x => x?.name && !names.has(x.name));
+              finalStudents = [...current, ...added];
+              studentSource = `서버 명부 ${current.length}명 유지 + 백업에만 있던 ${added.length}명 추가`;
+              console.log(`🛡️ 백업 학생 목록 병합: ${studentSource}`);
+            } else {
+              finalStudents = backupList;
+              studentSource = '백업 파일';
+              console.log(`백업 파일에서 학생 ${finalStudents.length}명 로드`);
+            }
           } else if (extractedStudents.length > 0) {
             // report:에서 추출한 학생 사용
             studentSource = 'report: 키에서 추출';
@@ -18942,7 +20947,8 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
 
   // 선생님 비밀번호 저장
   const handleSaveTeacherPassword = (teacherId) => {
-    const updated = teachers.map(t => 
+    if (String(tempTeacherPassword).length < 4) { alert('비밀번호는 4자 이상으로 입력해 주세요.'); return; }
+    const updated = teachers.map(t =>
       t.id === teacherId ? { ...t, password: tempTeacherPassword } : t
     );
     saveTeachers(updated);
@@ -18961,7 +20967,8 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
 
   // 학부모 비밀번호 저장
   const handleSaveStudentPassword = (studentId) => {
-    const updated = students.map(s => 
+    if (String(tempStudentPassword).length < 4) { alert('비밀번호는 4자 이상으로 입력해 주세요.'); return; }
+    const updated = students.map(s =>
       s.id === studentId ? { ...s, parentPassword: tempStudentPassword } : s
     );
     saveStudents(updated);
@@ -19087,15 +21094,15 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
                     </>
                   ) : (
                     <>
-                      <code className="px-3 py-2 bg-blue-100 text-blue-800 rounded font-mono text-sm">
-                        {teacher.password}
+                      <code className="px-3 py-2 bg-blue-100 text-blue-800 rounded font-mono text-sm" title="비밀번호는 서버에 암호화되어 저장되어 볼 수 없습니다">
+                        ••••
                       </code>
                       {savedTeacherId === teacher.id ? (
                         <span className="px-3 py-2 text-green-600 text-sm">✓ 저장됨</span>
                       ) : (
                         <>
                           <button
-                            onClick={() => { setEditingTeacherId(teacher.id); setTempTeacherPassword(teacher.password); }}
+                            onClick={() => { setEditingTeacherId(teacher.id); setTempTeacherPassword(''); }}
                             className="px-3 py-2 bg-blue-600 text-white rounded-lg text-sm"
                           >
                             변경
@@ -19160,13 +21167,13 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
                   ) : (
                     <>
                       <code className="px-3 py-2 bg-green-100 text-green-800 rounded font-mono text-sm">
-                        {student.parentPassword || '0000'}
+                        {isRealPw(student.parentPassword) && student.parentPassword ? student.parentPassword : '••••'}
                       </code>
                       {savedStudentId === student.id ? (
                         <span className="px-3 py-2 text-green-600 text-sm">✓ 저장됨</span>
                       ) : (
                         <button
-                          onClick={() => { setEditingStudentId(student.id); setTempStudentPassword(student.parentPassword || '0000'); }}
+                          onClick={() => { setEditingStudentId(student.id); setTempStudentPassword(''); }}
                           className="px-3 py-2 bg-green-600 text-white rounded-lg text-sm"
                         >
                           변경
@@ -19481,7 +21488,7 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
-                      a.download = `파란수학학원_백업_${new Date().toISOString().split('T')[0]}.json`;
+                      a.download = `파란수학학원_백업_${kstDateStr()}.json`;
                       document.body.appendChild(a);
                       a.click();
                       document.body.removeChild(a);
@@ -19493,7 +21500,7 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
                         const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(exportData);
                         const a = document.createElement('a');
                         a.href = dataUri;
-                        a.download = `파란수학학원_백업_${new Date().toISOString().split('T')[0]}.json`;
+                        a.download = `파란수학학원_백업_${kstDateStr()}.json`;
                         a.click();
                       } catch (e2) {
                         console.error('Data URI 방식 실패:', e2);
@@ -19553,12 +21560,19 @@ function SettingsTab({ userType, passwords, saveSettings, students, saveStudents
 
 // ========== 시스템 관리 탭 (최고 관리자용) ==========
 function SystemManagementTab({ passwords, saveSettings }) {
-  const [newPasswords, setNewPasswords] = useState({ ...passwords });
+  // 🔐 저장된 비밀번호는 볼 수 없다 — 바꿀 칸만 새로 입력 (빈 칸은 그대로 유지)
+  const [newPasswords, setNewPasswords] = useState({ superadmin: '', director: '', directorReadonly: '' });
   const [showPw, setShowPw] = useState({});
   const [saved, setSaved] = useState(false);
 
-  const handleSave = () => {
-    saveSettings(newPasswords);
+  const handleSave = async () => {
+    const short = Object.values(newPasswords).some(v => v && v.length < 4);
+    if (short) { alert('비밀번호는 4자 이상으로 입력해 주세요.'); return; }
+    try {
+      const n = await saveSettings(newPasswords);
+      if (!n) { alert('바꿀 비밀번호를 입력해 주세요.'); return; }
+    } catch (e) { alert(`⚠️ 비밀번호가 저장되지 않았습니다.\n${e?.message || e}`); return; }
+    setNewPasswords({ superadmin: '', director: '', directorReadonly: '' });
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -19567,11 +21581,12 @@ function SystemManagementTab({ passwords, saveSettings }) {
     { key: 'superadmin', label: '최고 관리자 비밀번호', icon: Shield, color: 'purple' },
     { key: 'director', label: '원장 비밀번호', icon: Building, color: 'red' },
     { key: 'directorReadonly', label: '읽기 전용 원장 비밀번호', icon: Eye, color: 'gray' },
-    { key: 'teacher', label: '선생님 비밀번호', icon: GraduationCap, color: 'blue' },
   ];
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
+      {/* 🔗 연동 도구: 수업체크 앱, 생존 섬 관리자 보기 */}
+      <AdminLinks compact />
       <div className="bg-white rounded-xl shadow-lg p-6">
         <h2 className="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
           <Shield size={20} />
@@ -19591,6 +21606,7 @@ function SystemManagementTab({ passwords, saveSettings }) {
                     type={showPw[field.key] ? 'text' : 'password'}
                     value={newPasswords[field.key]}
                     onChange={(e) => setNewPasswords(prev => ({ ...prev, [field.key]: e.target.value }))}
+                    placeholder="새 비밀번호 (비워 두면 그대로)"
                     className="w-full p-3 border rounded-lg pr-10"
                   />
                   <button
@@ -19813,6 +21829,117 @@ const FastSelect = React.memo(function FastSelect({ value, onCommit, children, .
   return <select {...rest} value={local} onChange={handleChange}>{children}</select>;
 });
 
+// ✅ ChipSelect — <select>/<FastSelect>와 같은 props·children(<option>/<optgroup>)을 받아
+//   드롭다운 대신 '눌러서 체크하는 버튼'으로 그린다 (학습 보고서 전용).
+//   · 선택지 10개 이하: 버튼을 그대로 나열.  · 더 많으면(교재·회차 등): 현재 값 버튼을 누르면 그 자리에 체크 목록이 펼쳐진다.
+//   · value=""인 option("학년"·"선택" 등)은 안내 문구로만 쓰고, 선택된 버튼을 다시 누르면 선택 해제("")된다.
+//   · onCommit을 주면 FastSelect처럼 표시를 먼저 바꾸고 상위 반영은 트랜지션으로 미룬다.
+const flattenChipOptions = (children, group, out) => {
+  React.Children.forEach(children, (ch) => {
+    if (!ch || typeof ch !== 'object') return;
+    if (ch.type === TextbookOptions) { flattenChipOptions(TextbookOptions(ch.props || {}), group, out); return; }
+    if (ch.type === React.Fragment) { flattenChipOptions(ch.props.children, group, out); return; }
+    if (ch.type === 'optgroup') { flattenChipOptions(ch.props.children, ch.props.label || '', out); return; }
+    if (ch.type === 'option') {
+      const label = React.Children.toArray(ch.props.children).join('');
+      const value = ch.props.value === undefined ? label : ch.props.value;
+      out.push({ value, label, group, disabled: !!ch.props.disabled });
+    }
+  });
+  return out;
+};
+// 균등 배점 — 만점 ÷ 문항 수 (소수 2자리). 반올림 오차는 마지막 문항에 몰아 합계가 정확히 만점이 되게 한다.
+const equalProblemPoints = (full, count) => {
+  const f = Number(full) > 0 ? Number(full) : 100;
+  if (!(count > 0)) return [];
+  const per = Math.round((f / count) * 100) / 100;
+  const pts = Array(count).fill(String(per));
+  pts[count - 1] = String(Math.round((f - per * (count - 1)) * 100) / 100);
+  return pts;
+};
+const CHIP_INLINE_MAX = 10;
+// 🧩 칩 목록 DOM — 값·선택지·disabled가 그대로면 다시 그리지 않는다.
+//   (학습 보고서는 버튼 하나만 눌러도 폼 전체가 다시 렌더된다. 칩은 드롭다운의 <option>과 달리
+//    버튼 하나하나가 실제 DOM이라, 오답 13개 × 8유형 = 104개 버튼이 매번 재조정되면 태블릿에서 눈에 띄게 느려진다.)
+//   콜백은 ref로 받아 항상 최신 것을 호출한다 → 상위 클로저가 바뀌어도 재렌더 없이 안전.
+const chipCls = (on, off) => `px-2 py-1 rounded-md border text-xs leading-tight whitespace-nowrap transition-colors ${on ? 'bg-blue-600 border-blue-600 text-white font-semibold' : 'bg-white border-gray-300 text-gray-700 hover:bg-blue-50'} ${off ? 'opacity-40 cursor-not-allowed' : ''}`;
+const ChipButtons = React.memo(function ChipButtons({ opts, local, disabled, pickRef }) {
+  return opts.map(o => {
+    const on = String(o.value) === String(local);
+    return (
+      <button key={String(o.value)} type="button" disabled={disabled || o.disabled} onClick={() => pickRef.current(o.value)} aria-pressed={on} className={chipCls(on, disabled || o.disabled)}>
+        {on ? '✓ ' : ''}{o.label}
+      </button>
+    );
+  });
+}, (a, b) => a.local === b.local && a.disabled === b.disabled && a.sig === b.sig);
+
+const ChipSelect = React.memo(function ChipSelect({ value, defaultValue, onChange, onCommit, children, disabled, className = '', style, ...rest }) {
+  const controlled = value !== undefined;
+  const [local, setLocal] = React.useState(controlled ? (value == null ? '' : value) : '');
+  const [open, setOpen] = React.useState(false);
+  const pendingRef = React.useRef(false);
+  const [isPending, startT] = React.useTransition();
+  React.useEffect(() => {
+    if (!controlled) return;
+    const v = value == null ? '' : value;
+    if (pendingRef.current) { if (String(v) === String(local)) pendingRef.current = false; return; }
+    setLocal(v);
+  }, [value]); // eslint-disable-line
+  React.useEffect(() => {
+    if (isPending) {
+      window.__ffPendingCommits = (window.__ffPendingCommits || 0) + 1;
+      return () => { window.__ffPendingCommits = Math.max(0, (window.__ffPendingCommits || 1) - 1); };
+    }
+  }, [isPending]);
+  const all = flattenChipOptions(children, '', []);
+  const placeholder = all.find(o => String(o.value) === '');
+  const opts = all.filter(o => String(o.value) !== '');
+  const sig = opts.map(o => `${o.value}\u0001${o.label}\u0001${o.group}\u0001${o.disabled ? 1 : 0}`).join('\u0002');
+  // ⚡ 누르는 즉시 표시(로컬)만 바꾸고, 상위 반영은 onCommit·onChange 모두 트랜지션(저우선)으로 —
+  //    거대 폼의 재렌더가 다음 탭·타이핑을 막지 않는다.
+  const pickRef = React.useRef(null);
+  pickRef.current = (v) => {
+    if (disabled) return;
+    const next = (controlled && String(v) === String(local) && placeholder) ? '' : v; // 다시 누르면 해제
+    if (controlled) { pendingRef.current = true; setLocal(next); }
+    if (onCommit) startT(() => onCommit(next));
+    else if (onChange) startT(() => onChange({ target: { value: next } }));
+    setOpen(false);
+  };
+  const chips = (list) => <ChipButtons opts={list} local={controlled ? local : '\u0000'} disabled={!!disabled} pickRef={pickRef} sig={sig} />;
+  if (opts.length <= CHIP_INLINE_MAX) {
+    return (
+      <span {...rest} role="group" aria-label={placeholder?.label} className="inline-flex flex-wrap items-center gap-1 align-middle">
+        {placeholder && !local && <span className="text-[11px] text-gray-400 mr-0.5">{placeholder.label}</span>}
+        {chips(opts)}
+      </span>
+    );
+  }
+  // 선택지가 많을 때 — 현재 값 버튼 + 그 자리에 펼쳐지는 체크 목록 (그룹별)
+  const cur = opts.find(o => String(o.value) === String(local));
+  const groups = [];
+  opts.forEach(o => { let g = groups.find(x => x.name === o.group); if (!g) { g = { name: o.group, items: [] }; groups.push(g); } g.items.push(o); });
+  return (
+    <span {...rest} className="inline-block align-middle max-w-full" style={{ flex: open ? '1 1 100%' : undefined }}>
+      <button type="button" disabled={disabled} onClick={() => setOpen(v => !v)}
+        className={`px-2 py-1.5 rounded-md border text-xs whitespace-nowrap ${local ? 'bg-blue-600 border-blue-600 text-white font-semibold' : 'bg-white border-gray-300 text-gray-600'} ${disabled ? 'opacity-40' : ''}`}>
+        {local ? `✓ ${cur ? cur.label : local}` : (placeholder?.label || '선택')} {open ? '▲' : '▼'}
+      </button>
+      {open && (
+        <div className="mt-1 p-2 border border-blue-200 rounded-lg bg-blue-50/40 space-y-1.5 max-h-72 overflow-y-auto">
+          {groups.map(g => (
+            <div key={g.name || '_'}>
+              {g.name && <div className="text-[11px] font-semibold text-gray-500 mb-0.5">{g.name}</div>}
+              <div className="flex flex-wrap gap-1">{chips(g.items)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+});
+
 // ⚡ FastField의 진행 중 커밋 트랜지션이 모두 반영될 때까지 대기 — 저장/내보내기 직전에 호출.
 //   (트랜지션 커밋 도중 저장하면 마지막 필드 값이 빠진 채 저장될 수 있는 것을 방지)
 const waitForFastFieldCommits = async (maxMs = 2000) => {
@@ -19828,8 +21955,94 @@ const getScoreColor = (score) => {
   return colors[score - 1] || '#gray';
 };
 
+// 🔐 목록(학생 문서·명부·기기 캐시)의 비밀번호 칸에 넣는 '잠금값'.
+//    진짜 비밀번호는 학생별 개인 문서(paran:pw:{이름})에만 있다.
+//    이 칸을 비워 두면 업데이트 안 된 옛 버전 앱이 `비밀번호 || '0000'`으로 비교해서
+//    아무 학생 이름 + 0000 으로 로그인이 됐다(2026-09-16 실제 발생).
+//    그래서 비우지 않고, 키보드로 입력할 수 없는 값(맨 앞 NUL 문자)을 넣어 옛 앱에서는 로그인 자체가 막히게 한다.
+//    ※ 새 앱은 이 값을 무시하고 개인 문서를 읽는다.
+//    (맨 앞 글자를 String.fromCharCode(0)으로 만드는 이유: 소스에 이스케이프를 쓰면
+//     편집 도구가 실제 NUL 바이트로 바꿔 파일이 '바이너리'로 인식된 적이 있다)
+const PW_LOCKED = String.fromCharCode(0) + 'locked:password-moved-to-paran-pw-docs';
+const isRealPw = (v) => v !== undefined && v !== null && v !== PW_LOCKED;
+
+// 🔴 오답 유형 8종 — 모듈 최상위로 올려 '참조가 매 렌더마다 새로 생기는 것'을 없앤다.
+//    (컴포넌트 안에 있으면 렌더마다 새 배열이라, 아래 React.memo 채점판이 매번 다시 그려졌다)
+const REPORT_ERROR_TYPES = [
+  { value: '개념', label: '개념', icon: '📚', color: 'bg-red-100 text-red-700',    desc: '공식이나 개념을 잘못 알고 있음' },
+  { value: '계산', label: '계산', icon: '🧮', color: 'bg-yellow-100 text-yellow-700', desc: '연산 과정에서 단순 실수 발생' },
+  { value: '해석', label: '해석', icon: '🤔', color: 'bg-orange-100 text-orange-700', desc: '문제의 조건이나 의미를 잘못 파악' },
+  { value: '전략', label: '전략', icon: '🎯', color: 'bg-purple-100 text-purple-700', desc: '접근 방법이나 풀이 방향이 틀림' },
+  { value: '조건', label: '조건', icon: '🔍', color: 'bg-pink-100 text-pink-700',    desc: '문제의 조건을 빠뜨리고 풀이' },
+  { value: '시간', label: '시간', icon: '⏰', color: 'bg-gray-100 text-gray-700',   desc: '시간이 부족해서 못 풀었음' },
+  { value: '단위', label: '단위', icon: '📏', color: 'bg-blue-100 text-blue-700',    desc: '단위 변환이나 표기 오류' },
+  { value: '기타', label: '기타', icon: '📌', color: 'bg-indigo-100 text-indigo-700', desc: '위 유형에 해당하지 않는 경우' }
+];
+
+// ⚡ 채점판 O/X 번호 그리드 — React.memo로 떼어냈다.
+//    학습 보고서 탭은 한 컴포넌트가 13,000줄이라 필드 하나만 고쳐도 전체가 다시 그려진다.
+//    답안(answers)·오답유형(errTypes)이 그대로면 이 그리드는 다시 그리지 않는다.
+const TestAnswerGrid = React.memo(function TestAnswerGrid({ answers, errTypes, onToggle }) {
+  return (
+    <div className="flex flex-wrap gap-1 mb-2">
+      {(answers || []).map((answer, idx) => {
+        const errorType = (errTypes || [])[idx];
+        const errorInfo = REPORT_ERROR_TYPES.find(e => e.value === errorType);
+        return (
+          <div key={idx} className="relative">
+            <button
+              onClick={() => onToggle(idx)}
+              className={`w-7 h-7 rounded text-xs font-bold ${answer === true ? 'bg-green-500 text-white' : answer === false ? 'bg-red-500 text-white' : 'bg-gray-200 text-gray-600'}`}
+              title={answer === false && errorInfo ? `${errorInfo.icon} ${errorInfo.label}` : ''}
+            >
+              {idx + 1}
+            </button>
+            {answer === false && errorInfo && (
+              <span className="absolute -top-1 -right-1 text-xs">{errorInfo.icon}</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
+// ⚡ 틀린 문제 오답유형 선택 줄 — 위와 같은 이유로 분리 + FastSelect 사용.
+//    예전엔 일반 <select>라 유형을 하나 고를 때마다 13,000줄짜리 화면이 '즉시' 전부 다시 그려졌다.
+//    FastSelect는 선택 표시를 먼저 바꾸고 실제 반영은 저우선으로 미뤄 입력이 막히지 않는다.
+const TestErrorTypeRows = React.memo(function TestErrorTypeRows({ answers, errTypes, onChange }) {
+  return (
+    <div className="space-y-1">
+      {(answers || []).map((answer, idx) => {
+        if (answer !== false) return null;
+        const currentErrorType = (errTypes || [])[idx] || '';
+        const errorInfo = REPORT_ERROR_TYPES.find(e => e.value === currentErrorType);
+        return (
+          <div key={idx} className="flex items-center gap-2 bg-white p-1.5 rounded border">
+            <span className="w-6 h-6 flex items-center justify-center bg-red-500 text-white rounded text-xs font-bold">{idx + 1}</span>
+            <ChipSelect
+              value={currentErrorType}
+              onCommit={(v) => onChange(idx, v)}
+              className={`flex-1 p-1 text-xs border rounded ${errorInfo ? errorInfo.color : 'bg-white'}`}
+            >
+              <option value="">-- 오답 유형 선택 --</option>
+              {REPORT_ERROR_TYPES.map(et => (
+                <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
+              ))}
+            </ChipSelect>
+            {errorInfo && (
+              <span className="text-lg">{errorInfo.icon}</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, teachers, isReadOnly = false }) {
   // 원장용 상태
+  const [alertDateFilter, setAlertDateFilter] = useState(''); // 반복 알림 › 날짜별 오답 검색 날짜
   const [showAllTeachersData, setShowAllTeachersData] = useState(userType === 'director-readonly');
   const [filterTeacher, setFilterTeacher] = useState('all'); // 선생님 필터
   const [allReportsData, setAllReportsData] = useState({}); // 모든 학생 보고서 데이터
@@ -19923,11 +22136,16 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     { id: 'creativity', name: '창의상', engName: 'Creativity', emoji: '💡', color: '#c9a227', description: '창의적인 문제 해결' }
   ];
 
+  // (2026-10-19 사용 안 함) 기본 과제 자동 생성 — 원장 요청으로 제거. 참고용으로만 남겨 둔다.
+  const defaultAssignments = () => [
+    { id: Date.now(), textbook: '기타', customTextbook: '오답노트 5문제 작성하기', grade: '', semester: '', pages: '', completed: false, wrongProblems: '', dueDate: '', ...lcStamp({}) },
+    { id: Date.now() + 1, textbook: '기타', customTextbook: '논서술형 4문제 풀기', grade: '', semester: '', pages: '', completed: false, wrongProblems: '', dueDate: '', ...lcStamp({}) },
+  ];
   const createNewSession = (sessionNumber, sessionType = 'regular') => ({
     id: Date.now() + sessionNumber,
     sessionNumber,
     sessionType, // 'regular': 정규, 'special': 특강, 'supplementary': 보충
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     attendanceStatus: 'present',
     // 결석 관련 필드
     absenceReason: '', // 결석 사유
@@ -19938,7 +22156,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     additionalClasses: [], // { type: 'special'|'supplementary', date: '', content: '' }
     lessonContents: [{ textbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }],
     understanding: 3,
-    participation: 3,
+    participation: 0, // (입력 항목 삭제됨 — 0이면 태도 평균·탑 계산에서 자동 제외)
     attitude: 3,
     concentration: 3, // 집중력
     problemSolving: 3, // 문제해결력
@@ -19951,7 +22169,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     homeworkExempt: false, // 숙제 면제
     awards: [], // 수여된 상장 ID 목록: ['perfect', 'effort', ...]
     problemSets: [], // { id, textbook, grade, semester, totalProblems, correctAnswers, wrongProblems: [{page, number}] }
-    assignments: [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }], // 틀린 문제: "p.25 3번, p.26 5번"
+    assignments: [{ textbook: '', grade: '', semester: '', pages: '', completed: false, wrongProblems: '' }], // 빈 줄 하나 — 기본 과제 자동 생성은 2026-10-19 원장 요청으로 제거 (선생님이 직접 넣는다). 틀린 문제: "p.25 3번, p.26 5번"
     wrongTypes: [''],
     // 시험 목록 (다중 시험 지원)
     tests: [], // { id, testType, customTestName, testScope, testQuestionCount, testAnswers, testScore, testTotal }
@@ -20018,11 +22236,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         wrongType: '',
         difficulty: testInfo.difficulty || 'medium',
         memo: (testInfo.testType || '시험') + (testInfo.customTestName ? ' (' + testInfo.customTestName + ')' : '') + ' - ' + num + '번 문제',
-        date: sessionDate || new Date().toISOString().split('T')[0],
+        date: sessionDate || kstDateStr(),
         reviewStatus: 'pending',
         reviewHistory: [],
         createdAt: new Date().toISOString(),
-        nextReviewDate: new Date(Date.now() + 86400000).toISOString().split('T')[0],
+        nextReviewDate: kstDateStr(Date.now() + 86400000),
         fromReport: true
       }));
       
@@ -20055,7 +22273,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     grade: '',
     className: '',
     teacher: '',
-    reportDate: new Date().toISOString().split('T')[0],
+    reportDate: kstDateStr(),
     reportPeriod: '',
     // 수업 요일 (객체: { '월': ['regular', 'special'], '수': ['makeup'] } - 배열로 중복 선택 가능)
     classDays: {},
@@ -20344,7 +22562,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `성격적성검사지_${studentName}_${new Date().toISOString().split('T')[0]}.doc`;
+    a.download = `성격적성검사지_${studentName}_${kstDateStr()}.doc`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -20490,7 +22708,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const [gradingStep, setGradingStep] = useState(1); // 1: 시험 설정, 2: 답안 입력, 3: 결과
   const [examTemplate, setExamTemplate] = useState({
     examName: '',
-    examDate: new Date().toISOString().split('T')[0],
+    examDate: kstDateStr(),
     examType: '일일테스트',
     totalQuestions: 10,
     questions: [] // { number, correctAnswer, points, unit, questionType }
@@ -20579,7 +22797,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           goalDescription: '',
           teacherComment: '',
           homeStudyGuide: '',
-          reportDate: new Date().toISOString().split('T')[0],
+          reportDate: kstDateStr(),
           reportPeriod: '',
           _dateAutoSet: true,
           _periodAutoSet: true,
@@ -20587,7 +22805,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         };
         
         // ★ 오늘 날짜와 저장된 보고서 날짜가 다르면 코멘트/가이드 초기화 (새로 작성)
-        const today = new Date().toISOString().split('T')[0];
+        const today = kstDateStr();
         const savedDate = loadedData.reportDate || '';
         const dateChanged = savedDate && savedDate !== today;
 
@@ -20687,7 +22905,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const a = document.createElement('a');
       a.href = url;
       const prefix = isTransfer ? '학생이관' : '학습보고서';
-      a.download = `${prefix}_${reportData.studentName}_${new Date().toISOString().split('T')[0]}.json`;
+      a.download = `${prefix}_${reportData.studentName}_${kstDateStr()}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -20914,7 +23132,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       
       const a = document.createElement('a');
       a.href = url;
-      a.download = `학습보고서_전체_${new Date().toISOString().split('T')[0]}.json`;
+      a.download = `학습보고서_전체_${kstDateStr()}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -21116,12 +23334,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       memo: wrongNote.textbook === '시험'
         ? `${wrongNote.customTextbook} - ${wrongNote.problemNumber}번 문제`
         : `${wrongNote.textbook === '기타' ? wrongNote.customTextbook : wrongNote.textbook} p.${wrongNote.page} ${wrongNote.problemNumber}번`,
-      date: wrongNote.sessionDate || new Date().toISOString().split('T')[0],
+      date: wrongNote.sessionDate || kstDateStr(),
       sessionDate: wrongNote.sessionDate || '',
       reviewStatus: 'pending',
       reviewHistory: [],
       createdAt: new Date().toISOString(),
-      nextReviewDate: new Date().toISOString().split('T')[0],
+      nextReviewDate: kstDateStr(),
       fromReport: true
     };
   };
@@ -21132,16 +23350,88 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     // ⚡ 진행 중인 FastField 커밋(트랜지션)이 모두 반영된 뒤 최신 상태를 읽는다
     //   — 마지막으로 입력한 필드 값이 빠진 채 저장되는 것을 방지.
     await waitForFastFieldCommits();
-    const reportData = reportDataRef.current; // eslint-disable-line no-shadow
+    let reportData = reportDataRef.current; // eslint-disable-line no-shadow
     if (!reportData.studentName || reportData.studentName.trim() === '') { setSaveStatus(''); return; }
     try {
+      // 🔄 수업체크 앱(paran-check)이 이 보고서를 열어 둔 사이 과제를 체크·수정했을 수 있다.
+      //    저장 직전에 서버본을 읽어, 과제별로 checkedAt이 더 최신인 쪽의 내용을 살린다 (덮어쓰기 방지).
+      try {
+        const fresh = await window.storage.get(`paran:report:${reportData.studentName.trim()}`, true);
+        const freshData = fresh?.value ? JSON.parse(fresh.value) : null;
+        if (freshData?.sessions) {
+          let merged = 0;
+          const ASSIGN_SYNC_FIELDS = ['completed', 'pages', 'dueDate', 'textbook', 'customTextbook', 'checkedAt', 'checkedBy'];
+          const LC_FIELDS_A = ['textbook', 'customTextbook', 'grade', 'semester', 'pages', 'lcAt'];
+          const LC_FIELDS_L = ['textbook', 'customTextbook', 'grade', 'semester', 'pages', 'detailUnit', 'mainUnit', 'isAssignment', 'lcAt'];
+          // 같은 날짜 회차끼리 맞춘다 (번호는 수업체크가 회차를 끼워 넣으면 바뀔 수 있다)
+          const bySess = (x, sess) => String(x?.date ?? '') === String(sess?.date ?? '');
+          let sessions = (reportData.sessions || []).map(sess => {
+            const fs = freshData.sessions.find(x => bySess(x, sess));
+            if (!fs) return sess;
+            let touched = false;
+            const assignments = Array.isArray(sess.assignments) ? sess.assignments.map(a => {
+              const fa = (fs.assignments || []).find(x => (a.lcId && x.lcId === a.lcId) || String(x.id) === String(a.id));
+              if (!fa) return a;
+              let next = a;
+              if (fa.checkedAt && String(fa.checkedAt) > String(a.checkedAt || '')) { next = { ...next }; ASSIGN_SYNC_FIELDS.forEach(k => { if (fa[k] !== undefined) next[k] = fa[k]; }); touched = true; merged++; }
+              // 📖 수업체크가 더 나중에 고친 연동 칸(교재·범위 등)은 서버본을 쓴다 (2026-10-19)
+              if ((Number(fa.lcAt) || 0) > (Number(a.lcAt) || 0)) { next = { ...next }; LC_FIELDS_A.forEach(k => { if (fa[k] !== undefined) next[k] = fa[k]; }); touched = true; merged++; }
+              return next;
+            }) : sess.assignments;
+            const sdel = sess.lcDeleted || {};
+            const elsewhereIds = new Set((reportData.sessions || []).filter(o => o !== sess).flatMap(o => [...(o?.assignments || []), ...(o?.lessonContents || [])].map(c => c?.lcId).filter(Boolean)));
+            const haveA = new Set((assignments || []).map(a => a?.lcId).filter(Boolean));
+            const addA = (fs.assignments || []).filter(x => x?.lcId && !haveA.has(x.lcId) && !sdel[x.lcId] && !elsewhereIds.has(x.lcId));
+            const lessonContents = Array.isArray(sess.lessonContents) ? sess.lessonContents.map(c => {
+              const fc = c?.lcId ? (fs.lessonContents || []).find(x => x?.lcId === c.lcId) : null;
+              if (fc && (Number(fc.lcAt) || 0) > (Number(c.lcAt) || 0)) { touched = true; merged++; const next = { ...c }; LC_FIELDS_L.forEach(k => { if (fc[k] !== undefined) next[k] = fc[k]; }); return next; }
+              return c;
+            }) : sess.lessonContents;
+            const haveL = new Set((lessonContents || []).map(c => c?.lcId).filter(Boolean));
+            const addL = (fs.lessonContents || []).filter(x => x?.lcId && !haveL.has(x.lcId) && !sdel[x.lcId] && !elsewhereIds.has(x.lcId));
+            if (addA.length || addL.length) { touched = true; merged += addA.length + addL.length; }
+            const nextPlan = fs.nextPlan && (Number(fs.nextPlan.at) || 0) > (Number(sess.nextPlan?.at) || 0) ? fs.nextPlan : sess.nextPlan;
+            if (nextPlan !== sess.nextPlan) { touched = true; merged++; }
+            return touched ? { ...sess, assignments: [...(assignments || []), ...addA], lessonContents: [...(lessonContents || []), ...addL], ...(nextPlan ? { nextPlan } : {}) } : sess;
+          });
+          // 수업체크가 만든 회차(이 화면에 없는 날짜)는 날짜 순서에 맞춰 넣고, 10월 이후 회차 번호를 날짜순으로 다시 매긴다
+          const haveDates = new Set(sessions.map(x => String(x?.date ?? '')));
+          const newOnes = freshData.sessions.filter(x => x?.fromLessonCheck && x.date && !haveDates.has(String(x.date)));
+          if (newOnes.length) {
+            sessions = [...sessions, ...newOnes].sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || '')) || (Number(a?.sessionNumber) || 0) - (Number(b?.sessionNumber) || 0));
+            let n = sessions.filter(x => !(x?.date >= '2026-10-01')).reduce((m, x) => Math.max(m, Number(x?.sessionNumber) || 0), 0);
+            sessions = sessions.map(x => (x && x.date >= '2026-10-01' ? { ...x, sessionNumber: ++n } : x));
+            merged += newOnes.length;
+            console.log(`🔄 수업체크가 만든 회차 ${newOnes.length}개를 저장본에 반영`);
+          }
+          if (merged > 0) {
+            const ci = Math.min(reportData.currentSessionIndex ?? 0, sessions.length - 1);
+            reportData = { ...reportData, sessions, currentSessionIndex: ci };
+            setReportData(prev => ({ ...prev, sessions, currentSessionIndex: ci }));
+            console.log(`🔄 수업체크에서 고친 내용 ${merged}건을 저장본에 반영`);
+          }
+        }
+      } catch (e) { console.log('과제 병합 건너뜀:', e?.message || e); }
       const dataToSave = JSON.stringify(reportData);
       // ⚡ 두 키(레거시 report: / paran:report:)를 병렬 저장 — 순차 대기 제거로 저장 체감 단축
       await Promise.all([
         window.storage.set(`report:${reportData.studentName.trim()}`, dataToSave, true),
         window.storage.set(`paran:report:${reportData.studentName.trim()}`, dataToSave, true),
       ]);
+      // 📖 지금 보고 있는 회차의 학습 내용·과제를 수업체크 기록에도 반영 (그 날짜 기록이 있을 때만 · 항목별 병합)
+      try {
+        // 지금 보는 회차만이 아니라, 연동 항목이 있는 시행일 이후 회차 전부 (예전엔 현재 회차만 보내서 다른 회차 과제가 수업체크에 빠졌다)
+        const sid = (students || []).find(s => s.name === reportData.studentName.trim())?.id;
+        const list = (reportData.sessions || []).filter(sess => sess?.date && String(sess.date) >= LC_LAUNCH)
+          .map(sess => ({ date: sess.date, lists: { ...sessionToLc(sess), scores: sessionToLcScores(sess) } }))
+          .filter(x => x.lists.lessons.length || x.lists.homeworks.length || Object.keys(x.lists.deleted).length || Object.keys(x.lists.scores).length);
+        // 🧪 시험도 함께 — 보고서에서 직접 넣은 시험이 수업체크 '테스트 점수'에 보인다 (수업체크 → 보고서는 보고서를 열 때)
+        if (sid && list.length) await pushLessonContentToCheck(sid, list, { read: lcLists, items: mergeLcItems, scores: mergeLcScores });
+      } catch (e) { console.log('수업체크 연동 건너뜀:', e?.message || e); }
       
+      // 🧷 이번 저장에서 바뀐 학생 목록 — 아래 타워 재계산이 '오답노트 추가 전' 목록으로 다시 저장해
+      //    방금 넣은 오답이 지워지던 문제(2026-11-14 발견) 방지. 뒤 단계는 반드시 이 목록 위에 얹는다.
+      let latestStudents = students;
       // 오답노트 및 오답 문제 은행 자동 연동
       if (students && saveStudents) {
         const studentName = reportData.studentName.trim();
@@ -21232,14 +23522,14 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 });
               });
             });
-            // 시험 오답
-            const testWrongs = extractTestWrongAnswers(sess, studentGradeForFallback, semesterForFallback);
-            newWrongNotes = [...newWrongNotes, ...testWrongs];
+            // 🔁 시험 오답은 오답노트로 가져오지 않는다 — '오답 정복' 메뉴가 전담
+            //    (extractTestWrongAnswers는 옛 데이터 정리·참조용으로만 남겨 둠)
           }
           
-          // 중복 제거 (같은 교재+페이지+문제번호+날짜)
+          // 중복 제거 (같은 교재+페이지+문제번호+날짜) + 📅 정리 기준보다 앞 학기 오답은 다시 넣지 않는다
           const uniqueNewNotes = newWrongNotes.filter(newNote => {
-            return !existingNotes.some(existing => 
+            if (isBeforeCutoff(newNote, student.wrongNoteCutoff)) return false;
+            return !existingNotes.some(existing =>
               existing.textbook === newNote.textbook &&
               existing.page === newNote.page &&
               existing.problemNumber === newNote.problemNumber &&
@@ -21247,16 +23537,19 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
             );
           });
           
-          // 오답노트에 추가
-          if (uniqueNewNotes.length > 0) {
+          // 오답노트에 추가 — 📦 빈 칸은 빼고, 학생 문서가 1MB 를 넘지 않을 만큼만 (최근 것부터)
+          const fit = fitNotesToBudget(student, uniqueNewNotes.map(slimNote));
+          warnNoteBudget(student.name, fit.skipped);
+          if (fit.notes.length > 0) {
             const updatedStudents = students.map(s => {
               if (s.id === student.id) {
-                return { ...s, wrongNotes: [...existingNotes, ...uniqueNewNotes] };
+                return { ...s, wrongNotes: [...existingNotes, ...fit.notes] };
               }
               return s;
             });
+            latestStudents = updatedStudents;
             saveStudents(updatedStudents);
-            console.log(`오답노트 ${uniqueNewNotes.length}개 자동 추가됨`);
+            console.log(`오답노트 ${fit.notes.length}개 자동 추가됨${fit.skipped ? ` (용량 때문에 ${fit.skipped}개 보류)` : ''}`);
           }
           
           // 오답 문제 은행에도 추가
@@ -21302,11 +23595,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
       // ★ 보고서 저장 후 해당 학생의 타워 자동 재계산
       try {
-        const studentObj = students.find(s => s.name === reportData.studentName.trim());
+        const studentObj = (latestStudents || []).find(s => s.name === reportData.studentName.trim());
         if (studentObj) {
           const tower = calculateTowerFloor(reportData, studentObj);
           const updatedTower = { ...(studentObj.tower || {}), highestFloor: Math.max(tower.floor, studentObj.tower?.highestFloor || 0), currentFloor: tower.floor, lastUpdated: new Date().toISOString(), breakdown: tower.breakdown, defenseStatus: tower.defenseStatus, milestones: tower.milestones };
-          const updatedStudents = students.map(s => s.id === studentObj.id ? { ...s, tower: updatedTower } : s);
+          const updatedStudents = latestStudents.map(s => s.id === studentObj.id ? { ...s, tower: updatedTower } : s);
           saveStudents(updatedStudents);
           console.log('타워 자동 업데이트:', studentObj.name, tower.floor, '층');
         }
@@ -21332,7 +23625,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     if (reportData.studentName === studentName) {
       setReportData({
         studentName: '', grade: '', className: '', teacher: '',
-        reportDate: new Date().toISOString().split('T')[0], reportPeriod: '',
+        reportDate: kstDateStr(), reportPeriod: '',
         sessions: [], currentSessionIndex: -1, goalAccuracy: 80, goalDescription: '',
         upcomingTests: [{ testType: '', testDate: '', testScope: '', customTestName: '', difficulty: '', actualAccuracyMin: '', actualAccuracyMax: '' }],
         additionalStrengths: [''], additionalImprovements: [''],
@@ -21463,17 +23756,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     return Object.entries(wrongTypes).map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count);
   }, [deferredReportData.sessions]);
 
-  // 🔴 오답 유형 범례 — 교재/테스트 오답 체크리스트 문서 기준 8개 유형
-  const errorTypes = [
-    { value: '개념', label: '개념', icon: '📚', color: 'bg-red-100 text-red-700',    desc: '공식이나 개념을 잘못 알고 있음' },
-    { value: '계산', label: '계산', icon: '🧮', color: 'bg-yellow-100 text-yellow-700', desc: '연산 과정에서 단순 실수 발생' },
-    { value: '해석', label: '해석', icon: '🤔', color: 'bg-orange-100 text-orange-700', desc: '문제의 조건이나 의미를 잘못 파악' },
-    { value: '전략', label: '전략', icon: '🎯', color: 'bg-purple-100 text-purple-700', desc: '접근 방법이나 풀이 방향이 틀림' },
-    { value: '조건', label: '조건', icon: '🔍', color: 'bg-pink-100 text-pink-700',    desc: '문제의 조건을 빠뜨리고 풀이' },
-    { value: '시간', label: '시간', icon: '⏰', color: 'bg-gray-100 text-gray-700',   desc: '시간이 부족해서 못 풀었음' },
-    { value: '단위', label: '단위', icon: '📏', color: 'bg-blue-100 text-blue-700',    desc: '단위 변환이나 표기 오류' },
-    { value: '기타', label: '기타', icon: '📌', color: 'bg-indigo-100 text-indigo-700', desc: '위 유형에 해당하지 않는 경우' }
-  ];
+  // 🔴 오답 유형 범례 — 교재/테스트 오답 체크리스트 문서 기준 8개 유형 (정의는 모듈 최상위 REPORT_ERROR_TYPES)
+  const errorTypes = REPORT_ERROR_TYPES;
 
   // 🔴 전체 세션 오답 유형 종합 통계 — 옛/새 유형 모두 8유형으로 정규화하여 합산
   const errorTypeStats = useMemo(() => {
@@ -21563,7 +23847,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     if (sessions.length === 0) return strengths;
     
     const avgUnderstanding = sessions.reduce((sum, s) => sum + (s.understanding || 0), 0) / sessions.length;
-    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 0), 0) / sessions.length;
+    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 3), 0) / sessions.length;
     const avgAttitude = sessions.reduce((sum, s) => sum + (s.attitude || 0), 0) / sessions.length;
     const hwSessions = sessions.filter(s => s.hasHomework !== false);
     const avgHomework = hwSessions.length > 0 ? hwSessions.reduce((sum, s) => sum + (s.homework || 0), 0) / hwSessions.length : 0;
@@ -21633,7 +23917,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     if (sessions.length === 0) return improvements;
     
     const avgUnderstanding = sessions.reduce((sum, s) => sum + (s.understanding || 0), 0) / sessions.length;
-    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 0), 0) / sessions.length;
+    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 3), 0) / sessions.length;
     const avgAttitude = sessions.reduce((sum, s) => sum + (s.attitude || 0), 0) / sessions.length;
     const hwSessions = sessions.filter(s => s.hasHomework !== false);
     const avgHomework = hwSessions.length > 0 ? hwSessions.reduce((sum, s) => sum + (s.homework || 0), 0) / hwSessions.length : 0;
@@ -21705,7 +23989,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     
     const accuracy = getCurrentAccuracy();
     const avgUnderstanding = sessions.reduce((sum, s) => sum + (s.understanding || 0), 0) / sessions.length;
-    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 0), 0) / sessions.length;
+    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 3), 0) / sessions.length;
     const avgAttitude = sessions.reduce((sum, s) => sum + (s.attitude || 0), 0) / sessions.length;
     
     if (accuracy >= 90) badges.push({ icon: '🏆', title: '정답왕', desc: '정답률 90% 이상', color: 'bg-yellow-100 text-yellow-700' });
@@ -21798,7 +24082,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     const studentName = reportData.studentName || '학생';
     const accuracy = getCurrentAccuracy();
     const avgUnderstanding = sessions.reduce((sum, s) => sum + (s.understanding || 0), 0) / sessions.length;
-    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 0), 0) / sessions.length;
+    const avgParticipation = sessions.reduce((sum, s) => sum + (s.participation || 3), 0) / sessions.length;
     const avgAttitude = sessions.reduce((sum, s) => sum + (s.attitude || 0), 0) / sessions.length;
     const avgFocus = sessions.reduce((sum, s) => sum + (s.focus || 3), 0) / sessions.length;
     
@@ -21891,7 +24175,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     // ★ Invalid Date 방어
     let dateStr = '';
     try {
-      dateStr = estimatedDate.toISOString().split('T')[0];
+      dateStr = kstDateStr(estimatedDate);
     } catch(e) {
       dateStr = '';
     }
@@ -22574,7 +24858,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     const firstDate = dates[0];
     const lastDate = dates[dates.length - 1];
     const newPeriod = firstDate === lastDate ? firstDate : `${firstDate} ~ ${lastDate}`;
-    const today = new Date().toISOString().split('T')[0];
+    const today = kstDateStr();
     
     setReportData(prev => {
       const updates = {};
@@ -22638,6 +24922,13 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const addSession = (sessionType = 'regular', examOnly = false) => {
     if (isReadOnly) { alert('읽기 전용 모드입니다.'); return; }
     setReportData(prev => {
+      // 🧷 오늘 날짜의 정규 회차가 이미 있으면(수업체크 기록으로 자동 생성된 것 포함) 새로 만들지 않고 그 회차로 간다 (2026-10-18)
+      //    — 같은 날짜 회차가 둘 생기면 기본 과제(오답노트·논서술형)가 두 번 보인다
+      if (sessionType === 'regular' && !examOnly) {
+        const today = kstDateStr();
+        const idx = prev.sessions.findIndex(x => x && String(x.date) === today && (x.sessionType || 'regular') === 'regular' && !x._examOnly);
+        if (idx >= 0) { setTimeout(() => alert(`오늘(${today}) 회차가 이미 있어 그 회차로 이동합니다.`), 0); return { ...prev, currentSessionIndex: idx }; }
+      }
       const lastSessionNumber = prev.sessions.length > 0 ? Math.max(...prev.sessions.map(s => s.sessionNumber)) : 0;
       const newSession = createNewSession(lastSessionNumber + 1, sessionType);
       if (examOnly) {
@@ -22672,7 +24963,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     setReportData(prev => {
       const newSessions = [...prev.sessions];
       const newLessonContents = [...newSessions[prev.currentSessionIndex].lessonContents];
-      newLessonContents[index] = { ...newLessonContents[index], [field]: value };
+      // 연동되는 칸(교재·학년·학기·단원·페이지)을 고치면 고친 시각을 남긴다 → 수업체크와 항목별로 맞춘다
+      newLessonContents[index] = { ...newLessonContents[index], [field]: value, ...(LC_LESSON_FIELDS.includes(field) ? lcStamp(newLessonContents[index]) : {}) };
       newSessions[prev.currentSessionIndex] = { ...newSessions[prev.currentSessionIndex], lessonContents: newLessonContents };
       return { ...prev, sessions: newSessions };
     });
@@ -22683,7 +24975,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const newSessions = [...prev.sessions];
       newSessions[prev.currentSessionIndex] = {
         ...newSessions[prev.currentSessionIndex],
-        lessonContents: [...newSessions[prev.currentSessionIndex].lessonContents, { textbook: textbook || '', customTextbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }]
+        lessonContents: [...newSessions[prev.currentSessionIndex].lessonContents, { ...(textbook ? lcStamp({}) : {}), textbook: textbook || '', customTextbook: '', grade: '', semester: '', isAssignment: false, mainUnit: '', subUnit: '', detailUnit: '', pages: '', memo: '' }]
       };
       return { ...prev, sessions: newSessions };
     });
@@ -22692,32 +24984,36 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   const removeLessonContent = (index) => {
     setReportData(prev => {
       const newSessions = [...prev.sessions];
+      const gone = newSessions[prev.currentSessionIndex].lessonContents[index];
       newSessions[prev.currentSessionIndex] = {
         ...newSessions[prev.currentSessionIndex],
-        lessonContents: newSessions[prev.currentSessionIndex].lessonContents.filter((_, i) => i !== index)
+        lessonContents: newSessions[prev.currentSessionIndex].lessonContents.filter((_, i) => i !== index),
+        // 지운 시각을 남겨 수업체크에서 되살아나지 않게 한다
+        ...(gone?.lcId ? { lcDeleted: { ...(newSessions[prev.currentSessionIndex].lcDeleted || {}), [gone.lcId]: Date.now() } } : {}),
       };
       return { ...prev, sessions: newSessions };
     });
   };
 
+  // ⚡ 추가·수정 핸들러는 트랜지션으로 — 버튼을 누르는 순간 눌림이 먼저 그려지고, 거대 폼 재렌더는 배경에서 진행
   const addProblemSet = (textbook) => {
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
       const newProblemSet = { id: Date.now(), textbook, grade: '', semester: '', totalProblems: 0, correctAnswers: 0, wrongProblems: '' };
       newSessions[prev.currentSessionIndex] = { ...session, problemSets: [...(session.problemSets || []), newProblemSet] };
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   const updateProblemSet = (problemSetId, field, value) => {
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
       const newProblemSets = (session.problemSets || []).map(ps => ps.id === problemSetId ? { ...ps, [field]: value } : ps);
       newSessions[prev.currentSessionIndex] = { ...session, problemSets: newProblemSets };
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   // ⚡ 틀린 문제(wrongProblemsList) 개별 필드 업데이트 — 항상 최신 상태(prev) 기반으로 해당 인덱스
@@ -22725,7 +25021,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   //   변경을 덮어쓰지 않음(race-safe). field 자리에 객체를 주면 여러 필드 동시 패치.
   const updateWrongProblem = (problemSetId, wpIndex, field, value) => {
     const patch = typeof field === 'object' && field !== null ? field : { [field]: value };
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
       if (!session) return prev;
@@ -22738,7 +25034,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       });
       newSessions[prev.currentSessionIndex] = { ...session, problemSets: newProblemSets };
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   const removeProblemSet = (problemSetId) => {
@@ -22752,30 +25048,86 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   // 과제 관련 함수
   const addAssignment = (textbook = '') => {
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
-      const newAssignment = { id: Date.now(), textbook, grade: '', semester: '', pages: '', completed: false, wrongProblems: '', dueDate: '' };
+      const newAssignment = { id: Date.now(), textbook, grade: '', semester: '', pages: '', completed: false, wrongProblems: '', dueDate: '', ...(textbook ? lcStamp({}) : {}) };
       newSessions[prev.currentSessionIndex] = { ...session, assignments: [...(session.assignments || []), newAssignment] };
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   const updateAssignment = (assignmentId, field, value) => {
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
-      const newAssignments = (session.assignments || []).map(a => a.id === assignmentId ? { ...a, [field]: value } : a);
+      // checkedAt: 수업체크 앱과의 양방향 연동용 — 저장 시 '더 나중에 고친 쪽'이 이긴다
+      const newAssignments = (session.assignments || []).map(a => a.id === assignmentId ? { ...a, [field]: value, checkedAt: new Date().toISOString(), checkedBy: loggedInTeacher?.name || a.checkedBy || '', ...(LC_ASSIGN_FIELDS.includes(field) ? lcStamp(a) : {}) } : a);
       newSessions[prev.currentSessionIndex] = { ...session, assignments: newAssignments };
       return { ...prev, sessions: newSessions };
-    });
+    }));
+  };
+
+  // 🎫 과제별 숙제 면제권 — 수업체크 앱의 '🎫 면제'와 같은 기록(completed:'exempt' + LC-hw-{과제를 낸 날})을 쓴다.
+  //    같은 회차 과제는 몇 개를 면제해도 1장. 실제 장수 차감은 학생 목록을 다음에 불러올 때 정산된다.
+  const [exemptBusy, setExemptBusy] = useState(null); // 처리 중인 과제 id
+  const [chipRev, setChipRev] = useState(0); // 취소가 막혔을 때 상태 칩 표시를 되돌리는 용도
+  const exemptStudent = () => (students || []).find(s => s.name === (reportData.studentName || '').trim());
+  const askGiftReason = (name) => {
+    const why = window.prompt(`🎁 ${name} 학생에게 선생님 선물 숙제 면제권을 줍니다.\n사유를 적어 주세요 (기록에 남고 원장님이 볼 수 있습니다)`, '');
+    if (why == null) return null;
+    if (!why.trim()) { alert('사유를 입력해야 선물 면제권을 줄 수 있습니다.'); return null; }
+    return why.trim();
+  };
+  // 면제 해제가 가능한지 확인하고 사용 기록을 지운다 (같은 회차에 면제 과제가 더 있으면 기록은 그대로 둔다)
+  const releaseAssignmentExempt = async (assignment) => {
+    const session = reportData.sessions?.[reportData.currentSessionIndex];
+    const others = (session?.assignments || []).some(a => a.id !== assignment.id && a.completed === 'exempt');
+    if (others) return true;
+    const st = exemptStudent();
+    if (!st || !session?.date) return true;
+    try { await cancelHomeworkExemption(st, session.date); return true; }
+    catch (e) { alert(e?.message || '면제권 취소를 처리하지 못했습니다'); return false; }
+  };
+  const toggleAssignmentExempt = async (assignment) => {
+    if (exemptBusy) return;
+    const session = reportData.sessions?.[reportData.currentSessionIndex];
+    const st = exemptStudent();
+    if (!st) { alert('학생을 먼저 선택해 주세요.'); return; }
+    if (!session?.date) { alert('수업 날짜를 먼저 입력해 주세요.'); return; }
+    setExemptBusy(assignment.id);
+    try {
+      if (assignment.completed === 'exempt') {
+        if (await releaseAssignmentExempt(assignment)) updateAssignment(assignment.id, 'completed', 'incomplete');
+        return;
+      }
+      const base = { date: session.date, lessonDate: kstDateStr(), assignmentIds: [assignment.id], by: loggedInTeacher?.name || '' };
+      try {
+        await useHomeworkExemption(st, base);
+      } catch (e) {
+        const msg = e?.message || '면제권을 처리하지 못했습니다';
+        if (!e?.canGift) { alert(msg); return; }
+        if (!window.confirm(`${msg}\n\n🎁 아주 특별한 경우라면 '선생님 선물 숙제 면제권'으로 처리할 수 있습니다.\n(학생 면제권 차감 없음 · 사유 기록) 선물로 처리할까요?`)) return;
+        const reason = askGiftReason(st.name);
+        if (!reason) return;
+        try { await useHomeworkExemption(st, { ...base, gift: true, reason }); }
+        catch (e2) { alert(e2?.message || '선물 면제권을 저장하지 못했습니다'); return; }
+      }
+      updateAssignment(assignment.id, 'completed', 'exempt');
+    } finally { setExemptBusy(null); }
+  };
+  // 면제된 과제의 상태 칩을 누르면 → 면제를 먼저 풀고 그 상태로 바꾼다
+  const changeAssignmentStatus = async (assignment, value) => {
+    if (assignment.completed !== 'exempt') { updateAssignment(assignment.id, 'completed', value); return; }
+    if (await releaseAssignmentExempt(assignment)) updateAssignment(assignment.id, 'completed', value || 'incomplete');
+    else setChipRev(v => v + 1);
   };
 
   // ⚡ 과제 틀린 문제 개별 필드 업데이트 — updateWrongProblem과 동일한 race-safe 패턴.
   //   field 자리에 객체를 주면 여러 필드 동시 패치.
   const updateAssignmentWrongProblem = (assignmentId, wpIndex, field, value) => {
     const patch = typeof field === 'object' && field !== null ? field : { [field]: value };
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
       if (!session) return prev;
@@ -22788,14 +25140,16 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       });
       newSessions[prev.currentSessionIndex] = { ...session, assignments: newAssignments };
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   const removeAssignment = (assignmentId) => {
     setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = newSessions[prev.currentSessionIndex];
-      newSessions[prev.currentSessionIndex] = { ...session, assignments: (session.assignments || []).filter(a => a.id !== assignmentId) };
+      const gone = (session.assignments || []).find(a => a.id === assignmentId);
+      newSessions[prev.currentSessionIndex] = { ...session, assignments: (session.assignments || []).filter(a => a.id !== assignmentId),
+        ...(gone?.lcId ? { lcDeleted: { ...(session.lcDeleted || {}), [gone.lcId]: Date.now() } } : {}) };
       return { ...prev, sessions: newSessions };
     });
   };
@@ -22836,17 +25190,21 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     let homeworkExempt = session.homeworkExempt || false;
     
     // 100점 달성 → 만점상 + 숙제 면제
+    let homeworkExemptReason = session.homeworkExemptReason || '';
     if (scorePercent === 100 && correctCount > 0) {
       if (!newAwards.includes('perfect')) {
         newAwards.push('perfect');
       }
+      if (!homeworkExempt) homeworkExemptReason = HW_EXEMPT_AUTO_REASON;
       homeworkExempt = true;
     } else {
       // 100점이 아니면 만점상 제거 (자동 추가된 경우만)
       newAwards = newAwards.filter(a => a !== 'perfect');
-      // 수동으로 면제한 경우가 아니면 면제 해제
-      if (session._autoExempt) {
+      // 🆕 면제권 승인·선생님 수동 면제가 아니면 해제 — 채점 도중 첫 문제만 맞은 순간(1/1=100%)
+      //    켜진 자동 면제가 그대로 남아, 거의 모든 회차에 '숙제 면제'가 찍히던 버그
+      if (isAutoHomeworkExempt(session)) {
         homeworkExempt = false;
+        homeworkExemptReason = '';
       }
     }
     
@@ -22889,7 +25247,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       }
     }
     
-    return { awards: newAwards, homeworkExempt, _autoExempt: scorePercent === 100 };
+    return { awards: newAwards, homeworkExempt, homeworkExemptReason, _autoExempt: scorePercent === 100 };
   };
 
   const toggleTestAnswer = (index) => {
@@ -22934,12 +25292,21 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const autoResult = autoAwardCheck(session, newSessions, prev.currentSessionIndex);
       session.awards = autoResult.awards;
       session.homeworkExempt = autoResult.homeworkExempt;
+      session.homeworkExemptReason = autoResult.homeworkExemptReason;
       session._autoExempt = autoResult._autoExempt;
 
       newSessions[prev.currentSessionIndex] = session;
       return { ...prev, sessions: newSessions };
     }));
   };
+
+  // ⚡ 채점판(React.memo)에 넘길 '변하지 않는' 핸들러.
+  //    위 두 함수는 렌더마다 새로 만들어지므로 그대로 넘기면 memo가 매번 무효가 된다.
+  //    ref로 최신 함수를 가리키게 해 두고, 바깥에 노출하는 함수 자체는 한 번만 만든다.
+  const gradeHandlersRef = useRef({ toggleTestAnswer, updateTestErrorType });
+  gradeHandlersRef.current = { toggleTestAnswer, updateTestErrorType };
+  const stableToggleTestAnswer = useCallback((i) => gradeHandlersRef.current.toggleTestAnswer(i), []);
+  const stableUpdateTestErrorType = useCallback((i, v) => gradeHandlersRef.current.updateTestErrorType(i, v), []);
 
   const setAllTestAnswers = (value) => {
     setReportData(prev => {
@@ -22973,6 +25340,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const autoResult = autoAwardCheck(session, newSessions, prev.currentSessionIndex);
       session.awards = autoResult.awards;
       session.homeworkExempt = autoResult.homeworkExempt;
+      session.homeworkExemptReason = autoResult.homeworkExemptReason;
       session._autoExempt = autoResult._autoExempt;
       
       newSessions[prev.currentSessionIndex] = session;
@@ -22984,7 +25352,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   
   // 시험 추가
   const addTest = () => {
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = { ...newSessions[prev.currentSessionIndex] };
       const tests = [...(session.tests || [])];
@@ -22992,7 +25360,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       session.tests = tests;
       newSessions[prev.currentSessionIndex] = session;
       return { ...prev, sessions: newSessions };
-    });
+    }));
   };
 
   // 시험 삭제
@@ -23062,6 +25430,19 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     });
   };
 
+  // 📅 월말테스트: 원점수(객관식100 + 서술형50 = 150 만점) → 100점 만점 환산하여 저장.
+  //    그 외 시험은 원점수(earned/totalPts) 그대로. testObj를 직접 변형한다.
+  const applyMonthlyConversion = (testObj, earned, totalPts) => {
+    if (!(totalPts > 0)) return;
+    if (testObj.testType === '월말테스트') {
+      testObj.testScore = String(Math.round((earned / totalPts) * 1000) / 10); // 100점 환산, 소수 1자리
+      testObj.testTotal = '100';
+    } else {
+      testObj.testScore = String(Math.round(earned * 10) / 10);
+      testObj.testTotal = String(Math.round(totalPts * 10) / 10);
+    }
+  };
+
   // 시험 답안 토글 (객관식용 — 배점 기반 점수 자동 계산)
   const toggleTestAnswerForTest = (testIndex, answerIndex) => {
     // ⚡ 트랜지션 커밋 — O/X 연타 시 매 탭의 거대 폼 동기 렌더 대신 배칭/양보 렌더.
@@ -23094,8 +25475,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           if (a === false) return s + (Number(scs[i]) || 0);
           return s;
         }, 0);
-        test.testScore = String(Math.round(earned * 10) / 10); // 소수점 1자리
-        test.testTotal = String(Math.round(totalPts * 10) / 10);
+        applyMonthlyConversion(test, earned, totalPts);
       } else {
         const checkedAnswers = answers.filter(a => a !== null && a !== undefined);
         const correctCount = answers.filter(a => a === true).length;
@@ -23112,6 +25492,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const autoResult = autoAwardCheckMultiTest(session, newSessions, prev.currentSessionIndex);
       session.awards = autoResult.awards;
       session.homeworkExempt = autoResult.homeworkExempt;
+      session.homeworkExemptReason = autoResult.homeworkExemptReason;
       session._autoExempt = autoResult._autoExempt;
 
       newSessions[prev.currentSessionIndex] = session;
@@ -23137,7 +25518,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         if (t.testAnswers[i] === false) return s + (Number(v) || 0);
         return s;
       }, 0);
-      if (totalPts > 0) { t.testScore = String(earnedPts); t.testTotal = String(totalPts); }
+      applyMonthlyConversion(t, earnedPts, totalPts);
       tests[testIndex] = t; sess.tests = tests; ns[prev.currentSessionIndex] = sess;
       return { ...prev, sessions: ns };
     });
@@ -23160,7 +25541,29 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         if (ans === false) return s + (Number(sc[i]) || 0);
         return s;
       }, 0);
-      if (totalPts > 0) { t.testScore = String(earnedPts); t.testTotal = String(totalPts); }
+      applyMonthlyConversion(t, earnedPts, totalPts);
+      tests[testIndex] = t; sess.tests = tests; ns[prev.currentSessionIndex] = sess;
+      return { ...prev, sessions: ns };
+    });
+  };
+
+  // ─── 균등 배점으로 되돌리기 (수동 배점 → 균등) ───
+  const resetEqualPoints = (testIndex) => {
+    setReportData(prev => {
+      const ns = [...prev.sessions];
+      const sess = { ...ns[prev.currentSessionIndex] };
+      const tests = [...(sess.tests || [])];
+      const t = { ...tests[testIndex] };
+      const cnt = (t.testAnswers || []).length;
+      if (!cnt) return prev;
+      const manualTotal = (t.problemPoints || []).reduce((a, p) => a + (Number(p) || 0), 0);
+      // 수업체크에서 온 시험은 testTotal 이 '문항 수'라서 만점으로 쓰면 1문항 1점이 된다 → 100점 만점으로 균등 배점
+      const fullScore = t.fromLessonCheck ? 100 : (parseFloat(t.testTotal) || 100);
+      const pts = equalProblemPoints(manualTotal > 0 && manualTotal !== cnt ? manualTotal : fullScore, cnt);
+      t.problemPoints = pts;
+      const totalPts = pts.reduce((a, p) => a + (Number(p) || 0), 0);
+      const earned = (t.testAnswers || []).reduce((a, ans, i) => ans === true ? a + (Number(pts[i]) || 0) : ans === false ? a + (Number((t.problemScores || [])[i]) || 0) : a, 0);
+      applyMonthlyConversion(t, earned, totalPts);
       tests[testIndex] = t; sess.tests = tests; ns[prev.currentSessionIndex] = sess;
       return { ...prev, sessions: ns };
     });
@@ -23169,18 +25572,23 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   // ─── 채점판 생성 (서술형 포함) ───
   const initTestAnswersForTestFull = (testIndex, mcCount, essayCount) => {
     const total = mcCount + essayCount;
-    setReportData(prev => {
+    React.startTransition(() => setReportData(prev => {
       const ns = [...prev.sessions];
       const sess = { ...ns[prev.currentSessionIndex] };
       const tests = [...(sess.tests || [])];
       const testType = tests[testIndex]?.testType || '';
-      const testTotal = parseFloat(tests[testIndex]?.testTotal) || 100;
+      // 수업체크에서 온 시험은 testTotal 이 '문항 수'(예: 20) — 만점이 아니므로 100점 만점으로 균등 배점한다
+      const testTotal = tests[testIndex]?.fromLessonCheck ? 100 : (parseFloat(tests[testIndex]?.testTotal) || 100);
 
-      // ★ 일요모의고사: 균등 배점 자동 계산
+      // ★ 기본은 균등 배점 (만점 ÷ 문항 수, 만점 미입력 시 100점) — 필요하면 채점판에서 문항별로 수동 수정
+      //   체킹누적테스트는 '정답 개수/전체 개수' 방식이라 배점을 두지 않는다.
       let defaultPoints = Array(total).fill('');
-      if (testType === '일요모의고사' && total > 0) {
-        const pointPerQ = Math.round((testTotal / total) * 100) / 100;
-        defaultPoints = Array(total).fill(String(pointPerQ));
+      if (testType !== '월말테스트' && testType !== '체킹누적테스트' && total > 0) {
+        defaultPoints = equalProblemPoints(testTotal, total);
+      }
+      // 📅 월말테스트: 객관식 mcCount개 × 4점(=100) + 서술형 essayCount개 × 10점(=50) → 원점수 150을 100점 만점으로 환산
+      else if (testType === '월말테스트' && total > 0) {
+        defaultPoints = [...Array(mcCount).fill('4'), ...Array(essayCount).fill('10')];
       }
 
       tests[testIndex] = {
@@ -23191,11 +25599,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         problemScores: Array(total).fill(''),
         testQuestionCount: mcCount,
         essayQuestionCount: essayCount,
-        testScore: '', testTotal: testType === '일요모의고사' ? String(testTotal) : '',
+        testScore: '', testTotal: testType === '월말테스트' ? '100' : testType === '체킹누적테스트' ? '' : String(testTotal),
       };
       sess.tests = tests; ns[prev.currentSessionIndex] = sess;
       return { ...prev, sessions: ns };
-    });
+    }));
   };
 
   // 시험 전체 답안 설정
@@ -23217,8 +25625,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const totalPts = pts.reduce((s, p) => s + (Number(p) || 0), 0);
       if (totalPts > 0 && value !== null) {
         const earned = value === true ? totalPts : 0;
-        test.testScore = String(earned);
-        test.testTotal = String(totalPts);
+        applyMonthlyConversion(test, earned, totalPts);
       } else if (value === true) {
         test.testScore = totalCount.toString();
         test.testTotal = totalCount.toString();
@@ -23237,6 +25644,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const autoResult = autoAwardCheckMultiTest(session, newSessions, prev.currentSessionIndex);
       session.awards = autoResult.awards;
       session.homeworkExempt = autoResult.homeworkExempt;
+      session.homeworkExemptReason = autoResult.homeworkExemptReason;
       session._autoExempt = autoResult._autoExempt;
 
       newSessions[prev.currentSessionIndex] = session;
@@ -23276,11 +25684,19 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     });
     
     // 만점상 + 숙제 면제
+    let homeworkExemptReason = session.homeworkExemptReason || '';
     if (hasPerfect) {
       if (!newAwards.includes('perfect')) newAwards.push('perfect');
+      if (!homeworkExempt) homeworkExemptReason = HW_EXEMPT_AUTO_REASON;
       homeworkExempt = true;
     } else {
       newAwards = newAwards.filter(a => a !== 'perfect');
+      // 🆕 (단일 시험 경로와 동일) 자동 면제는 만점이 아니게 되면 해제 — 예전엔 여기서 해제하지 않아
+      //    시험 여러 개인 회차는 첫 답 하나만 맞아도 '숙제 면제'가 영구히 남았다
+      if (isAutoHomeworkExempt(session)) {
+        homeworkExempt = false;
+        homeworkExemptReason = '';
+      }
     }
     
     // 최우수상
@@ -23335,7 +25751,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       }
     }
     
-    return { awards: newAwards, homeworkExempt, _autoExempt: hasPerfect };
+    return { awards: newAwards, homeworkExempt, homeworkExemptReason, _autoExempt: hasPerfect };
   };
 
   // 세션의 모든 시험 점수 계산 (레거시 + 다중 시험)
@@ -23406,7 +25822,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       const currentAdditional = newSessions[prev.currentSessionIndex].additionalClasses || [];
       newSessions[prev.currentSessionIndex] = {
         ...newSessions[prev.currentSessionIndex],
-        additionalClasses: [...currentAdditional, { type, date: new Date().toISOString().split('T')[0], content: '' }]
+        additionalClasses: [...currentAdditional, { type, date: kstDateStr(), content: '' }]
       };
       return { ...prev, sessions: newSessions };
     });
@@ -23494,7 +25910,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 tests: [],
                 additionalClasses: [],
                 studentChecklists: [],
-                understanding: 3, participation: 3, attitude: 3,
+                understanding: 3, participation: 0, attitude: 3,
                 concentration: 3, problemSolving: 3, questioning: 3,
                 selfDirected: 3, persistence: 3,
                 hasHomework: true, homework: 3,
@@ -23601,7 +26017,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 
                 // 5. 수업 빈도 (최근 2주)
                 const twoWeeksAgo = new Date(); twoWeeksAgo.setDate(twoWeeksAgo.getDate() - 14);
-                const twoWeekStr = twoWeeksAgo.toISOString().split('T')[0];
+                const twoWeekStr = kstDateStr(twoWeeksAgo);
                 const recentSessionCount = sessions.filter(s => s.date >= twoWeekStr).length;
                 
                 // 6. 이해도 추이
@@ -23757,7 +26173,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         total: answers.length,
                         percent: Math.round((correct / answers.length) * 100),
                         cumPercent: Math.round((runningCorrect / runningTotal) * 100),
-                        passed: session.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                        passed: (session.testType === '기타' || isPassNotApplied(reportData, session.date)) ? null : wrong <= (reportData?.passThreshold ?? 5)
                       });
                     }
                   }
@@ -23783,7 +26199,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           total: answers.length,
                           percent: Math.round((correct / answers.length) * 100),
                           cumPercent: Math.round((runningCorrect / runningTotal) * 100),
-                          passed: test.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                          passed: (test.testType === '기타' || isPassNotApplied(reportData, session.date)) ? null : wrong <= (reportData?.passThreshold ?? 5)
                         });
                       }
                     }
@@ -23865,7 +26281,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         </thead>
                         <tbody>
                           {testData.slice(-5).reverse().map((t, idx) => (
-                            <tr key={idx} className={`border-t ${t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
+                            <tr key={idx} className={`border-t ${t.passed === null ? '' : t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
                               <td className="p-1.5">{t.displayDate}</td>
                               <td className="p-1.5 truncate max-w-[80px]" title={t.name}>{t.name}</td>
                               <td className="p-1.5 text-center font-bold">{t.correct}/{t.total}</td>
@@ -23876,7 +26292,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               </td>
                               <td className="p-1.5 text-center font-bold text-emerald-600">{t.cumPercent}%</td>
                               <td className="p-1.5 text-center">
-                                {t.passed ? <span className="text-green-600">✅</span> : <span className="text-red-600">🔄</span>}
+                                {t.passed === null ? <span className="text-gray-400">-</span> : t.passed ? <span className="text-green-600">✅</span> : <span className="text-red-600">🔄</span>}
                               </td>
                             </tr>
                           ))}
@@ -23884,9 +26300,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                       </table>
                     </div>
                     
-                    {testData.filter(t => !t.passed).length > 0 && (
+                    {testData.filter(t => t.passed === false).length > 0 && (
                       <div className="mt-2 p-2 bg-red-50 rounded border border-red-200 text-xs text-red-700">
-                        ⚠️ 재시험 필요: {testData.filter(t => !t.passed).map(t => t.name + (t.scope ? `(${t.scope})` : '')).join(', ')}
+                        ⚠️ 재시험 필요: {testData.filter(t => t.passed === false).map(t => t.name + (t.scope ? `(${t.scope})` : '')).join(', ')}
                       </div>
                     )}
                   </div>
@@ -24648,7 +27064,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           let assignRows = validAssignments.map(a => {
             const tbName = a.textbook === '기타' ? (a.customTextbook || '기타') : (a.textbook || '기타');
             const wrongText = a.wrongProblems ? `<br><span class="text-red text-small">❌ 틀린 문제: ${a.wrongProblems}</span>` : '';
-            const statusMap = { completed: { tag: 'tag-green', text: '완료' }, partial: { tag: 'tag-yellow', text: '약간미완' }, incomplete: { tag: 'tag-gray', text: '미완료' }, 'no-textbook': { tag: 'tag-red', text: '교재미지참' }, absent: { tag: 'tag-red', text: '과제미지참' } };
+            const statusMap = { completed: { tag: 'tag-green', text: '완료' }, partial: { tag: 'tag-yellow', text: '약간미완' }, some: { tag: 'tag-yellow', text: '일부미완' }, incomplete: { tag: 'tag-gray', text: '미완료' }, 'no-textbook': { tag: 'tag-red', text: '교재미지참' }, absent: { tag: 'tag-red', text: '과제미지참' }, exempt: { tag: 'tag-green', text: '면제권 사용' } };
             const st = a.completed === true ? statusMap.completed : statusMap[a.completed] || statusMap.incomplete;
             return `<tr> <td>${tbName}${wrongText}</td> <td class="center">${a.grade || '-'}</td> <td class="center">${a.semester || '-'}</td> <td>${a.pages || '-'}</td> <td class="center"><span class="tag ${st.tag}">${st.text}</span></td> </tr>`;
           }).join('');
@@ -24725,7 +27141,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           }
           // 통과/재시험 판정 (기타 시험은 통과 기준 미적용)
           const pthr = reportData.passThreshold ?? 5;
-          const isEtcTest = t.type === '기타';
+          const isEtcTest = t.type === '기타' || isPassNotApplied(reportData, s.date);
           const passText = isEtcTest ? '' : (t.wrongNumbers.length <= pthr
             ? '<span class="tag tag-green">✅ 통과</span>'
             : '<span class="tag tag-red">🔄 재시험</span>');
@@ -24746,7 +27162,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
             }
             // 통과/재시험 판정 (기타 시험은 통과 기준 미적용)
             const pthr2 = reportData.passThreshold ?? 5;
-            const isEtcTest2 = t.type === '기타';
+            const isEtcTest2 = t.type === '기타' || isPassNotApplied(reportData, s.date);
             const passText = isEtcTest2 ? '-' : (t.wrongNumbers.length <= pthr2
               ? '<span class="tag tag-green">✅ 통과</span>'
               : '<span class="tag tag-red">🔄 재시험</span>');
@@ -24841,7 +27257,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
         <table style="margin-top:4px;margin-bottom:8px;width:100%">
           <tr style="background:#f9fafb">
             <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.understanding || 0) >= 5 ? '#3b82f6' : (s.understanding || 0) >= 4 ? '#22c55e' : (s.understanding || 0) >= 3 ? '#eab308' : (s.understanding || 0) >= 2 ? '#f97316' : '#ef4444'}">${(s.understanding || 0)}</span><br><span style="font-size:9pt;color:#4b5563">이해도</span></td>
-            <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.participation || 0) >= 5 ? '#3b82f6' : (s.participation || 0) >= 4 ? '#22c55e' : (s.participation || 0) >= 3 ? '#eab308' : (s.participation || 0) >= 2 ? '#f97316' : '#ef4444'}">${(s.participation || 0)}</span><br><span style="font-size:9pt;color:#4b5563">참여도</span></td>
+            <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.participation || 3) >= 5 ? '#3b82f6' : (s.participation || 3) >= 4 ? '#22c55e' : (s.participation || 3) >= 3 ? '#eab308' : (s.participation || 3) >= 2 ? '#f97316' : '#ef4444'}">${(s.participation || 3)}</span><br><span style="font-size:9pt;color:#4b5563">참여도</span></td>
             <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.attitude || 0) >= 5 ? '#3b82f6' : (s.attitude || 0) >= 4 ? '#22c55e' : (s.attitude || 0) >= 3 ? '#eab308' : (s.attitude || 0) >= 2 ? '#f97316' : '#ef4444'}">${(s.attitude || 0)}</span><br><span style="font-size:9pt;color:#4b5563">태도</span></td>
             <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.concentration || 3) >= 5 ? '#3b82f6' : (s.concentration || 3) >= 4 ? '#22c55e' : (s.concentration || 3) >= 3 ? '#eab308' : (s.concentration || 3) >= 2 ? '#f97316' : '#ef4444'}">${s.concentration || 3}</span><br><span style="font-size:9pt;color:#4b5563">집중력</span></td>
             <td style="text-align:center;padding:6px;width:12.5%"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;font-weight:bold;font-size:10pt;color:white;background:${(s.problemSolving || 3) >= 5 ? '#3b82f6' : (s.problemSolving || 3) >= 4 ? '#22c55e' : (s.problemSolving || 3) >= 3 ? '#eab308' : (s.problemSolving || 3) >= 2 ? '#f97316' : '#ef4444'}">${s.problemSolving || 3}</span><br><span style="font-size:9pt;color:#4b5563">문제해결력</span></td>
@@ -24857,7 +27273,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
     // 예정된 시험
     let upcomingTestsHtml = '';
-    const validTests = (reportData.upcomingTests || []).filter(t => t.testType);
+    const validTests = []; // 예정된 시험 기능 삭제 (2026-09-25) — 출력물에서도 제외
     if (validTests.length > 0) {
       const diffLabels = { highest: '🔴최상', high: '🟠상', medium: '🟡중', 'medium-low': '🟢중하', low: '🔵하' };
       let testRows = validTests.map(t => {
@@ -25390,13 +27806,13 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
   </div>` : ''} </div> <div class="card"> <div class="section-header"><span class="section-title">📈 성장 추이</span><span class="section-badge">자동</span></div> ${sessions.length > 0 ? `<table>
     <tr><th class="center" style="width:10%">회차</th><th class="center" style="width:15%">날짜</th><th class="center" style="width:10%">출결</th><th class="center" style="width:12%">정답률</th><th class="center" style="width:12%">시험</th><th class="center" style="width:12%">종합</th><th class="center" style="width:15%">변화</th></tr>
     ${growthRows}
-  </table>${growthSummary}` : '<p class="text-gray center">수업 기록이 없습니다</p>'} </div> <div class="card"> <div class="section-header"><span class="section-title">🎯 목표 달성률</span><span class="section-badge">자동</span></div> <div class="stat-grid"> <div class="stat-item" style="margin-right:8px"><div class="stat-label">목표 정답률</div><div class="stat-value text-blue">${reportData.goalAccuracy}%</div></div> <div class="stat-item" style="margin-right:8px"><div class="stat-label">현재 정답률</div><div class="stat-value text-green">${filteredAccuracy()}%</div></div> <div class="stat-item"><div class="stat-label">달성률</div><div class="stat-value text-purple">${filteredGoalAchievement()}%</div></div> </div> <div style="margin-top:12px"><div class="progress-bg"><div class="progress-bar" style="width:${Math.min(filteredGoalAchievement(), 100)}%"></div></div></div> ${reportData.goalDescription ? `<p style="margin-top:8px" class="text-gray"><strong>목표:</strong> ${reportData.goalDescription}</p>` : ''} </div> ${(() => { /* 시험 결과 요약 생성 */ const testSummary = []; let runningCorrect = 0, runningTotal = 0; sessions.forEach(s => { /* 레거시 시험 */ if (s.testType && s.testAnswers && s.testAnswers.length > 0) { const wrongCount = s.testAnswers.filter(a => a === false).length; const correctCount = s.testAnswers.filter(a => a === true).length; const total = s.testAnswers.filter(a => a !== null && a !== undefined).length; if (total > 0) { runningCorrect += correctCount; runningTotal += total; testSummary.push({ date: s.date, displayDate: s.date ? s.date.slice(5) : '', testName: s.testType === '기타' ? (s.customTestName || '기타') : s.testType, testType: s.testType, scope: s.testScope || '', correct: correctCount, wrong: wrongCount, total: total, percent: Math.round((correctCount / total) * 100), cumPercent: Math.round((runningCorrect / runningTotal) * 100), passed: s.testType === '기타' ? null : wrongCount <= (reportData.passThreshold ?? 5) }); } } /* 다중 시험 */ (s.tests || []).forEach(test => { if (test.testType && test.testAnswers && test.testAnswers.length > 0) { const wrongCount = test.testAnswers.filter(a => a === false).length; const correctCount = test.testAnswers.filter(a => a === true).length; const total = test.testAnswers.filter(a => a !== null && a !== undefined).length; if (total > 0) { runningCorrect += correctCount; runningTotal += total; testSummary.push({ date: s.date, displayDate: s.date ? s.date.slice(5) : '', testName: test.testType === '기타' ? (test.customTestName || '기타') : test.testType, testType: test.testType, scope: test.testScope || '', correct: correctCount, wrong: wrongCount, total: total, percent: Math.round((correctCount / total) * 100), cumPercent: Math.round((runningCorrect / runningTotal) * 100), passed: test.testType === '기타' ? null : wrongCount <= (reportData.passThreshold ?? 5) }); } } }); }); if (testSummary.length === 0) return ''; const gradedTests = testSummary.filter(t => t.passed !== null); const passedCount = gradedTests.filter(t => t.passed).length; const retestCount = gradedTests.filter(t => !t.passed).length; const avgPercent = Math.round(testSummary.reduce((sum, t) => sum + t.percent, 0) / testSummary.length); /* 텍스트 기반 막대 그래프 생성 (Word 호환) */ const graphData = testSummary.slice(-10); const makeBar = (percent, color) => { const filled = Math.round(percent / 10); /* 0-10개 블록 */ const bar = '█'.repeat(filled) + '░'.repeat(10 - filled); return `<span style="color:${color};font-family:monospace;font-size:9pt;">${bar}</span>`; }; const graphRows = graphData.map(t => { const barColor = t.percent >= 80 ? '#22c55e' : t.percent >= 60 ? '#eab308' : '#ef4444'; return `<tr>
+  </table>${growthSummary}` : '<p class="text-gray center">수업 기록이 없습니다</p>'} </div> <div class="card"> <div class="section-header"><span class="section-title">🎯 목표 달성률</span><span class="section-badge">자동</span></div> <div class="stat-grid"> <div class="stat-item" style="margin-right:8px"><div class="stat-label">목표 정답률</div><div class="stat-value text-blue">${reportData.goalAccuracy}%</div></div> <div class="stat-item" style="margin-right:8px"><div class="stat-label">현재 정답률</div><div class="stat-value text-green">${filteredAccuracy()}%</div></div> <div class="stat-item"><div class="stat-label">달성률</div><div class="stat-value text-purple">${filteredGoalAchievement()}%</div></div> </div> <div style="margin-top:12px"><div class="progress-bg"><div class="progress-bar" style="width:${Math.min(filteredGoalAchievement(), 100)}%"></div></div></div> ${reportData.goalDescription ? `<p style="margin-top:8px" class="text-gray"><strong>목표:</strong> ${reportData.goalDescription}</p>` : ''} </div> ${(() => { /* 시험 결과 요약 생성 */ const testSummary = []; let runningCorrect = 0, runningTotal = 0; sessions.forEach(s => { /* 레거시 시험 */ if (s.testType && s.testAnswers && s.testAnswers.length > 0) { const wrongCount = s.testAnswers.filter(a => a === false).length; const correctCount = s.testAnswers.filter(a => a === true).length; const total = s.testAnswers.filter(a => a !== null && a !== undefined).length; if (total > 0) { runningCorrect += correctCount; runningTotal += total; testSummary.push({ date: s.date, displayDate: s.date ? s.date.slice(5) : '', testName: s.testType === '기타' ? (s.customTestName || '기타') : s.testType, testType: s.testType, scope: s.testScope || '', correct: correctCount, wrong: wrongCount, total: total, percent: Math.round((correctCount / total) * 100), cumPercent: Math.round((runningCorrect / runningTotal) * 100), passed: (s.testType === '기타' || isPassNotApplied(reportData, s.date)) ? null : wrongCount <= (reportData.passThreshold ?? 5) }); } } /* 다중 시험 */ (s.tests || []).forEach(test => { if (test.testType && test.testAnswers && test.testAnswers.length > 0) { const wrongCount = test.testAnswers.filter(a => a === false).length; const correctCount = test.testAnswers.filter(a => a === true).length; const total = test.testAnswers.filter(a => a !== null && a !== undefined).length; if (total > 0) { runningCorrect += correctCount; runningTotal += total; testSummary.push({ date: s.date, displayDate: s.date ? s.date.slice(5) : '', testName: test.testType === '기타' ? (test.customTestName || '기타') : test.testType, testType: test.testType, scope: test.testScope || '', correct: correctCount, wrong: wrongCount, total: total, percent: Math.round((correctCount / total) * 100), cumPercent: Math.round((runningCorrect / runningTotal) * 100), passed: (test.testType === '기타' || isPassNotApplied(reportData, s.date)) ? null : wrongCount <= (reportData.passThreshold ?? 5) }); } } }); }); if (testSummary.length === 0) return ''; const gradedTests = testSummary.filter(t => t.passed !== null); const passedCount = gradedTests.filter(t => t.passed).length; const retestCount = gradedTests.filter(t => !t.passed).length; const avgPercent = Math.round(testSummary.reduce((sum, t) => sum + t.percent, 0) / testSummary.length); /* 텍스트 기반 막대 그래프 생성 (Word 호환) */ const graphData = testSummary.slice(-10); const makeBar = (percent, color) => { const filled = Math.round(percent / 10); /* 0-10개 블록 */ const bar = '█'.repeat(filled) + '░'.repeat(10 - filled); return `<span style="color:${color};font-family:monospace;font-size:9pt;">${bar}</span>`; }; const graphRows = graphData.map(t => { const barColor = t.percent >= 80 ? '#22c55e' : t.percent >= 60 ? '#eab308' : '#ef4444'; return `<tr>
       <td style="padding:4px;font-size:8pt;text-align:center;width:15%;">${t.displayDate}</td>
       <td style="padding:4px;font-size:8pt;width:20%;">${t.testName.slice(0, 8)}</td>
       <td style="padding:4px;width:35%;">${makeBar(t.percent, barColor)} <strong style="color:${barColor};">${t.percent}%</strong></td>
       <td style="padding:4px;width:20%;">${makeBar(t.cumPercent, '#10b981')} <strong style="color:#10b981;">${t.cumPercent}%</strong></td>
       <td style="padding:4px;font-size:8pt;text-align:center;width:10%;color:${t.passed === null ? '#6b7280' : t.passed ? '#16a34a' : '#dc2626'};font-weight:bold;">${t.passed === null ? '-' : t.passed ? '✓' : '✗'}</td>
-    </tr>`; }).join(''); const rows = testSummary.map(t => `<tr style="background:${t.passed ? '#f0fdf4' : '#fef2f2'}">
+    </tr>`; }).join(''); const rows = testSummary.map(t => `<tr style="background:${t.passed === null ? '#ffffff' : t.passed ? '#f0fdf4' : '#fef2f2'}">
     <td class="center">${t.date}</td>
     <td>${t.testName}</td>
     <td class="text-small">${t.scope || '-'}</td>
@@ -25440,7 +27856,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
       <tr><th class="center" style="width:10%">날짜</th><th style="width:12%">시험</th><th>범위</th><th class="center" style="width:8%">점수</th><th class="center" style="width:7%">정답률</th><th class="center" style="width:7%">누적</th><th class="center" style="width:6%">오답</th><th class="center" style="width:8%">판정</th></tr>
       ${rows}
     </table>
-    ${retestCount > 0 ? `<div style="margin-top:10px;padding:10px;background:#fef2f2;border:1px solid #fecaca"> <p style="margin:0;font-size:9pt;color:#dc2626">⚠️ <strong>재시험 필요:</strong> ${testSummary.filter(t => !t.passed).map(t => t.testName + (t.scope ? '('+t.scope+')' : '')).join(', ')}</p> </div>` : `<div style="margin-top:10px;padding:10px;background:#f0fdf4;border:1px solid #bbf7d0"> <p style="margin:0;font-size:9pt;color:#16a34a">🎉 모든 시험을 통과했습니다! 훌륭합니다!</p> </div>`}
+    ${retestCount > 0 ? `<div style="margin-top:10px;padding:10px;background:#fef2f2;border:1px solid #fecaca"> <p style="margin:0;font-size:9pt;color:#dc2626">⚠️ <strong>재시험 필요:</strong> ${testSummary.filter(t => t.passed === false).map(t => t.testName + (t.scope ? '('+t.scope+')' : '')).join(', ')}</p> </div>` : passedCount === 0 ? '' : `<div style="margin-top:10px;padding:10px;background:#f0fdf4;border:1px solid #bbf7d0"> <p style="margin:0;font-size:9pt;color:#16a34a">🎉 모든 시험을 통과했습니다! 훌륭합니다!</p> </div>`}
   </div>`; })()} ${(() => { /* 문제 풀이 데이터 추출 */ const problemData = []; let runningCorrect = 0, runningTotal = 0; (reportData.sessions || []).forEach(session => { (session.problemSets || []).forEach(ps => { if (ps.totalProblems && ps.totalProblems > 0) { const correct = ps.correctAnswers || 0; const total = ps.totalProblems; runningCorrect += correct; runningTotal += total; problemData.push({ date: session.date, textbook: ps.textbook || '교재', grade: ps.grade || '', semester: ps.semester || '', correct, total, percent: Math.round((correct / total) * 100), cumPercent: Math.round((runningCorrect / runningTotal) * 100), wrongCount: (ps.wrongProblems || []).length }); } }); }); if (problemData.length === 0) return ''; const totalCorrect = problemData.reduce((sum, p) => sum + p.correct, 0); const totalProblems = problemData.reduce((sum, p) => sum + p.total, 0); const avgPercent = Math.round((totalCorrect / totalProblems) * 100); const lowScoreProblems = problemData.filter(p => p.percent < 70); /* 텍스트 기반 막대 그래프 생성 (Word 호환) */ const graphData = problemData.slice(-10); const makeBar = (percent, color) => { const filled = Math.round(percent / 10); const bar = '█'.repeat(filled) + '░'.repeat(10 - filled); return `<span style="color:${color};font-family:monospace;font-size:9pt;">${bar}</span>`; }; const graphRows = graphData.map(p => { const barColor = p.percent >= 80 ? '#22c55e' : p.percent >= 60 ? '#eab308' : '#ef4444'; return `<tr>
       <td style="padding:4px;font-size:8pt;text-align:center;border:0.75pt solid #4b5563;">${p.date ? p.date.slice(5) : '-'}</td>
       <td style="padding:4px;font-size:8pt;border:0.75pt solid #4b5563;">${p.textbook}</td>
@@ -25759,7 +28175,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
     <div class="stat-item" style="margin-right:6px"><div class="stat-label">전체 평균</div><div class="stat-value">${performanceComparison.totalAvg ?? '-'}점</div></div>
     <div class="stat-item"><div class="stat-label">주간 변화</div><div class="stat-value ${performanceComparison.weekVsMonth >= 0 ? 'text-green' : 'text-red'}">${performanceComparison.weekVsMonth !== null ? (performanceComparison.weekVsMonth >= 0 ? '▲' : '▼') + Math.abs(performanceComparison.weekVsMonth) + '점' : '-'}</div></div>
   </div>
-</div>` : ''} ${(reportData.nextClassPrep || []).filter(p => p).length > 0 ? `<div class="card">
+</div>` : ''} ${false ? `<div class="card">
   <div class="section-header"><span class="section-title">📦 다음 수업 준비물</span><span class="section-badge">중요</span></div>
   <div class="orange-box">
     <ul style="margin:0;padding-left:20px">
@@ -25841,7 +28257,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
             {/* 선생님 필터 */}
             <div className="flex items-center gap-2 mb-4">
               <span className="text-sm text-gray-600">선생님 필터:</span>
-              <select 
+              <ChipSelect 
                 value={filterTeacher} 
                 onChange={(e) => setFilterTeacher(e.target.value)}
                 className="p-2 border rounded-lg text-sm"
@@ -25851,7 +28267,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 {teachers.map(t => (
                   <option key={t.id} value={t.name}>{t.name}</option>
                 ))}
-              </select>
+              </ChipSelect>
               <button onClick={loadAllReports} className="px-3 py-2 bg-blue-500 text-white rounded-lg text-sm hover:bg-blue-600">
                 🔄 새로고침
               </button>
@@ -25952,7 +28368,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">새 담당 선생님</label>
-                  <select 
+                  <ChipSelect 
                     value={targetTeacher} 
                     onChange={(e) => setTargetTeacher(e.target.value)}
                     className="w-full p-2 border rounded-lg"
@@ -25961,7 +28377,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     {teachers.map(t => (
                       <option key={t.id} value={t.name}>{t.name}</option>
                     ))}
-                  </select>
+                  </ChipSelect>
                 </div>
               </div>
               
@@ -26106,10 +28522,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   <option value="">학년</option>
                   {['초3','초4','초5','초6','중1','중2','중3','고1','고2','고3'].map(g => <option key={g} value={g}>{g}</option>)}
                 </select>
-                <select value={reportData.className} onChange={(e) => updateField('className', e.target.value)} className="p-2 border rounded-lg text-sm">
+                <ChipSelect value={reportData.className} onChange={(e) => updateField('className', e.target.value)} className="p-2 border rounded-lg text-sm">
                   <option value="">반</option>
                   {['중등몰입A','중등몰입B','중등몰입C','고등몰입A'].map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
+                </ChipSelect>
                 <input type="text" value={reportData.teacher} onChange={(e) => updateField('teacher', e.target.value)} className="p-2 border rounded-lg text-sm" placeholder="담당 선생님" />
                 <div className="relative">
                   <input type="date" value={reportData.reportDate} onChange={(e) => {
@@ -26126,7 +28542,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   <span className="absolute -top-1 left-2 text-xs text-gray-400 bg-white px-1">작성일</span>
                   {(reportData.sessions || []).length > 0 && (
                     <button type="button" onClick={() => {
-                      updateField('reportDate', new Date().toISOString().split('T')[0]);
+                      updateField('reportDate', kstDateStr());
                       updateField('_dateAutoSet', true);
                     }} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-blue-400 hover:text-blue-600" title="오늘 날짜로 자동 설정">
                       🔄
@@ -26264,7 +28680,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     className="p-2 border rounded-lg text-sm" 
                     placeholder="학교 학년" 
                   />
-                  <select 
+                  <ChipSelect 
                     value={reportData.schoolSemester || ''} 
                     onChange={(e) => updateField('schoolSemester', e.target.value)} 
                     className="p-2 border rounded-lg text-sm"
@@ -26272,7 +28688,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     <option value="">학기</option>
                     <option value="1학기">1학기</option>
                     <option value="2학기">2학기</option>
-                  </select>
+                  </ChipSelect>
                 </div>
                 
                 {/* 학교 성적 표시 */}
@@ -26346,6 +28762,24 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   </div>
                 </div>
                 <p className="text-xs text-green-600 mt-1.5">현재 기준: 틀린 문제 {reportData.passThreshold ?? 5}개 이하 → 통과 / {(reportData.passThreshold ?? 5) + 1}개 이상 → 재시험</p>
+                {/* 🆕 통과 미적용 — 시작일 이후 시험은 통과/재시험 판정을 하지 않아 몰입의 탑 층수에 영향을 주지 않는다 */}
+                <div className="mt-2 pt-2 border-t border-green-200 flex items-center gap-2 flex-wrap">
+                  <button type="button"
+                    onClick={() => updateField('passNotAppliedFrom', reportData.passNotAppliedFrom ? '' : kstDateStr())}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${reportData.passNotAppliedFrom ? 'bg-amber-500 text-white ring-2 ring-amber-300' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                    🚫 통과 미적용 {reportData.passNotAppliedFrom ? 'ON' : 'OFF'}
+                  </button>
+                  {reportData.passNotAppliedFrom ? (
+                    <>
+                      <input type="date" value={reportData.passNotAppliedFrom}
+                        onChange={(e) => updateField('passNotAppliedFrom', e.target.value || kstDateStr())}
+                        className="p-1.5 border-2 border-amber-300 rounded-lg text-xs bg-white" />
+                      <span className="text-xs text-amber-700">이 날짜부터의 시험은 통과·재시험 판정을 하지 않습니다 → 몰입의 탑 통과 보상·미통과 차감 없음</span>
+                    </>
+                  ) : (
+                    <span className="text-xs text-gray-500">켜면 그날 이후 시험은 통과 여부가 몰입의 탑에 반영되지 않습니다 (이전 시험은 그대로)</span>
+                  )}
+                </div>
               </div>
 
               {/* 학생 관리 연동 안내 */}
@@ -26406,7 +28840,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                       {isExamOnly ? (
                         <span className="px-2 py-1 rounded text-xs font-medium border bg-red-100 text-red-700 border-red-300">🧪 시험</span>
                       ) : (
-                        <select
+                        <ChipSelect
                           value={currentSession.sessionType || 'regular'}
                           onChange={(e) => updateSessionField('sessionType', e.target.value)}
                           className={`px-2 py-1 rounded text-xs font-medium border ${sessionTypeLabels[currentSession.sessionType || 'regular']?.bgColor || 'bg-blue-100'} ${sessionTypeLabels[currentSession.sessionType || 'regular']?.textColor || 'text-blue-700'} ${sessionTypeLabels[currentSession.sessionType || 'regular']?.borderColor || 'border-blue-300'}`}
@@ -26414,7 +28848,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           <option value="regular">정규 수업</option>
                           <option value="special">특강</option>
                           <option value="supplementary">보충 수업</option>
-                        </select>
+                        </ChipSelect>
                       )}
                     </div>
                     <button onClick={() => removeSession(reportData.currentSessionIndex)} className="text-red-400 hover:text-red-600"><Trash2 size={16} /></button>
@@ -26423,11 +28857,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                     <input type="date" value={currentSession.date} onChange={(e) => updateSessionField('date', e.target.value)} className="p-2 border rounded text-sm" />
                     {!isExamOnly && (
-                      <select value={currentSession.attendanceStatus} onChange={(e) => updateSessionField('attendanceStatus', e.target.value)} className="p-2 border rounded text-sm">
+                      <ChipSelect value={currentSession.attendanceStatus} onChange={(e) => updateSessionField('attendanceStatus', e.target.value)} className="p-2 border rounded text-sm">
                         <option value="present">✅ 출석</option>
                         <option value="late">⚠️ 지각</option>
                         <option value="absent">❌ 결석</option>
-                      </select>
+                      </ChipSelect>
                     )}
                   </div>
 
@@ -26661,7 +29095,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 className="w-14 p-1.5 border border-green-200 rounded text-xs text-center bg-white"
                                 placeholder="만점"
                               />
-                              <select
+                              <ChipSelect
                                 value={currentSession.sungchwidoPyeongGrade || ''}
                                 onChange={(e) => updateSessionField('sungchwidoPyeongGrade', e.target.value)}
                                 className="flex-1 min-w-28 p-1.5 border border-green-200 rounded text-xs bg-white"
@@ -26672,7 +29106,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 <option value="C">C — 보통</option>
                                 <option value="D">D — 기초</option>
                                 <option value="E">E — 기초 미달</option>
-                              </select>
+                              </ChipSelect>
                             </div>
                             {/* 자동 계산 */}
                             {currentSession.sungchwidoPyeongScore && currentSession.sungchwidoPyeongTotal && (
@@ -26731,7 +29165,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             ).map(g => <option key={g} value={g}>{g}</option>)}
                           </select>
                           {/* 학기 */}
-                          <select
+                          <ChipSelect
                             value={content.semester || ''}
                             onChange={(e) => updateLessonContent(idx, 'semester', e.target.value)}
                             className="w-16 p-1.5 border rounded text-xs"
@@ -26739,7 +29173,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             <option value="">학기</option>
                             <option value="1학기">1학기</option>
                             <option value="2학기">2학기</option>
-                          </select>
+                          </ChipSelect>
                           <FastField
                             type="text"
                             value={content.pages || ''}
@@ -26767,51 +29201,58 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     ))}
                   </div>
 
-                  {/* 학습 평가 */}
-                  <div style={isExamOnly ? {display:'none'} : {}} className="space-y-2">
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                      <ScoreSelector label="이해도" field="understanding" value={currentSession.understanding} onChange={(v) => updateSessionField('understanding', v)} icon={Target} />
-                      <ScoreSelector label="참여도" field="participation" value={currentSession.participation} onChange={(v) => updateSessionField('participation', v)} icon={Award} />
-                      <ScoreSelector label="태도" field="attitude" value={currentSession.attitude} onChange={(v) => updateSessionField('attitude', v)} icon={Star} />
-                      <ScoreSelector label="집중력" field="concentration" value={currentSession.concentration || 3} onChange={(v) => updateSessionField('concentration', v)} icon={Eye} />
-                    </div>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                      <ScoreSelector label="문제해결력" field="problemSolving" value={currentSession.problemSolving || 3} onChange={(v) => updateSessionField('problemSolving', v)} icon={Zap} />
-                      <ScoreSelector label="질문 적극성" field="questioning" value={currentSession.questioning || 3} onChange={(v) => updateSessionField('questioning', v)} icon={MessageSquare} />
-                      <ScoreSelector label="자기주도성" field="selfDirected" value={currentSession.selfDirected || 3} onChange={(v) => updateSessionField('selfDirected', v)} icon={User} />
-                      <ScoreSelector label="끈기" field="persistence" value={currentSession.persistence || 3} onChange={(v) => updateSessionField('persistence', v)} icon={Flame} />
-                    </div>
-                  </div>
-                  
-                  {/* 과제 */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <Calendar size={14} className="text-blue-600" />
-                        <span className="text-xs font-medium text-gray-700">과제</span>
-                        <label className="flex items-center gap-1 text-xs">
-                          <input type="checkbox" checked={currentSession.hasHomework !== false} onChange={(e) => {
-                            updateSessionField('hasHomework', e.target.checked);
-                            if (!e.target.checked) updateSessionField('homework', 0);
-                          }} className="rounded" />
-                          과제 있음
-                        </label>
-                      </div>
-                      {currentSession.hasHomework !== false && (
-                        <>
-                          <div className="flex gap-1">
-                            {[1,2,3,4,5].map(score => (
-                              <button key={score} onClick={() => updateSessionField('homework', score)}
-                                className={`w-8 h-8 rounded-lg font-bold text-xs transition-all ${currentSession.homework === score ? 'text-white shadow-lg scale-105' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                                style={currentSession.homework === score ? { backgroundColor: getScoreColor(score) } : {}}>
-                                {score}
-                              </button>
-                            ))}
-                          </div>
-                          <p className="text-xs text-gray-400 mt-1">{scoreDescriptions.homework[currentSession.homework]}</p>
-                        </>
-                      )}
-                    </div>
+                  {/* 🧾 학습 평가 — 수업체크 기록에서 자동 산출 (2026-09-25: 수동 1~5 입력 삭제) */}
+                  <div style={isExamOnly ? {display:'none'} : {}}>
+                    <LessonCheckEval
+                      studentId={(students || []).find(s => s.name === (reportData.studentName || '').trim())?.id}
+                      date={currentSession.date}
+                      session={currentSession}
+                      readOnly={isReadOnly}
+                      teacherName={loggedInTeacher?.name || ''}
+                      onApply={(patch) => setReportData(prev => {
+                        const ns = [...prev.sessions];
+                        ns[prev.currentSessionIndex] = { ...ns[prev.currentSessionIndex], ...patch };
+                        return { ...prev, sessions: ns };
+                      })}
+                      onSyncRows={(rowsLive) => setReportData(prev => {
+                        // 📖🧪 수업체크 기록 → 같은 날짜의 모든 회차 (학습 내용·과제·시험, 항목별 병합 — src/lessonContentSync.js)
+                        const byDate = new Map(rowsLive.map(r => [String(r.date), r]));
+                        let changed = false;
+                        const idsOf = (x) => [...(x?.assignments || []), ...(x?.lessonContents || [])].map(c => c?.lcId).filter(Boolean);
+                        const allSess = prev.sessions || [];
+                        const ns = allSess.map((sess, idx) => {
+                          const r = sess?.date ? byDate.get(String(sess.date)) : null;
+                          if (!r) return sess;
+                          const elsewhere = new Set(allSess.flatMap((x, k) => (k === idx ? [] : idsOf(x))));
+                          const next = applyLcRow(sess, r, elsewhere);
+                          if (next !== sess) changed = true;
+                          return next;
+                        });
+                        // 🆕 그 날짜 회차가 없으면 만든다 — 수업체크에 수업 내용·숙제·시험이 적혀 있는데 보고서에 회차가 없으면
+                        //    '연동이 안 된다'고 보였다 (2026-10-10). 출석한 날 + 적힌 내용이 있을 때만, 다음 회차 번호로 뒤에 붙인다.
+                        const have = new Set(ns.map(x => String(x?.date || '')));
+                        // 마지막 회차보다 '뒤 날짜'만 만든다 — 지난 날짜 회차를 뒤에 붙이면 회차 순서가 뒤섞인다 (2026-10-12 강보경 83회차=10/02 가 82회차=10/08 뒤에 생김)
+                        // 🧪 수업 없는 날 '시험 결과만 입력'한 기록(testOnly)도 시험이 있으면 회차를 만든다 (2026-10-22)
+                        const toAdd = rowsLive.filter(r => ((r?.record?.attendance?.status && r.record.attendance.status !== 'absent') || (r?.record?.testOnly && Object.keys(r.summary?.scoreSummary || {}).length)) && !have.has(String(r.date)))
+                          .filter(r => { const l = lcLists(r.record); return l.lessons.length || l.homeworks.length || Object.keys(r.summary?.scoreSummary || {}).length; })
+                          .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+                        if (toAdd.length) {
+                          // 날짜 순서에 맞는 자리에 끼워 넣고, 그 뒤 회차 번호를 +1 (2026-10-19: 지난 날짜도 만들되 순서가 뒤섞이지 않게)
+                          toAdd.forEach(r => {
+                            let pos = ns.findIndex(x => x?.date && String(x.date) > String(r.date)); if (pos < 0) pos = ns.length;
+                            const prevNum = pos > 0 ? Number(ns[pos - 1]?.sessionNumber) || 0 : 0;
+                            const elsewhereAll = new Set(ns.flatMap(x => idsOf(x)));
+                            const sess = applyLcRow({ ...createNewSession(prevNum + 1, 'regular'), date: String(r.date), lessonContents: [], assignments: [], fromLessonCheck: true }, r, elsewhereAll);
+                            if (!idsOf(sess).length && !(sess.tests || []).length) return; // 전부 다른 회차 것이면 회차를 만들지 않는다
+                            for (let i = pos; i < ns.length; i++) if (ns[i] && Number.isFinite(Number(ns[i].sessionNumber))) ns[i] = { ...ns[i], sessionNumber: Number(ns[i].sessionNumber) + 1 };
+                            ns.splice(pos, 0, sess);
+                          });
+                          changed = true;
+                        }
+                        return changed ? { ...prev, sessions: ns } : prev;
+                      })} />
+                    <NextPlanEditor value={currentSession.nextPlan} readOnly={isReadOnly}
+                      onChange={(v) => setReportData(prev => { const ns = [...prev.sessions]; ns[prev.currentSessionIndex] = { ...ns[prev.currentSessionIndex], nextPlan: v }; return { ...prev, sessions: ns }; })} />
                   </div>
 
                   {/* 문제 풀이 */}
@@ -26852,11 +29293,11 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             <option value="">학년</option>
                             {['초3','초4','초5','초6','중1','중2','중3','고1','고2','고3'].map(g => <option key={g} value={g}>{g}</option>)}
                           </FastSelect>
-                          <FastSelect value={ps.semester} onCommit={(v) => updateProblemSet(ps.id, 'semester', v)} className="p-1 border rounded text-xs w-16">
+                          <ChipSelect value={ps.semester} onCommit={(v) => updateProblemSet(ps.id, 'semester', v)} className="p-1 border rounded text-xs w-16">
                             <option value="">학기</option>
                             <option value="1학기">1학기</option>
                             <option value="2학기">2학기</option>
-                          </FastSelect>
+                          </ChipSelect>
                           <FastField type="number" value={ps.totalProblems} onCommit={(v) => updateProblemSet(ps.id, 'totalProblems', parseInt(v) || 0)}
                             className="w-14 p-1 border rounded text-xs" placeholder="문제" />
                           <FastField type="number" value={ps.correctAnswers} onCommit={(v) => updateProblemSet(ps.id, 'correctAnswers', parseInt(v) || 0)}
@@ -26921,7 +29362,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       </button>
                                     </div>
                                     {/* 2행: 오답유형 선택 (전체 폭) — 교재/테스트 오답 체크리스트 문서 기준 8유형 */}
-                                    <FastSelect
+                                    <ChipSelect
                                       value={wp.errorType || ''}
                                       onCommit={(v) => updateWrongProblem(ps.id, wpIdx, { errorType: v, customErrorType: (v === '기타' || v === 'other') ? (wp.customErrorType || '') : '' })}
                                       className={`w-full p-1 border rounded text-xs ${wp.errorType ? 'bg-red-100 text-red-700' : ''}`}
@@ -26935,7 +29376,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       <option value="시간">⏰ 시간 부족</option>
                                       <option value="단위">📏 단위 (변환·표기)</option>
                                       <option value="기타">📌 기타 (직접 입력)</option>
-                                    </FastSelect>
+                                    </ChipSelect>
                                     {(wp.errorType === '기타' || wp.errorType === 'other') && (
                                       <FastField
                                         type="text"
@@ -27047,7 +29488,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 : ['초3','초4','초5','초6','중1','중2','중3','고1','고2','고3']
                               ).map(g => <option key={g} value={g}>{g}</option>)}
                             </select>
-                            <select
+                            <ChipSelect
                               value={assignment.semester || ''}
                               onChange={(e) => updateAssignment(assignment.id, 'semester', e.target.value)}
                               className="p-1.5 border rounded text-xs"
@@ -27055,7 +29496,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               <option value="">학기</option>
                               <option value="1학기">1학기</option>
                               <option value="2학기">2학기</option>
-                            </select>
+                            </ChipSelect>
                           </div>
                           <div className="flex gap-1 items-center">
                             <FastField
@@ -27072,12 +29513,14 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               className="p-1.5 border rounded text-xs w-32"
                               title="과제 마감일"
                             />
-                            <select
+                            <ChipSelect
+                              key={`st-${assignment.id}-${chipRev}`}
                               value={assignment.completed === true ? 'completed' : assignment.completed === false ? 'incomplete' : (assignment.completed || 'incomplete')}
-                              onChange={(e) => updateAssignment(assignment.id, 'completed', e.target.value)}
+                              onChange={(e) => changeAssignmentStatus(assignment, e.target.value)}
                               className={`px-1.5 py-1.5 rounded text-xs font-medium border ${
                                 (assignment.completed === true || assignment.completed === 'completed') ? 'bg-green-100 text-green-700 border-green-300' :
                                 assignment.completed === 'partial' ? 'bg-yellow-100 text-yellow-700 border-yellow-300' :
+                                assignment.completed === 'some' ? 'bg-amber-100 text-amber-700 border-amber-300' :
                                 assignment.completed === 'no-textbook' ? 'bg-orange-100 text-orange-700 border-orange-300' :
                                 assignment.completed === 'absent' ? 'bg-red-100 text-red-700 border-red-300' :
                                 'bg-gray-100 text-gray-500 border-gray-200'
@@ -27085,10 +29528,17 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             >
                               <option value="completed">✅ 완료</option>
                               <option value="partial">⚠️ 약간 미완료</option>
+                              <option value="some">🔶 일부 미완료</option>
                               <option value="incomplete">❌ 미완료</option>
                               <option value="no-textbook">📕 교재 미지참</option>
                               <option value="absent">🚫 과제 미지참</option>
-                            </select>
+                            </ChipSelect>
+                            <button type="button" disabled={isReadOnly || exemptBusy === assignment.id}
+                              onClick={() => toggleAssignmentExempt(assignment)}
+                              title="숙제 면제권으로 이 과제를 면제합니다 (같은 회차 과제는 몇 개를 면제해도 1장)"
+                              className={`px-2 py-1.5 rounded-md border text-xs whitespace-nowrap ${assignment.completed === 'exempt' ? 'bg-purple-600 border-purple-600 text-white font-semibold' : 'bg-white border-purple-300 text-purple-700'} ${exemptBusy === assignment.id ? 'opacity-50' : ''}`}>
+                              {assignment.completed === 'exempt' ? '✓ 🎫 면제' : '🎫 면제권'}
+                            </button>
                             <button onClick={() => removeAssignment(assignment.id)} className="text-red-400 hover:text-red-600 p-1">
                               <Trash2 size={14} />
                             </button>
@@ -27138,7 +29588,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           className="w-12 p-1 border rounded text-xs text-center"
                                           placeholder="3번"
                                         />
-                                        <FastSelect
+                                        <ChipSelect
                                           value={wp.errorType || ''}
                                           onCommit={(v) => updateAssignmentWrongProblem(assignment.id, wpIdx, { errorType: v, customErrorType: v === '기타' ? (wp.customErrorType || '') : '' })}
                                           className={`flex-1 p-1 border rounded text-xs ${wp.errorType ? 'bg-red-100' : ''}`}
@@ -27152,7 +29602,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           <option value="시간">⏰ 시간</option>
                                           <option value="단위">📏 단위</option>
                                           <option value="기타">📌 기타</option>
-                                        </FastSelect>
+                                        </ChipSelect>
                                         <button
                                           onClick={() => {
                                             const newList = (assignment.wrongProblemsList || []).filter((_, i) => i !== wpIdx);
@@ -27222,17 +29672,18 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           </button>
                         </div>
                         <div className="space-y-2 mb-2">
-                          <select value={currentSession.testType} onChange={(e) => updateSessionField('testType', e.target.value)} className="w-full p-2 border rounded text-xs">
+                          <ChipSelect value={currentSession.testType} onChange={(e) => updateSessionField('testType', e.target.value)} className="w-full p-2 border rounded text-xs">
                             <option value="">시험 선택</option>
                             <option value="일일테스트">📝 일일테스트</option>
                             <option value="주간테스트">📝 주간테스트</option>
                             <option value="정기고사">📋 정기고사</option>
                             <option value="성취도평가">📊 성취도평가</option>
+                            <option value="월말테스트">📅 월말테스트</option>
                             <option value="체킹누적테스트">📝 체킹누적테스트</option>
                             <option value="일요모의고사">📋 일요모의고사</option>
                             <option value="종합 개념 테스트">🧠 종합 개념 테스트</option>
                             <option value="기타">✏️ 기타</option>
-                          </select>
+                          </ChipSelect>
                           <div className="flex items-center gap-2 w-full min-w-0">
                             <FastField type="number" value={currentSession.testScore} onCommit={(v) => updateSessionField('testScore', v)} className="flex-1 min-w-0 p-2 border rounded text-xs text-center" placeholder="점수" readOnly={currentSession.testAnswers?.length > 0} />
                             <span className="text-gray-500 text-xs shrink-0">/</span>
@@ -27277,26 +29728,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           </div>
                           {currentSession.testAnswers?.length > 0 && (
                             <>
-                              <div className="flex flex-wrap gap-1 mb-2">
-                                {currentSession.testAnswers.map((answer, idx) => {
-                                  const errorType = (currentSession.testErrorTypes || [])[idx];
-                                  const errorInfo = errorTypes.find(e => e.value === errorType);
-                                  return (
-                                    <div key={idx} className="relative">
-                                      <button 
-                                        onClick={() => toggleTestAnswer(idx)} 
-                                        className={`w-7 h-7 rounded text-xs font-bold ${answer === true ? 'bg-green-500 text-white' : answer === false ? 'bg-red-500 text-white' : 'bg-gray-200 text-gray-600'}`}
-                                        title={answer === false && errorInfo ? `${errorInfo.icon} ${errorInfo.label}` : ''}
-                                      >
-                                        {idx + 1}
-                                      </button>
-                                      {answer === false && errorInfo && (
-                                        <span className="absolute -top-1 -right-1 text-xs">{errorInfo.icon}</span>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                              {/* ⚡ 분리된 채점판 그리드 — 다른 칸을 입력해도 여기는 다시 그리지 않는다 */}
+                              <TestAnswerGrid
+                                answers={currentSession.testAnswers}
+                                errTypes={currentSession.testErrorTypes}
+                                onToggle={stableToggleTestAnswer}
+                              />
                               <div className="text-xs text-gray-600 flex items-center flex-wrap gap-2">
                                 <span>✅ {currentSession.testAnswers.filter(a => a === true).length}</span>
                                 <span>❌ {currentSession.testAnswers.filter(a => a === false).length}</span>
@@ -27326,31 +29763,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       </span>
                                     ))}
                                   </div>
-                                  <div className="space-y-1">
-                                    {currentSession.testAnswers.map((answer, idx) => {
-                                      if (answer !== false) return null;
-                                      const currentErrorType = (currentSession.testErrorTypes || [])[idx] || '';
-                                      const errorInfo = errorTypes.find(e => e.value === currentErrorType);
-                                      return (
-                                        <div key={idx} className="flex items-center gap-2 bg-white p-1.5 rounded border">
-                                          <span className="w-6 h-6 flex items-center justify-center bg-red-500 text-white rounded text-xs font-bold">{idx + 1}</span>
-                                          <select
-                                            value={currentErrorType}
-                                            onChange={(e) => updateTestErrorType(idx, e.target.value)}
-                                            className={`flex-1 p-1 text-xs border rounded ${errorInfo ? errorInfo.color : 'bg-white'}`}
-                                          >
-                                            <option value="">-- 오답 유형 선택 --</option>
-                                            {errorTypes.map(et => (
-                                              <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
-                                            ))}
-                                          </select>
-                                          {errorInfo && (
-                                            <span className="text-lg">{errorInfo.icon}</span>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
+                                  {/* ⚡ 분리된 오답유형 줄 — 일반 select → FastSelect (선택 즉시 반응) */}
+                                  <TestErrorTypeRows
+                                    answers={currentSession.testAnswers}
+                                    errTypes={currentSession.testErrorTypes}
+                                    onChange={stableUpdateTestErrorType}
+                                  />
                                   
                                   {/* 오답 유형 통계 */}
                                   {currentSession.testErrorTypes?.some(e => e) && (
@@ -27373,7 +29791,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               )}
                               
                               {/* 통과/재시험 판정 (기타 시험 제외) */}
-                              {currentSession.testType !== '기타' && currentSession.testAnswers.filter(a => a !== null && a !== undefined).length > 0 && (
+                              {currentSession.testType !== '기타' && !isPassNotApplied(reportData, currentSession.date) && currentSession.testAnswers.filter(a => a !== null && a !== undefined).length > 0 && (
                                 <div className="mt-2">
                                   <span className={`px-2 py-0.5 rounded font-bold text-xs ${ currentSession.testAnswers.filter(a => a === false).length <= (reportData.passThreshold ?? 5) ? 'bg-green-100 text-green-700 border border-green-300' : 'bg-red-100 text-red-700 border border-red-300' }`}>
                                     {currentSession.testAnswers.filter(a => a === false).length <= (reportData.passThreshold ?? 5) ? '✅ 단원 통과' : '🔄 재시험 필요'}
@@ -27402,7 +29820,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           </button>
                         </div>
                         <div style={{display:"flex", flexDirection:"column", gap:"8px", marginBottom:"8px", width:"100%", boxSizing:"border-box", overflow:"hidden"}}>
-                          <select value={test.testType || ''} onChange={(e) => {
+                          <ChipSelect value={test.testType || ''} onChange={(e) => {
                             const newType = e.target.value;
                             updateTestField(testIndex, 'testType', newType);
                             // 종합 개념 테스트는 백지테스트(서술형 전용) — 객관식 수는 0, 서술형 기본 1로 초기화
@@ -27410,17 +29828,23 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               updateTestField(testIndex, 'testQuestionCount', 0);
                               if (!test.essayQuestionCount) updateTestField(testIndex, 'essayQuestionCount', 1);
                             }
+                            // 📅 월말테스트 — 객관식 25문제(4점,=100) + 서술형 5문제(10점,=50) → 100점 만점 환산
+                            else if (newType === '월말테스트') {
+                              updateTestField(testIndex, 'testQuestionCount', 25);
+                              updateTestField(testIndex, 'essayQuestionCount', 5);
+                            }
                           }} className="w-full p-2 border rounded text-xs">
                             <option value="">시험 선택</option>
                             <option value="일일테스트">📝 일일테스트</option>
                             <option value="주간테스트">📝 주간테스트</option>
                             <option value="정기고사">📋 정기고사</option>
                             <option value="성취도평가">📊 성취도평가</option>
+                            <option value="월말테스트">📅 월말테스트</option>
                             <option value="체킹누적테스트">📝 체킹누적테스트</option>
                             <option value="일요모의고사">📋 일요모의고사</option>
                             <option value="종합 개념 테스트">🧠 종합 개념 테스트</option>
                             <option value="기타">✏️ 기타</option>
-                          </select>
+                          </ChipSelect>
                           {/* 체킹누적테스트: A/B/C/D 난이도 (채점판 위에 표시) */}
                           {test.testType === '체킹누적테스트' && (
                             <div className="flex items-center gap-2">
@@ -27664,7 +30088,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                         <p className="flex-1 text-[10.5px] text-gray-700 leading-snug pt-0.5">{c.title}</p>
                                                         <div className="flex items-center gap-1 flex-shrink-0">
                                                           {/* 소수점 1자리까지 입력 가능한 점수 필드 (0~10, 0.1 단위) */}
-                                                          <input
+                                                          <FastField
                                                             type="number"
                                                             min="0"
                                                             max="10"
@@ -27672,9 +30096,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                             value={typeof score === 'number' ? score : ''}
                                                             placeholder="-"
                                                             title="점수 (0~10, 소수점 1자리까지 가능 — 비우면 미채점)"
-                                                            onChange={(e) => {
-                                                              const raw = e.target.value;
-                                                              if (raw === '') { setGrade(u.roman, c.n, undefined); return; }
+                                                            onCommit={(raw) => {
+                                                              if (raw === '' || raw == null) { setGrade(u.roman, c.n, undefined); return; }
                                                               let num = parseFloat(raw);
                                                               if (isNaN(num)) return;
                                                               num = Math.max(0, Math.min(10, Math.round(num * 10) / 10));
@@ -27699,9 +30122,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                           )}
                                                         </div>
                                                       </div>
-                                                      <input type="text"
+                                                      <FastField type="text"
                                                         value={(noteMap[u.roman] || {})[c.n] || ''}
-                                                        onChange={(e) => setNote(u.roman, c.n, e.target.value)}
+                                                        onCommit={(v) => setNote(u.roman, c.n, v)}
                                                         className="w-full mt-1 p-1 border border-indigo-100 rounded text-[10px] bg-white"
                                                         placeholder="채점 메모 (선택)" />
                                                     </div>
@@ -27729,13 +30152,13 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                   <div className="space-y-1.5">
                                     {concepts.map((c, ci) => (
                                       <div key={ci} className="flex gap-1.5 items-center bg-white p-1.5 rounded border border-indigo-100">
-                                        <input type="text" value={c.unit || ''} onChange={(e) => updateConcept(ci, { unit: e.target.value })} placeholder="단원명" className="flex-1 min-w-0 p-1.5 border rounded text-xs" />
-                                        <select value={c.level || 'partial'} onChange={(e) => updateConcept(ci, { level: e.target.value })} className="p-1.5 border rounded text-xs">
+                                        <FastField type="text" value={c.unit || ''} onCommit={(v) => updateConcept(ci, { unit: v })} placeholder="단원명" className="flex-1 min-w-0 p-1.5 border rounded text-xs" />
+                                        <ChipSelect value={c.level || 'partial'} onCommit={(v) => updateConcept(ci, { level: v })} className="p-1.5 border rounded text-xs">
                                           <option value="full">✅ 완전 이해</option>
                                           <option value="partial">🔶 부분 이해</option>
                                           <option value="relearn">❌ 재학습 필요</option>
-                                        </select>
-                                        <input type="text" value={c.note || ''} onChange={(e) => updateConcept(ci, { note: e.target.value })} placeholder="메모(선택)" className="flex-1 min-w-0 p-1.5 border rounded text-xs" />
+                                        </ChipSelect>
+                                        <FastField type="text" value={c.note || ''} onCommit={(v) => updateConcept(ci, { note: v })} placeholder="메모(선택)" className="flex-1 min-w-0 p-1.5 border rounded text-xs" />
                                         <button type="button" onClick={() => removeConcept(ci)} className="p-1 text-red-400 hover:text-red-600" title="삭제"><Trash2 size={12} /></button>
                                       </div>
                                     ))}
@@ -27746,7 +30169,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               {/* ② 취약 단원 분석 */}
                               <div>
                                 <label className="text-[10px] text-indigo-700 font-bold block mb-1">② 취약 단원 분석 — 막히는 지점과 원인</label>
-                                <textarea value={dx.weakUnitsAnalysis || ''} onChange={(e) => updateDx({ weakUnitsAnalysis: e.target.value })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 함수의 그래프 해석에서 막힘. 원인: 변수와 좌표 대응 개념이 흔들림." />
+                                <FastField as="textarea" value={dx.weakUnitsAnalysis || ''} onCommit={(v) => updateDx({ weakUnitsAnalysis: v })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 함수의 그래프 해석에서 막힘. 원인: 변수와 좌표 대응 개념이 흔들림." />
                               </div>
 
                               {/* ③ 학습 태도 평가 — 정리력·논리력·집중도 (5점) */}
@@ -27771,25 +30194,25 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                     </div>
                                   ))}
                                 </div>
-                                <textarea value={dx.attitudeNote || ''} onChange={(e) => updateDx({ attitudeNote: e.target.value })} rows={1} className="w-full mt-1.5 p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="태도 관찰 메모 (선택)" />
+                                <FastField as="textarea" value={dx.attitudeNote || ''} onCommit={(v) => updateDx({ attitudeNote: v })} rows={1} className="w-full mt-1.5 p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="태도 관찰 메모 (선택)" />
                               </div>
 
                               {/* ④ 맞춤 후속 학습 계획 */}
                               <div>
                                 <label className="text-[10px] text-indigo-700 font-bold block mb-1">④ 맞춤 후속 학습 계획 — 다음 단원 방향과 보강 과제</label>
-                                <textarea value={dx.followUpPlan || ''} onChange={(e) => updateDx({ followUpPlan: e.target.value })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 다음 2주간 일차함수 그래프 단원 재학습. 쎈 88~92p 재풀이 + 오답노트 5문제 작성." />
+                                <FastField as="textarea" value={dx.followUpPlan || ''} onCommit={(v) => updateDx({ followUpPlan: v })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 다음 2주간 일차함수 그래프 단원 재학습. 쎈 88~92p 재풀이 + 오답노트 5문제 작성." />
                               </div>
 
                               {/* ⑤ 학부모 상담 자료 */}
                               <div>
                                 <label className="text-[10px] text-indigo-700 font-bold block mb-1">⑤ 학부모 상담 자료 — 1:1 면담 시 함께 보실 내용</label>
-                                <textarea value={dx.parentConsult || ''} onChange={(e) => updateDx({ parentConsult: e.target.value })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 개념 정리력은 향상 중. 단, 풀이 과정을 끝까지 적는 습관이 필요. 가정에서도 '풀이 끝까지 적기' 격려 부탁드립니다." />
+                                <FastField as="textarea" value={dx.parentConsult || ''} onCommit={(v) => updateDx({ parentConsult: v })} rows={2} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="예: 개념 정리력은 향상 중. 단, 풀이 과정을 끝까지 적는 습관이 필요. 가정에서도 '풀이 끝까지 적기' 격려 부탁드립니다." />
                               </div>
 
                               {/* 종합 코멘트 (선택) */}
                               <div>
                                 <label className="text-[10px] text-indigo-700 font-bold block mb-1">💬 종합 코멘트 (선택)</label>
-                                <textarea value={dx.overallComment || ''} onChange={(e) => updateDx({ overallComment: e.target.value })} rows={1} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="리포트 최상단 요약 한 줄 (선택)" />
+                                <FastField as="textarea" value={dx.overallComment || ''} onCommit={(v) => updateDx({ overallComment: v })} rows={1} className="w-full p-2 border border-indigo-200 rounded text-xs bg-white resize-y" placeholder="리포트 최상단 요약 한 줄 (선택)" />
                               </div>
                             </div>
                           );
@@ -27800,29 +30223,29 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           <div className="mb-3 p-3 bg-red-50 rounded-lg border border-red-200">
                             <p className="text-xs font-bold text-red-700 mb-2">📋 정기고사 결과 입력</p>
                             {/* 시험명 (과목/학기) */}
-                            <input
+                            <FastField
                               type="text"
                               value={test.customTestName || ''}
-                              onChange={(e) => updateTestField(testIndex, 'customTestName', e.target.value)}
+                              onCommit={(v) => updateTestField(testIndex, 'customTestName', v)}
                               className="w-full p-2 border border-red-200 rounded text-xs mb-2 bg-white"
                               placeholder="시험명 (예: 1학기 중간고사, 2학기 기말고사)"
                             />
                             {/* 점수 입력 */}
                             <div className="flex items-center gap-2 mb-2">
                               <label className="text-xs text-red-600 font-medium whitespace-nowrap w-10">점수</label>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testScore || ''}
-                                onChange={(e) => updateTestField(testIndex, 'testScore', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testScore', v)}
                                 className="flex-1 p-2 border border-red-200 rounded text-sm text-center font-bold bg-white"
                                 placeholder="취득 점수"
                                 min="0"
                               />
                               <span className="text-gray-400 text-xs">/</span>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testTotal || '100'}
-                                onChange={(e) => updateTestField(testIndex, 'testTotal', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testTotal', v)}
                                 className="w-16 p-2 border border-red-200 rounded text-sm text-center bg-white"
                                 placeholder="만점"
                                 min="0"
@@ -27832,19 +30255,19 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             {/* 등수 입력 */}
                             <div className="flex items-center gap-2 mb-2">
                               <label className="text-xs text-red-600 font-medium whitespace-nowrap w-10">등수</label>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testRank || ''}
-                                onChange={(e) => updateTestField(testIndex, 'testRank', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testRank', v)}
                                 className="flex-1 p-2 border border-red-200 rounded text-sm text-center font-bold bg-white"
                                 placeholder="내 등수"
                                 min="1"
                               />
                               <span className="text-gray-400 text-xs">/</span>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testRankTotal || ''}
-                                onChange={(e) => updateTestField(testIndex, 'testRankTotal', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testRankTotal', v)}
                                 className="w-16 p-2 border border-red-200 rounded text-sm text-center bg-white"
                                 placeholder="전체"
                                 min="1"
@@ -27871,29 +30294,29 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           <div className="mb-3 p-3 bg-green-50 rounded-lg border border-green-200">
                             <p className="text-xs font-bold text-green-700 mb-2">📊 성취도평가 결과 입력</p>
                             {/* 시험명 */}
-                            <input
+                            <FastField
                               type="text"
                               value={test.customTestName || ''}
-                              onChange={(e) => updateTestField(testIndex, 'customTestName', e.target.value)}
+                              onCommit={(v) => updateTestField(testIndex, 'customTestName', v)}
                               className="w-full p-2 border border-green-200 rounded text-xs mb-2 bg-white"
                               placeholder="평가명 (예: 1학기 성취도평가, 9월 성취도)"
                             />
                             {/* 점수 입력 */}
                             <div className="flex items-center gap-2 mb-2">
                               <label className="text-xs text-green-600 font-medium whitespace-nowrap w-10">점수</label>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testScore || ''}
-                                onChange={(e) => updateTestField(testIndex, 'testScore', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testScore', v)}
                                 className="flex-1 p-2 border border-green-200 rounded text-sm text-center font-bold bg-white"
                                 placeholder="취득 점수"
                                 min="0"
                               />
                               <span className="text-gray-400 text-xs">/</span>
-                              <input
+                              <FastField
                                 type="number"
                                 value={test.testTotal || '100'}
-                                onChange={(e) => updateTestField(testIndex, 'testTotal', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'testTotal', v)}
                                 className="w-16 p-2 border border-green-200 rounded text-sm text-center bg-white"
                                 placeholder="만점"
                                 min="0"
@@ -27903,9 +30326,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                             {/* 성취 등급 (선택) */}
                             <div className="flex items-center gap-2 mb-2">
                               <label className="text-xs text-green-600 font-medium whitespace-nowrap w-10">등급</label>
-                              <select
+                              <ChipSelect
                                 value={test.achievementGrade || ''}
-                                onChange={(e) => updateTestField(testIndex, 'achievementGrade', e.target.value)}
+                                onCommit={(v) => updateTestField(testIndex, 'achievementGrade', v)}
                                 className="flex-1 p-2 border border-green-200 rounded text-xs bg-white"
                               >
                                 <option value="">등급 선택 (선택)</option>
@@ -27914,7 +30337,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 <option value="C">C (보통)</option>
                                 <option value="D">D (기초)</option>
                                 <option value="E">E (기초 미달)</option>
-                              </select>
+                              </ChipSelect>
                             </div>
                             {/* 점수 입력 시 자동 퍼센트 표시 */}
                             {test.testScore && test.testTotal && (
@@ -28033,10 +30456,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 {test.testType !== '종합 개념 테스트' && (
                                 <div style={{display:'flex', alignItems:'center', gap:'8px', background:'#eff6ff', padding:'8px 10px', borderRadius:'8px', border:'1px solid #93c5fd', boxSizing:'border-box'}}>
                                   <span style={{fontSize:'13px', color:'#1d4ed8', fontWeight:600, flexShrink:0, width:'44px'}}>객관식</span>
-                                  <input
+                                  <FastField
                                     type="number"
                                     value={test.testQuestionCount ?? 10}
-                                    onChange={(e) => updateTestField(testIndex, 'testQuestionCount', Math.max(0, parseInt(e.target.value) || 0))}
+                                    onCommit={(v) => updateTestField(testIndex, 'testQuestionCount', Math.max(0, parseInt(v) || 0))}
                                     style={{flex:1, minWidth:0, padding:'7px', border:'1px solid #93c5fd', borderRadius:'6px', fontSize:'18px', textAlign:'center', background:'white', fontWeight:700}}
                                     min="0" max="100"
                                   />
@@ -28046,10 +30469,10 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 {/* 서술형 */}
                                 <div style={{display:'flex', alignItems:'center', gap:'8px', background:'#faf5ff', padding:'8px 10px', borderRadius:'8px', border:'1px solid #c4b5fd', boxSizing:'border-box'}}>
                                   <span style={{fontSize:'13px', color:'#7e22ce', fontWeight:600, flexShrink:0, width:'44px'}}>서술형</span>
-                                  <input
+                                  <FastField
                                     type="number"
                                     value={test.essayQuestionCount ?? (test.testType === '종합 개념 테스트' ? 1 : 0)}
-                                    onChange={(e) => updateTestField(testIndex, 'essayQuestionCount', Math.max(0, parseInt(e.target.value) || 0))}
+                                    onCommit={(v) => updateTestField(testIndex, 'essayQuestionCount', Math.max(0, parseInt(v) || 0))}
                                     style={{flex:1, minWidth:0, padding:'7px', border:'1px solid #c4b5fd', borderRadius:'6px', fontSize:'18px', textAlign:'center', background:'white', fontWeight:700}}
                                     min="0" max="30"
                                   />
@@ -28088,8 +30511,30 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                   return s;
                                 }, 0);
                                 const pct = totalPoints > 0 ? Math.round(earnedPoints / totalPoints * 100) : (test.testTotal > 0 ? Math.round(parseInt(test.testScore || 0) / parseInt(test.testTotal) * 100) : null);
+                                // 📅 월말테스트: 요약 점수를 100점 만점으로 환산 표시 (원점수 150 → 100)
+                                const isMonthlyTest = test.testType === '월말테스트';
+                                const dispScore = isMonthlyTest && totalPoints > 0 ? Math.round(earnedPoints / totalPoints * 1000) / 10 : earnedPoints;
+                                const dispTotal = isMonthlyTest && totalPoints > 0 ? 100 : totalPoints;
                                 return (
                                   <div style={{padding:"8px", display:"flex", flexDirection:"column", gap:"12px", width:"100%", boxSizing:"border-box", overflow:"hidden"}}>
+
+                                    {/* ── 배점 방식 안내: 균등(자동) / 수동 ── */}
+                                    {test.testType !== '체킹누적테스트' && test.testType !== '월말테스트' && totalPoints > 0 && (() => {
+                                      const nums = (test.problemPoints || []).map(p => Number(p) || 0);
+                                      const isEqual = nums.length > 0 && nums.slice(0, -1).every(v => v === nums[0]) && Math.abs(nums[nums.length - 1] - nums[0]) < 0.1;
+                                      return (
+                                        <div className={`flex items-center justify-between gap-2 flex-wrap px-2 py-1.5 rounded text-xs ${isEqual ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}`}>
+                                          <span>
+                                            {isEqual ? `✨ 균등 배점: 1문제당 ${nums[0]}점 × ${nums.length}문제 = 만점 ${Math.round(totalPoints * 10) / 10}점`
+                                              : `✏️ 수동 배점: 만점 ${Math.round(totalPoints * 10) / 10}점`}
+                                            <span className="text-gray-500"> · 점수 자동 계산 · 문항 옆 배점 숫자를 고치면 수동 배점</span>
+                                          </span>
+                                          {!isEqual && (
+                                            <button type="button" onClick={() => resetEqualPoints(testIndex)} className="px-2 py-1 bg-white border border-amber-300 rounded font-medium hover:bg-amber-100">균등 배점으로</button>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
 
                                     {/* ── 일요모의고사 전용 채점판 ── */}
                                     {test?.testType === '일요모의고사' && test?.testAnswers?.length > 0 && (
@@ -28255,7 +30700,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                               if (a === false) return s + (Number(scs[i]) || 0);
                                                               return s;
                                                             }, 0);
-                                                            if (totalPts > 0) { t.testScore = String(earnedPts); t.testTotal = String(totalPts); }
+                                                            if (totalPts > 0) { applyMonthlyConversion(t, earnedPts, totalPts); }
                                                             else {
                                                               const checked = ans.filter(a => a !== null && a !== undefined).length;
                                                               const correct = ans.filter(a => a === true).length;
@@ -28263,7 +30708,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                             }
                                                             tests[testIndex] = t; sess.tests = tests; ns[prev.currentSessionIndex] = sess;
                                                             const autoResult = autoAwardCheckMultiTest(sess, ns, prev.currentSessionIndex);
-                                                            sess.awards = autoResult.awards; sess.homeworkExempt = autoResult.homeworkExempt;
+                                                            sess.awards = autoResult.awards; sess.homeworkExempt = autoResult.homeworkExempt; sess.homeworkExemptReason = autoResult.homeworkExemptReason; sess._autoExempt = autoResult._autoExempt;
                                                             ns[prev.currentSessionIndex] = sess;
                                                             return { ...prev, sessions: ns };
                                                           });
@@ -28306,7 +30751,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                   </div>
                                                   <div className="flex flex-col gap-0.5">
                                                     <label className="text-xs text-gray-500">오답유형</label>
-                                                    <FastSelect
+                                                    <ChipSelect
                                                       value={errType}
                                                       onCommit={(v) => updateTestErrorTypeForTest(testIndex, idx, v)}
                                                       disabled={answer !== false}
@@ -28316,7 +30761,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                       {errorTypes.map(et => (
                                                         <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
                                                       ))}
-                                                    </FastSelect>
+                                                    </ChipSelect>
                                                   </div>
                                                 </div>
                                                 {/* 부분점수 시각화 */}
@@ -28347,7 +30792,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                       <span className="text-gray-400 text-xs">─ {test.testAnswers.filter(a => a === null || a === undefined).length}</span>
                                       {totalPoints > 0 && (
                                         <span className="text-purple-700 font-bold text-xs bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
-                                          {earnedPoints}/{totalPoints}점
+                                          {dispScore}/{dispTotal}점{isMonthlyTest && <span className="text-purple-400 font-normal ml-1">(원점수 {earnedPoints}/{totalPoints})</span>}
                                         </span>
                                       )}
                                       {pct !== null && (
@@ -28355,8 +30800,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           {pct}%
                                         </span>
                                       )}
-                                      {/* 통과/재시험 판정 (기타 시험 제외) */}
-                                      {test.testType !== '기타' && test.testAnswers.some(a => a !== null && a !== undefined) && (
+                                      {/* 통과/재시험 판정 (기타·월말테스트 제외 — 월말테스트는 오답수 아닌 점수로 평가) */}
+                                      {test.testType !== '기타' && test.testType !== '월말테스트' && !isPassNotApplied(reportData, currentSession.date) && test.testAnswers.some(a => a !== null && a !== undefined) && (
                                         <span className={`px-2 py-0.5 rounded text-xs font-bold ${ test.testAnswers.filter(a => a === false).length <= (reportData.passThreshold ?? 5) ? 'bg-green-100 text-green-700 border border-green-300' : 'bg-red-100 text-red-700 border border-red-300' }`}>
                                           {test.testAnswers.filter(a => a === false).length <= (reportData.passThreshold ?? 5) ? '✅ 통과' : '🔄 재시험'}
                                         </span>
@@ -28388,7 +30833,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                             return (
                                               <div key={idx} style={{display:'flex', alignItems:'center', gap:'8px', background:'white', padding:'6px', borderRadius:'6px', border:'1px solid #fca5a5', width:'100%', boxSizing:'border-box', overflow:'hidden'}}>
                                                 <span style={{width:'24px', height:'24px', display:'flex', alignItems:'center', justifyContent:'center', background:'#ef4444', color:'white', borderRadius:'4px', fontSize:'11px', fontWeight:'bold', flexShrink:0}}>{idx + 1}</span>
-                                                <FastSelect
+                                                <ChipSelect
                                                   value={errType}
                                                   onCommit={(v) => updateTestErrorTypeForTest(testIndex, idx, v)}
                                                   style={{flex:1, minWidth:0, width:0, padding:'4px', fontSize:'12px', border:'1px solid #d1d5db', borderRadius:'4px'}}
@@ -28398,7 +30843,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                                   {errorTypes.map(et => (
                                                     <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
                                                   ))}
-                                                </FastSelect>
+                                                </ChipSelect>
                                                 {errInfo && <span className="text-base">{errInfo.icon}</span>}
                                               </div>
                                             );
@@ -28555,7 +31000,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               <input
                                 type="checkbox"
                                 checked={currentSession.homeworkExempt || false}
-                                onChange={(e) => updateSessionField('homeworkExempt', e.target.checked)}
+                                onChange={(e) => { updateSessionField('homeworkExempt', e.target.checked); updateSessionField('homeworkExemptReason', e.target.checked ? HW_EXEMPT_MANUAL_REASON : ''); }}
                                 className="w-4 h-4 accent-green-500"
                               />
                               <span className="text-sm font-medium">📚 숙제 면제</span>
@@ -28827,160 +31272,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
           )}
         </div>
 
-        {/* 예정된 시험 */}
-        <div className="bg-white rounded-xl shadow-lg p-4 mb-3">
-          <SectionHeader title="예정된 시험" section="testSchedule" icon={Bell} />
-          {expandedSections.testSchedule && (
-            <div style={isReadOnly ? { pointerEvents: "none", opacity: 0.75 } : {}} className="space-y-2">
-              {reportData.upcomingTests.map((test, index) => (
-                <div key={index} className="space-y-2 p-3 bg-gray-50 rounded-lg border">
-                  {/* 1행: 시험 종류, 날짜, 범위 */}
-                  <div className="flex gap-2 items-center flex-wrap">
-                    <select value={test.testType} onChange={(e) => updateUpcomingTest(index, 'testType', e.target.value)} className="w-32 p-2 border rounded text-sm">
-                      <option value="">시험 종류</option>
-                      <option value="일일테스트">일일테스트</option>
-                      <option value="주간테스트">주간테스트</option>
-                      <option value="정기고사">정기고사</option>
-                      <option value="성취도평가">성취도평가</option>
-                      <option value="체킹누적테스트">체킹누적테스트</option>
-                      <option value="일요모의고사">일요모의고사</option>
-                      <option value="종합 개념 테스트">종합 개념 테스트</option>
-                      <option value="기타">기타</option>
-                    </select>
-                    <input type="date" value={test.testDate} onChange={(e) => updateUpcomingTest(index, 'testDate', e.target.value)} className="p-2 border rounded text-sm" />
-                    <input type="text" value={test.testScope} onChange={(e) => updateUpcomingTest(index, 'testScope', e.target.value)} className="flex-1 min-w-32 p-2 border rounded text-sm" placeholder="시험 범위" />
-                    <button 
-                      onClick={() => setReportData(prev => ({ 
-                        ...prev, 
-                        upcomingTests: prev.upcomingTests.filter((_, i) => i !== index) 
-                      }))}
-                      className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded"
-                      title="시험 삭제"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                  
-                  {/* 기타 시험명 입력 */}
-                  {test.testType === '기타' && (
-                    <input
-                      type="text"
-                      value={test.customTestName || ''}
-                      onChange={(e) => updateUpcomingTest(index, 'customTestName', e.target.value)}
-                      className="w-full p-2 border rounded text-sm"
-                      placeholder="시험명 입력 (예: 1학기 중간고사, 경시대회 등)"
-                    />
-                  )}
-                  
-                  {/* 2행: 난이도 선택 */}
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-medium text-gray-600">난이도:</span>
-                    {[
-                      { value: 'highest', label: '🔴 최상', color: 'bg-red-100 text-red-700 border-red-300' },
-                      { value: 'high', label: '🟠 상', color: 'bg-orange-100 text-orange-700 border-orange-300' },
-                      { value: 'medium', label: '🟡 중', color: 'bg-yellow-100 text-yellow-700 border-yellow-300' },
-                      { value: 'medium-low', label: '🟢 중하', color: 'bg-green-100 text-green-700 border-green-300' },
-                      { value: 'low', label: '🔵 하', color: 'bg-blue-100 text-blue-700 border-blue-300' }
-                    ].map(level => (
-                      <button
-                        key={level.value}
-                        type="button"
-                        onClick={() => updateUpcomingTest(index, 'difficulty', level.value)}
-                        className={`px-2 py-1 rounded text-xs font-medium border transition-all ${ test.difficulty === level.value ? `${level.color} ring-1 ring-offset-1` : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50' }`}
-                      >
-                        {level.label}
-                      </button>
-                    ))}
-                  </div>
-                  
-                  {/* 3행: 실제 정답률 */}
-                  <div className="flex items-center gap-2 flex-wrap p-2 bg-green-50 rounded border border-green-200">
-                    <span className="text-xs font-medium text-green-700">📊 실제 정답률:</span>
-                    <input
-                      type="number"
-                      value={test.actualAccuracyMin || ''}
-                      onChange={(e) => updateUpcomingTest(index, 'actualAccuracyMin', e.target.value)}
-                      className="w-16 p-1.5 border border-green-300 rounded text-sm text-center"
-                      placeholder="최소"
-                      min="0"
-                      max="100"
-                    />
-                    <span className="text-gray-500">%</span>
-                    <span className="text-gray-400">~</span>
-                    <input
-                      type="number"
-                      value={test.actualAccuracyMax || ''}
-                      onChange={(e) => updateUpcomingTest(index, 'actualAccuracyMax', e.target.value)}
-                      className="w-16 p-1.5 border border-green-300 rounded text-sm text-center"
-                      placeholder="최대"
-                      min="0"
-                      max="100"
-                    />
-                    <span className="text-gray-500">%</span>
-                    <span className="text-xs text-green-600 ml-2">(전체 학생 기준)</span>
-                  </div>
-                </div>
-              ))}
-              <button onClick={() => setReportData(prev => ({ ...prev, upcomingTests: [...prev.upcomingTests, { testType: '', testDate: '', testScope: '', customTestName: '', difficulty: '', actualAccuracyMin: '', actualAccuracyMax: '' }] }))}
-                className="text-xs text-blue-600 hover:text-blue-800">+ 시험 추가</button>
-            </div>
-          )}
-        </div>
+        {/* (예정된 시험 섹션 삭제 — 2026-09-25. 시험 통과/재시험·다음 범위 안내는 수업체크 앱에서 기록) */}
 
-        {/* 📦 다음 수업 준비물 */}
-        <div className="bg-white rounded-xl shadow-lg p-4 mb-3">
-          <SectionHeader title="다음 수업 준비물" section="prep" icon={ClipboardList} badge="학부모 안내" />
-          {expandedSections.prep && (
-            <div style={isReadOnly ? { pointerEvents: "none", opacity: 0.75 } : {}} className="space-y-2">
-              <div className="p-3 bg-amber-50 rounded-lg border border-amber-200">
-                <p className="text-xs text-amber-700 mb-2">📦 다음 수업에 꼭 가져와야 할 것들을 안내해 주세요</p>
-                {(reportData.nextClassPrep || ['']).map((item, index) => (
-                  <div key={index} className="flex items-center gap-2 mb-2 w-full min-w-0">
-                    <input 
-                      type="text" 
-                      value={item} 
-                      onChange={(e) => updateArrayItem('nextClassPrep', index, e.target.value)} 
-                      className="flex-1 min-w-0 p-2 border rounded text-sm" 
-                      placeholder={`준비물 ${index + 1} (예: 쎈 교재, 노트, 계산기)`} 
-                    />
-                    {(reportData.nextClassPrep || ['']).length > 1 && (
-                      <button onClick={() => removeArrayItem('nextClassPrep', index)} className="shrink-0 p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded">
-                        <Trash2 size={16} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-                <button 
-                  onClick={() => addArrayItem('nextClassPrep', '')} 
-                  className="text-xs text-amber-600 hover:text-amber-800"
-                >
-                  + 준비물 추가
-                </button>
-              </div>
-              
-              {/* 자주 사용하는 준비물 빠른 추가 */}
-              <div className="flex flex-wrap gap-1">
-                <span className="text-xs text-gray-500 mr-2">빠른 추가:</span>
-                {['교재', '노트', '필기구', '계산기', '자', '오답노트', '숙제'].map(item => (
-                  <button
-                    key={item}
-                    onClick={() => {
-                      const emptyIndex = (reportData.nextClassPrep || ['']).findIndex(p => !p);
-                      if (emptyIndex >= 0) {
-                        updateArrayItem('nextClassPrep', emptyIndex, item);
-                      } else {
-                        addArrayItem('nextClassPrep', item);
-                      }
-                    }}
-                    className="px-2 py-1 text-xs bg-gray-100 text-gray-600 rounded hover:bg-gray-200"
-                  >
-                    + {item}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        {/* (다음 수업 준비물 섹션 삭제 — 2026-09-25) */}
 
         {/* 🔔 반복 학습 알림 관리 (선생님 전용) */}
         <div className="bg-white rounded-xl shadow-lg p-4 mb-3">
@@ -29010,7 +31304,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
             };
 
             // 날짜+1일
-            const nextDay = (d) => new Date(new Date(d).getTime() + 86400000).toISOString().split('T')[0];
+            const nextDay = (d) => kstDateStr(new Date(d).getTime() + 86400000);
 
             // 알림 CRUD 헬퍼
             const updateAlert = (id, patch) =>
@@ -29074,6 +31368,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
               (session.problemSets||[]).forEach((ps, psIdx) => {
                 const wList = ps.wrongProblemsList||[];
                 if (wList.length === 0) return;
+                // 교재 목록에 없는 '기타' 교재의 오답은 반복 알림 대상에서 제외 (원장 결정 2026-09-25)
+                if (!ps.textbook || ps.textbook === '기타') return;
                 const tbName = ps.textbook==='기타' ? (ps.customTextbook||'기타') : (ps.textbook||'');
                 // 페이지별로 묶기
                 const byPage = {};
@@ -29143,16 +31439,38 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   </div>
                 ) : (
                   <div>
-                    <p className="text-sm font-bold text-gray-700 mb-3 flex items-center gap-2">
+                    <p className="text-sm font-bold text-gray-700 mb-2 flex items-center gap-2">
                       <span className="w-5 h-5 bg-indigo-500 text-white rounded flex items-center justify-center text-xs">📅</span>
-                      날짜별 오답 목록
+                      날짜별 오답 검색
                     </p>
+                    {(() => {
+                      // 오답이 있는 날짜만 후보로 — 전부 나열하지 않고 고른 날짜 하나만 보여 준다 (기본: 가장 최근)
+                      const wrongDates = sortedSessions.filter(s => getSessionTests(s).length > 0 || getSessionTextbooks(s).length > 0).map(s => s.date);
+                      const sel = alertDateFilter && wrongDates.includes(alertDateFilter) ? alertDateFilter : (wrongDates[0] || '');
+                      return (
+                        <div className="flex items-center gap-2 flex-wrap mb-3 p-2 bg-gray-50 rounded-lg border">
+                          <input type="date" value={sel} onChange={e => setAlertDateFilter(e.target.value)} className="p-1.5 border rounded text-xs" />
+                          <span className="text-xs text-gray-500">오답 있는 날:</span>
+                          {wrongDates.slice(0, 8).map(d => (
+                            <button key={d} type="button" onClick={() => setAlertDateFilter(d)}
+                              className={`px-2 py-1 rounded text-xs border ${sel === d ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-600'}`}>{d.slice(5).replace('-', '/')}</button>
+                          ))}
+                          {wrongDates.length > 8 && <span className="text-xs text-gray-400">… 그 외는 날짜 입력</span>}
+                          {alertDateFilter && !wrongDates.includes(alertDateFilter) && <span className="text-xs text-red-500">{alertDateFilter}에는 오답 기록이 없어 가장 최근 날짜를 보여 줍니다</span>}
+                        </div>
+                      );
+                    })()}
 
                     <div className="space-y-3">
                       {sortedSessions.map((session) => {
                         const testItems    = getSessionTests(session);
                         const tbItems      = getSessionTextbooks(session);
                         if (testItems.length === 0 && tbItems.length === 0) return null;
+                        {
+                          const wrongDates = sortedSessions.filter(s => getSessionTests(s).length > 0 || getSessionTextbooks(s).length > 0).map(s => s.date);
+                          const sel = alertDateFilter && wrongDates.includes(alertDateFilter) ? alertDateFilter : (wrongDates[0] || '');
+                          if (session.date !== sel) return null;
+                        }
 
                         const totalWrong = testItems.reduce((s,t) => s+t.wrongNums.length, 0)
                           + tbItems.reduce((s,t) => s+t.items.length, 0);
@@ -29315,7 +31633,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           </div>
                                           <div>
                                             <label className="text-xs text-gray-400 block mb-0.5">👁 표시 대상</label>
-                                            <select
+                                            <ChipSelect
                                               value={existing.visibleTo}
                                               onChange={e => updateAlert(existing.id, { visibleTo: e.target.value })}
                                               className="w-full px-2 py-1 border rounded text-xs"
@@ -29324,7 +31642,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                               <option value="parent">학부모만</option>
                                               <option value="student">학생만</option>
                                               <option value="none">숨김</option>
-                                            </select>
+                                            </ChipSelect>
                                           </div>
                                           <div className="flex flex-col justify-end gap-1">
                                             <button
@@ -29430,7 +31748,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                           </div>
                                           <div>
                                             <label className="text-xs text-gray-400 block mb-0.5">👁 표시 대상</label>
-                                            <select
+                                            <ChipSelect
                                               value={existing.visibleTo}
                                               onChange={e => updateAlert(existing.id, { visibleTo: e.target.value })}
                                               className="w-full px-2 py-1 border rounded text-xs"
@@ -29439,7 +31757,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                               <option value="parent">학부모만</option>
                                               <option value="student">학생만</option>
                                               <option value="none">숨김</option>
-                                            </select>
+                                            </ChipSelect>
                                           </div>
                                           <div className="flex flex-col justify-end gap-1">
                                             <button
@@ -29563,7 +31881,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     <div className="text-center p-2 bg-white rounded shadow-sm">
                       <p className="text-gray-500">평균 참여도</p>
                       <p className="font-bold text-green-600 text-lg">
-                        {(reportData.sessions.reduce((sum, s) => sum + s.participation, 0) / reportData.sessions.length).toFixed(1)}
+                        {(reportData.sessions.reduce((sum, s) => sum + (s.participation || 3), 0) / reportData.sessions.length).toFixed(1)}
                       </p>
                     </div>
                     <div className="text-center p-2 bg-white rounded shadow-sm">
@@ -31374,7 +33692,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
               retestCount: 1,
               penalty30: { assigned: false, dueDate: '', completed: false },
               inAcademy: { assigned: false, scheduledDate: '', completed: false, memo: '' },
-              createdAt: new Date().toISOString().split('T')[0]
+              createdAt: kstDateStr()
             };
             setReportData(prev => ({
               ...prev,
@@ -31404,7 +33722,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
               patch.penalty30 = {
                 ...penalty.penalty30,
                 assigned: true,
-                assignedAt: new Date().toISOString().split('T')[0],
+                assignedAt: kstDateStr(),
                 dueDate: ''
               };
               // repeatAlerts에도 학생+학부모 공지 자동 추가
@@ -31420,12 +33738,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     sourceType: 'penalty',
                     title: `[벌칙] ${penalty.unit || penalty.testName} — 추가 30문제`,
                     problemNumbers: [],
-                    alertDate: new Date().toISOString().split('T')[0],
+                    alertDate: kstDateStr(),
                     alertMessage: `재시험 ${newCount}회 초과로 ${penalty.unit || penalty.testName} 단원 추가 30문제가 부과되었습니다. 기한 내에 풀어오세요.`,
                     visibleTo: 'both',
                     enabled: true,
                     penaltyId: penalty.id,
-                    createdAt: new Date().toISOString().split('T')[0]
+                    createdAt: kstDateStr()
                   }]
                 }));
                 return;
@@ -31450,12 +33768,12 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     sourceType: 'penalty',
                     title: `[원내 이수] ${penalty.unit || penalty.testName} — 학원 방문 2시간 문제풀이`,
                     problemNumbers: [],
-                    alertDate: new Date().toISOString().split('T')[0],
+                    alertDate: kstDateStr(),
                     alertMessage: `추가 30문제 부과 후에도 단원을 통과하지 못하여 학원 방문 2시간 문제풀이 이수가 필요합니다. 날짜를 선생님과 협의하여 정해주세요.`,
                     visibleTo: 'both',
                     enabled: true,
                     penaltyId: penalty.id,
-                    createdAt: new Date().toISOString().split('T')[0]
+                    createdAt: kstDateStr()
                   }]
                 }));
                 return;
@@ -31758,7 +34076,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                   <div className="p-3 bg-purple-50 rounded-lg border border-purple-200">
                     <label className="text-sm font-medium text-purple-700 mb-2 block">📊 회차 범위 선택</label>
                     <div className="flex items-center gap-2">
-                      <select
+                      <ChipSelect
                         value={downloadSettings.startSession}
                         onChange={(e) => setDownloadSettings(prev => ({ ...prev, startSession: parseInt(e.target.value) }))}
                         className="flex-1 p-2 border rounded text-sm"
@@ -31766,9 +34084,9 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         {(reportData.sessions || []).map(s => (
                           <option key={s.sessionNumber} value={s.sessionNumber}>{s.sessionNumber}회차</option>
                         ))}
-                      </select>
+                      </ChipSelect>
                       <span className="text-gray-500">~</span>
-                      <select
+                      <ChipSelect
                         value={downloadSettings.endSession}
                         onChange={(e) => setDownloadSettings(prev => ({ ...prev, endSession: parseInt(e.target.value) }))}
                         className="flex-1 p-2 border rounded text-sm"
@@ -31776,7 +34094,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                         {(reportData.sessions || []).map(s => (
                           <option key={s.sessionNumber} value={s.sessionNumber}>{s.sessionNumber}회차</option>
                         ))}
-                      </select>
+                      </ChipSelect>
                     </div>
                     <p className="text-xs text-purple-600 mt-2">
                       {downloadSettings.startSession}회차 ~ {downloadSettings.endSession}회차 ({
@@ -32219,7 +34537,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                       </div>
                       <div>
                         <label className="text-sm font-medium text-gray-700 block mb-1">시험 유형</label>
-                        <select
+                        <ChipSelect
                           value={examTemplate.examType}
                           onChange={(e) => setExamTemplate(prev => ({ ...prev, examType: e.target.value }))}
                           className="w-full p-2 border rounded text-sm"
@@ -32231,7 +34549,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                           <option value="체킹누적테스트">체킹누적테스트</option>
                           <option value="종합 개념 테스트">종합 개념 테스트</option>
                           <option value="기타">기타</option>
-                        </select>
+                        </ChipSelect>
                         {examTemplate.examType === '기타' && (
                           <input
                             type="text"
@@ -32293,7 +34611,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                               {/* 문제 헤더 */}
                               <div className="flex items-center gap-2 mb-2">
                                 <span className="font-bold text-gray-700">{q.number}번</span>
-                                <select
+                                <ChipSelect
                                   value={q.answerType || 'objective'}
                                   onChange={(e) => {
                                     const newQ = [...examTemplate.questions];
@@ -32303,7 +34621,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                   className="px-2 py-1 text-xs border rounded"
                                 >
                                   {answerTypes.map(at => <option key={at.value} value={at.value}>{at.label}</option>)}
-                                </select>
+                                </ChipSelect>
                                 <input
                                   type="number"
                                   value={q.points}
@@ -32316,7 +34634,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                   min="0"
                                 />
                                 <span className="text-xs text-gray-500">점</span>
-                                <select
+                                <ChipSelect
                                   value={q.unit}
                                   onChange={(e) => {
                                     const newQ = [...examTemplate.questions];
@@ -32327,8 +34645,8 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 >
                                   <option value="">단원</option>
                                   {unitOptions.map(u => <option key={u} value={u}>{u}</option>)}
-                                </select>
-                                <select
+                                </ChipSelect>
+                                <ChipSelect
                                   value={q.questionType}
                                   onChange={(e) => {
                                     const newQ = [...examTemplate.questions];
@@ -32338,7 +34656,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                   className="px-2 py-1 text-xs border rounded"
                                 >
                                   {questionTypes.map(t => <option key={t} value={t}>{t}</option>)}
-                                </select>
+                                </ChipSelect>
                               </div>
 
                               {/* 객관식/단답형: 정답 입력 */}
@@ -32669,7 +34987,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                 {/* 오답 유형 선택 */}
                                 <div className="flex items-center gap-2 mt-2 pt-2 border-t border-gray-200">
                                   <span className="text-xs text-gray-500">오답유형:</span>
-                                  <select
+                                  <ChipSelect
                                     value={q.errorType || ''}
                                     onChange={(e) => {
                                       const newWrongQuestions = [...gradingResult.wrongQuestions];
@@ -32682,7 +35000,7 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                                     {errorTypes.map(et => (
                                       <option key={et.value} value={et.value}>{et.icon} {et.label}</option>
                                     ))}
-                                  </select>
+                                  </ChipSelect>
                                   {selectedError && (
                                     <span className={`px-2 py-0.5 rounded text-xs whitespace-nowrap ${selectedError.color}`}>
                                       {selectedError.icon}
@@ -32963,6 +35281,9 @@ function GamificationTab({ students, saveStudents }) {
       ...t,
       // 층수 계산에 반영되는 수동 포인트를 음수로 가산 (재계산해도 유지됨)
       manualPoints: Math.round(((Number(t.manualPoints) || 0) - amt) * 10) / 10,
+      // 🆕 지급 이력에도 남긴다 — 저장 병합은 '이력이 더 긴 쪽'의 manualPoints를 채택하므로,
+      //    이력 없이 값만 줄이면 다른 기기의 낡은 저장 한 번에 차감이 원복됐다.
+      pointHistory: [...(t.pointHistory || []), { date: new Date().toISOString(), amount: -amt, reason: `🏰 층수 차감 — ${finalReason}`, type: 'penalty' }],
       attitudePenalties: [...(t.attitudePenalties || []), {
         amount: amt, reason: finalReason,
         date: new Date().toISOString(), by: '선생님',
@@ -32999,7 +35320,14 @@ function GamificationTab({ students, saveStudents }) {
       list = list.map(q => q.id === queueId ? { ...q, ...patch } : q);
       const json = JSON.stringify(list);
       try { localStorage.setItem('paran:ticket-requests', json); } catch (e) {}
-      await window.storage.set('paran:ticket-requests', json);
+      // 🆕 서버 확인 지연 시 재시도 — 유실되면 거절한 보상 신청이 승인 화면에 '대기'로 계속 남는다
+      let ok = false;
+      for (let i = 0; i < 3 && !ok; i++) {
+        const res = await window.storage.set('paran:ticket-requests', json);
+        ok = !res?.deferred && !res?.localOnly;
+        if (!ok) await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+      }
+      if (!ok) alert('⚠️ 처리는 됐지만 서버 신청함 반영이 지연되고 있어요. 잠시 후 새로고침해 확인해 주세요.');
       setRewardQueue(list.filter(q => q.source === 'milestone' && q.studentName !== '파란데모'));
     } catch (e) { console.log('보상 큐 업데이트 실패:', e); }
   };
@@ -33039,9 +35367,14 @@ function GamificationTab({ students, saveStudents }) {
     // id 매칭 실패 대비(재발급으로 id 변경) — 같은 마일스톤의 used 보상도 복원 대상
     const target = (s.tower?.rewards || []).find(r => r.id === queueItem.rewardId)
       || (s.tower?.rewards || []).find(r => r.status === 'used' && Number(r.floorCost) === Number(queueItem.floorCost));
-    const restoredRewards = (s.tower?.rewards || []).map(r => (target && r.id === target.id) ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r);
-    // 🆕 내구 사용 원장에서도 제거 — 거부했으므로 차감 근거 삭제
-    const restoredLedger = (s.tower?.usedMilestones || []).filter(u => u.m !== (target?.earnedFromMilestone ?? Number(queueItem.floorCost)));
+    const restoredRewards = (s.tower?.rewards || []).map(r => (target && r.id === target.id)
+      ? { ...r, status: 'available', usedAt: null, usedSessionDate: null, restoredAt: resolvedAt } : r);
+    // 🆕 내구 사용 원장은 '지우지 않고' 되돌림 표식(revokedAt)만 남긴다.
+    //    저장 병합이 usedMilestones를 union으로 보존하므로, 배열에서 지우면
+    //    다른 기기가 한 번만 저장해도 그대로 되살아나 거절이 무효가 된다.
+    const revokedM = target?.earnedFromMilestone ?? Number(queueItem.floorCost);
+    const restoredLedger = (s.tower?.usedMilestones || []).map(u =>
+      u.m === revokedM ? { ...u, revokedAt: resolvedAt } : u);
     const updated = students.map(x => x.id === s.id ? { ...x, tower: { ...(x.tower || {}), rewards: restoredRewards, usedMilestones: restoredLedger } } : x);
     saveStudents(updated);
     await patchRewardQueue(queueItem.id, { status: 'denied', resolvedAt });
@@ -33430,11 +35763,11 @@ function GamificationTab({ students, saveStudents }) {
 
   // 스트릭 업데이트
   const updateStreak = (studentId) => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = kstDateStr();
     const newStudents = students.map(s => {
       if (s.id === studentId) {
         const lastDate = s.lastAttendance;
-        const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+        const yesterday = kstDateStr(Date.now() - 86400000);
         let newStreak = s.streak || 0;
         
         if (lastDate === yesterday) {
@@ -33508,23 +35841,19 @@ function GamificationTab({ students, saveStudents }) {
         {/* 🆕 🌱 학생별 몰입의 나무 + 🎁 미스터리 박스 현황 패널 */}
         {(() => {
           const activeStudents = students.filter(s => s.status !== 'graduated');
-          const today = new Date().toISOString().slice(0, 10);
+          const today = kstDateStr();
           // 🆕 물방울 선물 핸들러 (id 실패 시 이름 매칭 + 즉시 캐시 갱신)
           //    ⚠️ GamificationTab은 loggedInTeacher를 prop으로 받지 않으므로 참조 금지 (ReferenceError로 핸들러 중단됨)
           const giftWater = (studentObj, amount, reason) => {
             const tree = studentObj.tower?.tree || {};
-            const newTree = {
-              ...tree,
-              plantedAt: tree.plantedAt || new Date().toISOString(),
-              waterCount: Math.round(((tree.waterCount || 0) + amount) * 10) / 10,
-              lastWateredAt: new Date().toISOString(),
+            // 🆕 공통 헬퍼 — 선물 물방울로 100회를 넘겨도 정원 완성 처리가 정상 작동
+            const extra = {
               giftHistory: [...(tree.giftHistory || []), { amount, reason: reason || '', date: new Date().toISOString(), from: '선생님' }].slice(-30),
+              // 시들기 회복 (선물이므로 태도 오버라이드도 해제)
+              ...(tree.lastAttitudeAvg && tree.lastAttitudeAvg <= 2.5 ? { lastAttitudeAvg: null, lastAttitudeLabel: null } : {}),
             };
-            // 시들기 회복 (선물이므로 태도 오버라이드도 해제)
-            if (tree.lastAttitudeAvg && tree.lastAttitudeAvg <= 2.5) {
-              newTree.lastAttitudeAvg = null;
-              newTree.lastAttitudeLabel = null;
-            }
+            const res = applyTreeWater(tree, amount, extra, 'gift');
+            const newTree = res.tree;
             // 🆕 id 매칭 실패 시 이름으로도 매칭 (중복 정리로 id가 바뀐 경우 대비)
             const matchesTarget = (s) => s.id === studentObj.id || (s.name && s.name === studentObj.name);
             let touched = false;
@@ -33540,6 +35869,9 @@ function GamificationTab({ students, saveStudents }) {
               }
             } catch (e) {}
             saveStudents(updated);
+            if (res.readyToHarvest && (Number(tree.waterCount) || 0) < TREE_COMPLETE_WATERS) {
+              alert(`🍎 ${studentObj.name} 학생의 몰입의 나무에 열매가 열렸어요!\n\n학생이 앱에서 직접 '수확하기'를 누르면\n정원에 저장되고 숲 친구가 태어납니다.`);
+            }
           };
 
           // 🆕 태도 불량 → 나무 강제 시들게 (물방울은 차감하지 않음 — 회복 가능)
@@ -33617,6 +35949,33 @@ function GamificationTab({ students, saveStudents }) {
                           {cardCount >= 10 && <p className="text-[8px] text-amber-600 mt-0.5">🏆 세트!</p>}
                         </div>
                       </div>
+                      {/* 🆕 몰입의 숲 — 수확 대기 알림 + 보유 친구 */}
+                      {(() => {
+                        const forest = s.tower?.forest || {};
+                        const friends = forest.friends || [];
+                        const ready = (Number(s.tower?.tree?.waterCount) || 0) >= TREE_COMPLETE_WATERS;
+                        if (!ready && friends.length === 0) return null;
+                        return (
+                          <div className="mt-1.5 bg-teal-50 border border-teal-200 rounded p-1.5">
+                            {ready && (
+                              <p className="text-[9px] font-bold text-rose-600 mb-0.5">🍎 열매 완성 — 학생이 수확하면 숲 친구 획득!</p>
+                            )}
+                            {friends.length > 0 && (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className="text-[9px] text-teal-800 font-bold">🌳 숲 {friends.length}/{FOREST_FRIENDS.length}종</span>
+                                <span className="flex items-center gap-0.5">
+                                  {friends.slice(0, 6).map(f => (
+                                    <span key={f.id} title={FOREST_FRIENDS.find(x => x.id === f.id)?.name || ''}>
+                                      <ForestFriendArt id={f.id} size={22} />
+                                    </span>
+                                  ))}
+                                </span>
+                                {forest.guardianId && <span className="text-[9px] text-emerald-700 font-bold">🛡️수호자</span>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {/* 🆕 물방울 선물 버튼 */}
                       <div className="mt-1.5 grid grid-cols-4 gap-1">
                         {[1, 3, 5, 10].map(amt => (
@@ -33739,7 +36098,7 @@ function GamificationTab({ students, saveStudents }) {
               </h3>
               <div className="space-y-2 max-h-80 overflow-y-auto">
                 {pendingList.map(({ student: s, penalty: p }, idx) => {
-                  const today = new Date().toISOString().slice(0, 10);
+                  const today = kstDateStr();
                   const isPastDue = p.sessionDate && p.sessionDate < today;
                   return (
                   <div key={`${s.id}-${idx}`} className={`bg-white rounded-lg p-3 border-l-4 ${p.type === 'remedial' ? 'border-amber-500' : 'border-rose-500'} flex items-center justify-between gap-2 flex-wrap`}>
@@ -33776,8 +36135,13 @@ function GamificationTab({ students, saveStudents }) {
                         <button
                           onClick={() => {
                             if (!window.confirm(`${s.name}의 이 페널티를 삭제하시겠어요?\n(${p.sessionDate} · ${p.type === 'remedial' ? '보충 안내' : '벌칙 30문제'})\n\n학생·학부모 페이지에서도 즉시 사라집니다.`)) return;
-                            const newPenalties = (s.tower?.pendingPenalties || []).filter(pp =>
-                              !(pp.type === p.type && pp.sessionDate === p.sessionDate)
+                            // 🆕 배열에서 지우지 않고 '삭제됨(dismissed)' 표식을 남긴다.
+                            //    지우면 학생이 다음에 로그인할 때 시험 기록에서 같은 벌칙이 다시 계산돼
+                            //    '대기'로 되살아났다 (학생·학부모 화면에서도 다시 보였다).
+                            const newPenalties = (s.tower?.pendingPenalties || []).map(pp =>
+                              pp.type === p.type && pp.sessionDate === p.sessionDate
+                                ? { ...pp, status: 'dismissed', dismissedAt: new Date().toISOString() }
+                                : pp
                             );
                             const updated = students.map(ss => ss.id === s.id ? { ...ss, tower: { ...(ss.tower || {}), pendingPenalties: newPenalties } } : ss);
                             saveStudents(updated);
@@ -33805,14 +36169,24 @@ function GamificationTab({ students, saveStudents }) {
               <h2 className="text-2xl font-black mb-1">🏰 몰입의 탑</h2>
               <p className="text-indigo-300 text-sm mb-4">시험 · 숙제 · 태도 · 자습으로 탑을 올라가세요!</p>
             </div>
-            <button
-              type="button"
-              onClick={() => downloadTowerGuideDoc()}
-              className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-bold rounded-lg shadow-sm border border-white/20 whitespace-nowrap"
-              title="몰입의 탑·포인트 시스템 한 페이지 안내문 (워드)"
-            >
-              📥 안내문 워드
-            </button>
+            <div className="flex gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => downloadTowerGuideDoc()}
+                className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-bold rounded-lg shadow-sm border border-white/20 whitespace-nowrap"
+                title="몰입의 탑·포인트 시스템 한 페이지 안내문 (워드)"
+              >
+                🏰 탑 안내문
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadForestGuideDoc()}
+                className="px-3 py-1.5 bg-emerald-500/25 hover:bg-emerald-500/40 text-white text-xs font-bold rounded-lg shadow-sm border border-emerald-300/40 whitespace-nowrap"
+                title="몰입의 숲·숲 친구 도감 안내문 (워드)"
+              >
+                🌳 숲 안내문
+              </button>
+            </div>
           </div>
 
           {/* 상위 3명 포디움 */}
@@ -33892,8 +36266,8 @@ function GamificationTab({ students, saveStudents }) {
           </div>
         </div>
 
-        {/* 보상 상점 안내 */}
-        <div className="bg-white rounded-xl shadow-lg p-4">
+        {/* 보상 상점 안내 — 🆕 상점 폐지(2026-10-30): 품목이 없으면 숨김 */}
+        {REWARD_SHOP_ITEMS.length > 0 && <div className="bg-white rounded-xl shadow-lg p-4">
           <h3 className="font-bold text-gray-800 text-sm flex items-center gap-2 mb-3">🎁 보상 상점</h3>
           {/* 🆕 REWARD_SHOP_ITEMS 단일 정의 사용 — 학생 화면·문서와 항상 동일 */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
@@ -33918,14 +36292,14 @@ function GamificationTab({ students, saveStudents }) {
               </div>
             );
           })()}
-        </div>
+        </div>}
 
         {/* 📅 타워 기록 (날짜별 · 주간 · 월간) */}
         <div className="bg-white rounded-xl shadow-lg overflow-hidden">
           <div className="bg-gradient-to-r from-slate-600 to-slate-800 px-4 py-3 flex items-center justify-between">
             <h3 className="text-white font-bold flex items-center gap-2">📅 타워 기록</h3>
             <button onClick={async () => {
-              const today = new Date().toISOString().split('T')[0];
+              const today = kstDateStr();
               await autoSaveDailyTowerSnapshot(students);
               alert('✅ 오늘(' + today + ') 스냅샷 저장!');
             }} className="px-3 py-1.5 bg-green-500 text-white rounded-lg text-[10px] font-bold hover:bg-green-600">💾 지금 저장</button>
@@ -33934,9 +36308,9 @@ function GamificationTab({ students, saveStudents }) {
             {/* 기간 선택 탭 */}
             {(() => {
               const [histTab, setHistTab] = [historyMonth.startsWith('W') ? 'week' : historyMonth.length === 10 ? 'daily' : 'month', (v) => {
-                if (v === 'daily') setHistoryMonth(new Date().toISOString().split('T')[0]);
-                else if (v === 'week') { const d = new Date(); const day = d.getDay(); const mon = new Date(d); mon.setDate(d.getDate() - (day === 0 ? 6 : day - 1)); setHistoryMonth('W' + mon.toISOString().split('T')[0]); }
-                else setHistoryMonth(new Date().toISOString().slice(0, 7));
+                if (v === 'daily') setHistoryMonth(kstDateStr());
+                else if (v === 'week') { const d = new Date(); const day = d.getDay(); const mon = new Date(d); mon.setDate(d.getDate() - (day === 0 ? 6 : day - 1)); setHistoryMonth('W' + kstDateStr(mon)); }
+                else setHistoryMonth(kstMonthStr());
               }];
               const currentTab = historyMonth.startsWith('W') ? 'week' : historyMonth.length === 10 ? 'daily' : 'month';
 
@@ -33944,7 +36318,7 @@ function GamificationTab({ students, saveStudents }) {
               const genDates = () => {
                 const dates = [];
                 const d = new Date(2026, 3, 1);
-                while (d <= new Date()) { dates.push(d.toISOString().split('T')[0]); d.setDate(d.getDate() + 1); }
+                while (d <= new Date()) { dates.push(kstDateStr(d)); d.setDate(d.getDate() + 1); }
                 return dates.reverse().slice(0, 30); // 최근 30일
               };
               const genWeeks = () => {
@@ -33952,13 +36326,13 @@ function GamificationTab({ students, saveStudents }) {
                 const d = new Date(2026, 3, 1);
                 const day = d.getDay();
                 d.setDate(d.getDate() - (day === 0 ? 6 : day - 1)); // 첫 월요일로
-                while (d <= new Date()) { weeks.push('W' + d.toISOString().split('T')[0]); d.setDate(d.getDate() + 7); }
+                while (d <= new Date()) { weeks.push('W' + kstDateStr(d)); d.setDate(d.getDate() + 7); }
                 return weeks.reverse();
               };
               const genMonths = () => {
                 const months = [];
                 const d = new Date(2026, 3, 1);
-                while (d <= new Date()) { months.push(d.toISOString().slice(0, 7)); d.setMonth(d.getMonth() + 1); }
+                while (d <= new Date()) { months.push(kstMonthStr(d)); d.setMonth(d.getMonth() + 1); }
                 return months.reverse();
               };
 
@@ -34254,7 +36628,7 @@ function GamificationTab({ students, saveStudents }) {
             <span className="text-sm opacity-90">오늘 출석</span>
           </div>
           <p className="text-3xl font-bold">
-            {students.filter(s => s.lastAttendance === new Date().toISOString().split('T')[0]).length}명
+            {students.filter(s => s.lastAttendance === kstDateStr()).length}명
           </p>
         </div>
         <div className="bg-gradient-to-br from-purple-400 to-indigo-500 rounded-xl p-4 text-white">
@@ -34657,7 +37031,7 @@ function GamificationTab({ students, saveStudents }) {
               <div className="bg-gradient-to-r from-yellow-400 to-amber-500 px-4 py-3 rounded-t-xl flex items-center justify-between">
                 <div>
                   <p className="font-bold text-yellow-900 text-base">⭐ {grantModal.studentName} 학생 포인트 지급</p>
-                  <p className="text-yellow-900/80 text-[11px]">소수점 가능 · 누적 P / 잔액 P 동시 증가</p>
+                  <p className="text-yellow-900/80 text-[11px]">소수점 가능 · 1P = 탑 1층</p>
                 </div>
                 <button onClick={() => setGrantModal(null)} className="text-yellow-900 hover:text-yellow-700 text-2xl font-bold leading-none">×</button>
               </div>
@@ -34669,10 +37043,10 @@ function GamificationTab({ students, saveStudents }) {
                     <p className="text-[10px] text-gray-500">💎 누적 P (층수 기여)</p>
                     <p className="text-lg font-bold text-emerald-700">{curLifetime}P → <span className="text-emerald-600">{nextLifetime}P</span></p>
                   </div>
-                  <div>
+                  {REWARD_SHOP_ITEMS.length > 0 && <div>
                     <p className="text-[10px] text-gray-500">🪙 잔액 P (상점 사용)</p>
                     <p className="text-lg font-bold text-amber-700">{curBalance}P → <span className="text-amber-600">{nextBalance}P</span></p>
-                  </div>
+                  </div>}
                 </div>
 
                 {/* 지급 포인트 입력 */}
@@ -34807,7 +37181,7 @@ async function loadStudentStudyDayMap(studentName) {
 // dayMap 으로부터 주간/월간/누적/스트릭 지표 계산
 function computeStudyMetrics(dayMap) {
   const today = new Date(); today.setHours(0,0,0,0);
-  const ymd = (d) => d.toISOString().split('T')[0];
+  const ymd = (d) => kstDateStr(d);
   const dow = today.getDay() || 7;
   const weekStart = new Date(today); weekStart.setDate(today.getDate() - (dow - 1));
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -34858,15 +37232,15 @@ function getThisWeekKey() {
   const monday = new Date(today);
   monday.setHours(0,0,0,0);
   monday.setDate(today.getDate() - (dow - 1));
-  return monday.toISOString().split('T')[0];
+  return kstDateStr(monday);
 }
 
 // ── 누적 자습 마일스톤 정의 (단위: 분) ───────────────────────
 const STUDY_MILESTONES = [
   { mins: 600,    label: '⏱ 10시간 달성',  reward: '+5P',                bonus: 5,  icon: '⏱' },
-  { mins: 3000,   label: '🌱 50시간 달성',  reward: '+10P · 자리 선택권', bonus: 10, icon: '🌱' },
-  { mins: 6000,   label: '🌿 100시간 달성', reward: '+20P · 숙제 면제권',  bonus: 20, icon: '🌿' },
-  { mins: 12000,  label: '🌳 200시간 달성', reward: '+50P · 재시험 면제권', bonus: 50, icon: '🌳' },
+  { mins: 3000,   label: '🌱 50시간 달성',  reward: '+10P', bonus: 10, icon: '🌱' },
+  { mins: 6000,   label: '🌿 100시간 달성', reward: '+20P',  bonus: 20, icon: '🌿' }, // 면제권은 탑 층수로만 (표기만 있고 지급 코드는 원래 없었음)
+  { mins: 12000,  label: '🌳 200시간 달성', reward: '+50P', bonus: 50, icon: '🌳' },
   { mins: 30000,  label: '🏅 500시간 — 자습 마스터', reward: '+100P · 칭호', bonus: 100, icon: '🏅' },
   { mins: 60000,  label: '👑 1000시간 — 자습 영주', reward: '+200P · 칭호', bonus: 200, icon: '👑' },
 ];
@@ -34882,7 +37256,7 @@ function getUnclaimedMilestones(totalMin, claimedList) {
 function StudyHeatmap({ dayMap, weeks = 13, compact = false }) {
   // 오늘부터 거꾸로 weeks*7일
   const today = new Date(); today.setHours(0,0,0,0);
-  const ymd = (d) => d.toISOString().split('T')[0];
+  const ymd = (d) => kstDateStr(d);
   const totalDays = weeks * 7;
   // 시작일: 오늘 - (totalDays - 1) 의 가장 가까운 월요일
   const start = new Date(today);
@@ -35078,7 +37452,7 @@ function SelfStudyHeroView({ students, saveStudents }) {
 
       {/* ⑤ 오늘 자습 1시간↑ 학생 → 즉시 칭찬 카톡 */}
       {(() => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = kstDateStr();
         const praisable = filtered.map(s => {
           const todayMin = (dayMaps[s.id] || {})[today] || 0;
           return { student: s, todayMin };
@@ -35788,11 +38162,30 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
       const finalList = baseList.map(s => {
         const ps = perStudentMap[s.name];
         if (!ps) return s;
+        // 🆕 tickets 병합 — 개인 문서(ps)는 '학생 기기의 미러'라 옛 캐시 기기가 0으로 덮을 수 있다.
+        //    새 사용 신청이 담겨 있으면(요청 수 증가) ps를 신뢰하고, 근거가 같으면 더 큰 쪽을 채택해
+        //    원장이 지급·복구한 잔액이 stale 미러에 지워지지 않게 한다.
+        const psReqs = Array.isArray(ps.ticketRequests) ? ps.ticketRequests : [];
+        const aReqs = Array.isArray(s.tower?.ticketRequests) ? s.tower.ticketRequests : [];
+        const psT = (ps.tickets && typeof ps.tickets === 'object') ? ps.tickets : null;
+        const aT = (s.tower?.tickets && typeof s.tower.tickets === 'object') ? s.tower.tickets : null;
+        let mergedTickets;
+        if (!psT) mergedTickets = aT || { homework: 0, retest: 0 };
+        else if (psReqs.length > aReqs.length) mergedTickets = psT; // 새 사용 발생 → 개인 문서 신뢰
+        else if (!aT) mergedTickets = psT;
+        else mergedTickets = {
+          ...psT,
+          homework: Math.max(Number(psT.homework) || 0, Number(aT.homework) || 0),
+          retest: Math.max(Number(psT.retest) || 0, Number(aT.retest) || 0),
+          ...(psT.passEase !== undefined || aT.passEase !== undefined
+            ? { passEase: Math.max(Number(psT.passEase) || 0, Number(aT.passEase) || 0) }
+            : {}),
+        };
         return {
           ...s,
           tower: {
             ...(s.tower || {}),
-            tickets: ps.tickets || s.tower?.tickets || { homework: 0, retest: 0 },
+            tickets: mergedTickets,
             ticketRequests: ps.ticketRequests || s.tower?.ticketRequests || [],
           }
         };
@@ -35876,13 +38269,47 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     const inLedger = (r.student.tower.usedMilestones || []).some(u => ms && u.m === ms);
     return !hasReward && !inLedger;
   };
-  const allRequests = allRequestsRaw.filter(r => !isDemoStudent(r.student));
+  // 🆕 '이미 끝난 신청' 판정 — 글로벌 신청함(C)의 pending을 그대로 믿지 않는다.
+  //    승인·거절 화면의 신청함 쓰기가 유실되면(서버 확인 지연 후 새로고침 등) C에만 pending이 남아,
+  //    학생 문서에는 승인/취소로 끝났거나 보상이 이미 복원된 건이 '대기'로 계속 나타났다
+  //    (2026-09-16 장정후 4건 + 6명 12건 확인). 아래 근거 중 하나면 끝난 것으로 본다:
+  //      ① 학생 문서(A)의 같은 신청이 approved/denied/cancelled
+  //      ② 탑 보상 사용 신청인데, 그 보상이 신청 '이후'에 복원됐거나(restoredAt) 사용 원장이 되돌려짐(revokedAt)
+  //      ③ 보상도 원장 기록도 없는 유령
+  const settledStatusOf = (r) => {
+    if (!r || r.status !== 'pending') return null;
+    const t = r.student?.tower;
+    const inA = (t?.ticketRequests || []).find(x => x.id === r.id);
+    if (inA && inA.status && inA.status !== 'pending') return { status: inA.status, resolvedAt: inA.resolvedAt, resolvedNote: inA.resolvedNote };
+    if (r.source !== 'milestone') return null;
+    if (!Array.isArray(t?.rewards)) return null; // 학생 데이터 미로드 → 판정 보류
+    const ms = Number((r.reason || '').match(/(\d+)\s*층/)?.[1]);
+    const req = r.requestedAt || '';
+    const rw = t.rewards.find(x => x.id === r.rewardId)
+      || t.rewards.filter(x => ms && x.earnedFromMilestone === ms).sort((a, b) => String(b.restoredAt || '').localeCompare(String(a.restoredAt || '')))[0];
+    if (rw && rw.status !== 'used' && rw.restoredAt && String(rw.restoredAt) > req) return { status: 'denied', resolvedAt: rw.restoredAt, resolvedNote: '보상 복원됨(자동 정리)' };
+    const led = (t.usedMilestones || []).find(u => ms && u.m === ms);
+    if (led && led.revokedAt && String(led.revokedAt) > req) return { status: 'denied', resolvedAt: led.revokedAt, resolvedNote: '사용 되돌림(자동 정리)' };
+    // ⚠️ '보상 기록 없음(유령)'은 하루 이상 지난 신청에만 적용한다.
+    //    이 화면의 학생 데이터는 최대 60초 묵은 것이라, 방금 보상을 고르고 바로 사용한 정상 신청이
+    //    '기록 없음'으로 보여 자동 거절된 적이 있다 (2026-09-19 장정후 80층 CT 면제권 2건).
+    //    ①②는 '끝났다는 적극적 증거'라 즉시 적용해도 안전하지만, ③은 '증거가 없음'이라 시간이 필요하다.
+    const ageMs = Date.now() - new Date(req || 0).getTime();
+    if (ageMs > 24 * 3600 * 1000 && milestoneReqPhantom(r)) return { status: 'denied', resolvedAt: new Date().toISOString(), resolvedNote: '보상 기록 없음(자동 정리)' };
+    return null;
+  };
+  const allRequests = allRequestsRaw.map(r => {
+    const s = settledStatusOf(r);
+    return s ? { ...r, ...s, _autoSettled: true } : r;
+  }).filter(r => !isDemoStudent(r.student));
 
   // pending: 유령 제거 + 마일스톤 중복 제거(학생+층 1건만)
   const seenMilestone = new Set();
   const pending = allRequests.filter(r => r.status === 'pending').filter(r => {
     if (r.source !== 'milestone') return true;
-    if (milestoneReqPhantom(r)) return false;
+    // 방금 들어온 신청은 학생 데이터가 아직 묵은 상태일 수 있으므로 유령으로 숨기지 않는다 (10분 유예)
+    const fresh = Date.now() - new Date(r.requestedAt || 0).getTime() < 10 * 60 * 1000;
+    if (!fresh && milestoneReqPhantom(r)) return false;
     const ms = Number((r.reason || '').match(/(\d+)\s*층/)?.[1]);
     const key = `${r.studentId || r.student?.id}:${ms || r.rewardId}`;
     if (seenMilestone.has(key)) return false; // 같은 층 중복 신청은 1건만
@@ -35901,6 +38328,17 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
   })).filter(b => b.homework > 0 || b.retest > 0).sort((a, b) => (b.homework + b.retest) - (a.homework + a.retest));
 
   // 글로벌 신청함 업데이트 헬퍼
+  // 🆕 서버 확인이 지연되면(window.storage.set → deferred/localOnly) 몇 번 더 시도하고,
+  //    그래도 안 되면 원장에게 알린다. 예전엔 조용히 넘어가서 신청함이 9/15 이후 한 번도 갱신되지 않았다.
+  const writeGlobalQueue = async (json) => {
+    if (!window.storage) return true;
+    for (let i = 0; i < 3; i++) {
+      const res = await window.storage.set('paran:ticket-requests', json);
+      if (!res?.deferred && !res?.localOnly) return true;
+      await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+    }
+    return false;
+  };
   const updateGlobalRequest = async (reqId, patch) => {
     try {
       // 우선 메모리 상태 갱신
@@ -35921,14 +38359,38 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
         : [...list, { id: reqId, ...patch }];
       const json = JSON.stringify(updated);
       localStorage.setItem('paran:ticket-requests', json);
-      if (window.storage) await window.storage.set('paran:ticket-requests', json);
+      const ok = await writeGlobalQueue(json);
+      if (!ok) alert('⚠️ 처리는 됐지만 서버 신청함 반영이 지연되고 있어요.\n학생 화면은 정상이며, 이 목록에 잠시 다시 보일 수 있습니다. 잠시 후 🔄 새로고침을 눌러 확인해 주세요.');
     } catch (e) { console.log('글로벌 신청함 업데이트 오류:', e); }
   };
+
+  // 🆕 자가 정리 — 화면에서 '이미 끝난 것'으로 판정된 신청은 글로벌 신청함에도 그 상태를 써 둔다
+  //    (다른 기기·다음 새로고침에서 또 대기로 보이지 않도록). 한 화면당 같은 건은 한 번만 시도.
+  const autoSettledRef = useRef(new Set());
+  useEffect(() => {
+    const todo = allRequests.filter(r => r._autoSettled && !autoSettledRef.current.has(r.id));
+    if (!todo.length) return;
+    todo.forEach(r => autoSettledRef.current.add(r.id));
+    (async () => {
+      try {
+        let list = [];
+        if (window.storage) { const g = await window.storage.get('paran:ticket-requests'); if (g?.value) list = JSON.parse(g.value); }
+        if (!list.length) return;
+        const fm = new Map(todo.map(r => [r.id, { status: r.status, resolvedAt: r.resolvedAt, resolvedNote: r.resolvedNote }]));
+        let changed = 0;
+        const next = list.map(x => (fm.has(x.id) && x.status === 'pending') ? (changed++, { ...x, ...fm.get(x.id) }) : x);
+        if (changed) { const json = JSON.stringify(next); try { localStorage.setItem('paran:ticket-requests', json); } catch (e) {} await writeGlobalQueue(json); console.log('🧹 신청함 자가 정리:', changed, '건'); }
+      } catch (e) { console.log('신청함 자가 정리 오류:', e); }
+    })();
+  }, [allRequests.length, globalRequests]); // eslint-disable-line
 
   // 🆕 처리 전 최신 상태 재확인 (멱등 가드) — 이미 승인/거절/취소된 요청의 중복 처리 차단
   //    반환: 'pending'(처리 가능) | 'resolved'(이미 처리됨) | 'cancelled'(학생이 취소함)
   const checkRequestFreshStatus = async (req) => {
     try {
+      // 0) 🆕 학생 문서·보상 상태로 이미 끝난 건이면 처리하지 않는다 (신청함 쓰기 유실로 남은 유령 차단)
+      const settled = settledStatusOf(req);
+      if (settled) return settled.status === 'cancelled' ? 'cancelled' : 'resolved';
       if (typeof window === 'undefined' || !window.storage) return 'pending';
       // 1) 학생 개인 문서 (가장 신뢰성 높은 채널)
       try {
@@ -35974,6 +38436,12 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     const newRequests = (st.tower?.ticketRequests || []).map(r =>
       r.id === reqId ? { ...r, status: 'approved', resolvedAt } : r
     );
+    // 🆕 글로벌 신청함에만 있던 신청이면 학생 레코드에도 '승인'으로 추가한다.
+    //    층수 계산(숙제 벌점 면제·통과 완화)은 학생 레코드의 ticketRequests만 보므로,
+    //    여기 없으면 승인해도 탑에는 면제가 적용되지 않았다.
+    if (!newRequests.some(r => r.id === reqId)) {
+      newRequests.push({ id: reqId, type: req.type, sessionDate: req.sessionDate, reason: req.reason || '', status: 'approved', resolvedAt, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt || resolvedAt });
+    }
     // freshStudents 기반으로 업데이트하여 다른 기기 변경사항 보존
     const updatedStudents = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, ticketRequests: newRequests } } : s);
     setFreshStudents(updatedStudents);
@@ -36025,7 +38493,7 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
           let modified = false;
           const exemptField = req.type === 'homework' ? 'homeworkExempt' : 'testExempt';
           const reasonField = req.type === 'homework' ? 'homeworkExemptReason' : 'testExemptReason';
-          const reasonText = (req.type === 'homework' ? '🎫 숙제 면제권' : '🛡️ 재시험 면제권') + ' 승인 (' + new Date().toISOString().slice(0, 10) + ')';
+          const reasonText = (req.type === 'homework' ? '🎫 숙제 면제권' : '🛡️ 재시험 면제권') + ' 승인 (' + kstDateStr() + ')';
           reportData.sessions = reportData.sessions.map(s => {
             if (s.date === req.sessionDate && !s[exemptField]) {
               modified = true;
@@ -36046,7 +38514,7 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
       } catch (e) { console.log('학습 보고서 면제 적용 오류:', e); }
     }
 
-    alert(`✅ ${st.name} 학생의 ${req.type === 'homework' ? '숙제' : '재시험'} 면제권 신청을 승인했습니다.`);
+    alert(`✅ ${st.name} 학생의 ${req.type === 'homework' ? '숙제 면제권' : req.type === 'pass-ease' ? '일일테스트 통과 완화권' : '재시험 면제권'} 신청을 승인했습니다.`);
   };
 
   const handleDeny = (req) => {
@@ -36058,6 +38526,16 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
   const submitDeny = async () => {
     const req = denyModal.request;
     const st = req.student;
+    // 🆕 승인과 같은 멱등 가드 — 학생이 이미 취소했거나 다른 탭이 처리한 신청을 거절하면
+    //    면제권이 한 번 더 환원돼 보유 장수가 늘어났다.
+    const freshStatus = await checkRequestFreshStatus(req);
+    if (freshStatus !== 'pending') {
+      alert(freshStatus === 'cancelled' ? '⚠️ 학생이 이미 취소한 신청입니다. 목록을 새로고침합니다.' : '⚠️ 이미 처리된 신청입니다. 목록을 새로고침합니다.');
+      setDenyModal(null);
+      setDenyReason('');
+      fetchFresh(true);
+      return;
+    }
     const resolvedAt = new Date().toISOString();
     const resolvedNote = denyReason.trim() || '사유 미기재';
     // 🆕 마일스톤 보상 사용 거절 → 티켓 환원 대신 보상 복원 (사용 취소 + 층수 환급)
@@ -36066,10 +38544,13 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
       const targetR = (st.tower?.rewards || []).find(r => r.id === req.rewardId)
         || (st.tower?.rewards || []).find(r => r.status === 'used' && Number(r.floorCost) === Number(req.floorCost));
       const restoredRewards = (st.tower?.rewards || []).map(r =>
-        (targetR && r.id === targetR.id) ? { ...r, status: 'available', usedAt: null, usedSessionDate: null } : r
+        (targetR && r.id === targetR.id)
+          ? { ...r, status: 'available', usedAt: null, usedSessionDate: null, restoredAt: resolvedAt } : r
       );
-      // 🆕 내구 사용 원장에서도 제거
-      const restoredLedger = (st.tower?.usedMilestones || []).filter(u => u.m !== (targetR?.earnedFromMilestone ?? Number(req.floorCost)));
+      // 🆕 내구 사용 원장은 지우지 않고 되돌림 표식(revokedAt)만 남긴다 (union 병합에 부활 방지)
+      const revokedM = targetR?.earnedFromMilestone ?? Number(req.floorCost);
+      const restoredLedger = (st.tower?.usedMilestones || []).map(u =>
+        u.m === revokedM ? { ...u, revokedAt: resolvedAt } : u);
       const updatedStudentsM = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, rewards: restoredRewards, usedMilestones: restoredLedger } } : s);
       setFreshStudents(updatedStudentsM);
       saveStudents(updatedStudentsM);
@@ -36086,6 +38567,9 @@ function TicketApprovalTab({ students, saveStudents, userType = 'teacher', isRea
     const newRequests = (st.tower?.ticketRequests || []).map(r =>
       r.id === req.id ? { ...r, status: 'denied', resolvedAt, resolvedNote } : r
     );
+    if (!newRequests.some(r => r.id === req.id)) {
+      newRequests.push({ id: req.id, type: req.type, sessionDate: req.sessionDate, reason: req.reason || '', status: 'denied', resolvedAt, resolvedNote, studentId: st.id, studentName: st.name, requestedAt: req.requestedAt || resolvedAt });
+    }
     const updatedStudents = freshStudents.map(s => s.id === st.id ? { ...s, tower: { ...s.tower, tickets: restored, ticketRequests: newRequests } } : s);
     setFreshStudents(updatedStudents);
     saveStudents(updatedStudents);
@@ -36724,7 +39208,7 @@ function NextLessonPrepCard({ studentName, reportData }) {
   const sorted = [...sessions].sort((a,b) => (b.date||'').localeCompare(a.date||''));
   const lastSession = sorted[0];
   const lastDate = lastSession?.date || '';
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
 
   // 지난 수업 오답 추출 (problemSets + tests)
   const ET_LABELS = { '개념':'개념','계산':'계산','해석':'해석','전략':'전략','조건':'조건','시간':'시간','단위':'단위','기타':'기타', careless:'계산', concept:'개념', understanding:'해석', formula:'개념', process:'전략', time:'시간', blank:'기타', reading:'조건', other:'기타' };
@@ -37134,7 +39618,7 @@ function SelfStudyTab({ student, students = [] }) {
   const [reviews, setReviews] = useState({});
   const [quizAnswerDraft, setQuizAnswerDraft] = useState({});
   const [form, setForm] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     hwMinutes: '',    // 숙제 시간 (분)
     hwWhat: '',       // 숙제 내용
     extraMinutes: '', // 숙제 외 수학 공부 (분)
@@ -37509,7 +39993,9 @@ function SelfStudyTab({ student, students = [] }) {
 
   // ★ 타이머 종료 시 자동 저장 (사용자 입력 없이 즉시 영구 보존)
   const autoSaveLog = async ({ type, minutes, startedAt, stoppedAt, elapsedSec }) => {
-    const todayDate = new Date(startedAt).toISOString().split('T')[0];
+    // 🆕 타이머 상태가 유실된 채 종료돼도(시각 없음/깨짐) 저장이 예외로 통째 날아가지 않게 방어
+    const safeIso = (v) => { const d = new Date(v ?? Date.now()); return isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString(); };
+    const todayDate = safeIso(startedAt).split('T')[0];
     // 하루 6시간 제한 검증
     const todayLogs = logs.filter(l => l.date === todayDate);
     const todayTotalMin = todayLogs.reduce((s, l) => s + (l.hwMinutes || 0) + (l.extraMinutes || 0), 0);
@@ -37530,8 +40016,8 @@ function SelfStudyTab({ student, students = [] }) {
       mood: form.mood,
       createdAt: new Date().toISOString(),
       // ★ 정밀 메타데이터 — 사후 검증/감사용
-      startedAt: new Date(startedAt).toISOString(),
-      stoppedAt: new Date(stoppedAt).toISOString(),
+      startedAt: safeIso(startedAt),
+      stoppedAt: safeIso(stoppedAt),
       elapsedSec,
       recordedBy: 'student-timer-auto',
       trustLevel: 1,
@@ -37625,10 +40111,10 @@ function SelfStudyTab({ student, students = [] }) {
   };
 
   // 최근 7일 통계
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const past7 = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() - i);
-    return d.toISOString().split('T')[0];
+    return kstDateStr(d);
   }).reverse();
   const dailyData = past7.map(d => {
     const dayLogs = logs.filter(l => l.date === d);
@@ -37766,7 +40252,7 @@ function SelfStudyTab({ student, students = [] }) {
           <div className="bg-white/20 rounded-xl px-3 py-2 text-center">
             <p className="text-xl font-bold">{logs.filter(l => {
               const d = new Date(); d.setDate(d.getDate() - 6);
-              return l.date >= d.toISOString().split('T')[0];
+              return l.date >= kstDateStr(d);
             }).length}회</p>
             <p className="text-xs text-teal-100">7일 기록 수</p>
           </div>
@@ -38316,8 +40802,8 @@ function WeeklyGrowthReport({ reportData, studentName }) {
     const now = new Date();
     const weekAgo = new Date(now); weekAgo.setDate(weekAgo.getDate() - 7);
     const twoWeeksAgo = new Date(now); twoWeeksAgo.setDate(twoWeeksAgo.getDate() - 14);
-    const weekStr = weekAgo.toISOString().split('T')[0];
-    const twoWeekStr = twoWeeksAgo.toISOString().split('T')[0];
+    const weekStr = kstDateStr(weekAgo);
+    const twoWeekStr = kstDateStr(twoWeeksAgo);
     
     const thisWeek = reportData.sessions.filter(s => s.date >= weekStr);
     const lastWeek = reportData.sessions.filter(s => s.date >= twoWeekStr && s.date < weekStr);
@@ -38582,7 +41068,7 @@ function DailyChallenge({ student }) {
   const [history, setHistory] = useState([]);
   const [showHint, setShowHint] = useState(false);
   
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   
   useEffect(() => {
     const load = async () => {
@@ -38596,7 +41082,7 @@ function DailyChallenge({ student }) {
           const sorted = (data.history || []).sort((a, b) => b.date.localeCompare(a.date));
           for (let i = 0; i < sorted.length; i++) {
             const d = new Date(); d.setDate(d.getDate() - i);
-            if (sorted[i]?.date === d.toISOString().split('T')[0] && sorted[i]?.correct) s++;
+            if (sorted[i]?.date === kstDateStr(d) && sorted[i]?.correct) s++;
             else break;
           }
           setStreak(s);
@@ -38745,7 +41231,7 @@ function MathMindsetTracker({ student }) {
     growthPoint: '', tomorrowGoal: ''
   });
   const [showHistory, setShowHistory] = useState(false);
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   
   // 6개 차원 정의 (상황 기반 문장)
   const DIMENSIONS = [
@@ -38883,7 +41369,7 @@ function MathMindsetTracker({ student }) {
     const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date));
     for (let i = 0; i < sorted.length; i++) {
       const d = new Date(); d.setDate(d.getDate() - i);
-      if (sorted[i]?.date === d.toISOString().split('T')[0]) s++;
+      if (sorted[i]?.date === kstDateStr(d)) s++;
       else break;
     }
     return s;
@@ -39178,7 +41664,7 @@ function StudyTimeViewer({ studentName, studentGrade, userType = 'parent' }) {
   const [teacherEditId, setTeacherEditId] = useState(null); // 수정 중인 log id
   const [showTeacherAdd, setShowTeacherAdd] = useState(false); // 추가 폼
   const [teacherForm, setTeacherForm] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     hwMinutes: '',
     hwWhat: '',
     extraMinutes: '',
@@ -39216,7 +41702,7 @@ function StudyTimeViewer({ studentName, studentGrade, userType = 'parent' }) {
     };
     await saveLogs([newLog, ...logs]);
     setShowTeacherAdd(false);
-    setTeacherForm({ date: new Date().toISOString().split('T')[0], hwMinutes: '', hwWhat: '', extraMinutes: '', extraWhat: '', mood: '📚' });
+    setTeacherForm({ date: kstDateStr(), hwMinutes: '', hwWhat: '', extraMinutes: '', extraWhat: '', mood: '📚' });
   };
 
   const teacherUpdateLog = async (id) => {
@@ -39472,7 +41958,7 @@ function StudyTimeViewer({ studentName, studentGrade, userType = 'parent' }) {
 
   const days = Array.from({ length: range }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() - i);
-    return d.toISOString().split('T')[0];
+    return kstDateStr(d);
   }).reverse();
 
   const totalDuration = (l) => (l.hwMinutes || 0) + (l.extraMinutes || 0) || l.duration || 0;
@@ -39563,7 +42049,7 @@ function StudyTimeViewer({ studentName, studentGrade, userType = 'parent' }) {
       {userType === 'teacher' && (
         <div>
           {!showTeacherAdd ? (
-            <button onClick={() => { setShowTeacherAdd(true); setTeacherEditId(null); setTeacherForm({ date: new Date().toISOString().split('T')[0], hwMinutes: '', hwWhat: '', extraMinutes: '', extraWhat: '', mood: '📚' }); }}
+            <button onClick={() => { setShowTeacherAdd(true); setTeacherEditId(null); setTeacherForm({ date: kstDateStr(), hwMinutes: '', hwWhat: '', extraMinutes: '', extraWhat: '', mood: '📚' }); }}
               className="w-full py-2.5 border-2 border-dashed border-teal-400 text-teal-600 rounded-xl text-sm font-bold hover:bg-teal-50 transition-all">
               ➕ 자습 기록 수동 추가
             </button>
@@ -39803,7 +42289,7 @@ function SimilarProblemModal({ note, student, onClose }) {
   const [selected, setSelected] = useState(new Set());
   const [dueDate, setDueDate] = useState(() => {
     const d = new Date(); d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
+    return kstDateStr(d);
   });
   const [teacherNote, setTeacherNote] = useState('');
   const [generating, setGenerating] = useState(false);
@@ -40310,6 +42796,14 @@ function StudentSimilarProblemsTab({ student, similarProblems, setSimilarProblem
 }
 
 // ========== 3. 오답노트 탭 ==========
+// 🔁 시험에서 온 오답 판정 — 오답노트는 교재·숙제 오답만 다루고, 시험 오답은 '오답 정복'이 전담한다.
+//    옛 버전 앱이 남아 있는 기기가 다시 만들어 넣어도 화면에 보이지 않도록 읽는 쪽에서도 걸러 준다.
+const isTestSourceNote = (n) => !!n && (
+  n.textbook === '시험' || n.source === 'test' ||
+  (typeof n.id === 'string' && (n.id.startsWith('test_') || n.id.startsWith('cl_test_')))
+);
+const excludeTestNotes = (list) => (Array.isArray(list) ? list.filter(n => !isTestSourceNote(n)) : []);
+
 function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
   // 오답 유형 영→한 변환 — 모든 옛 표기 → 문서 기준 8유형 통합 매핑
   const errorTypeKorean = (type) => {
@@ -40353,6 +42847,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
     correctAnswer: '',
     grade: '', // 학년
     semester: '', // 학기
+    term: '', // 📚 교재 학년·학기 (문제 DB 연결용, 예: 'M1-2')
     unit: '',
     type: '',
     explanation: '',
@@ -40363,6 +42858,30 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
   const reviewIntervals = [1, 3, 7, 14, 30, 60];
 
   const selectedStudent = students.find(s => s.id === selectedStudentId);
+
+  // 📚 오답 추가 창을 열 때 교재 학기 기본값 = 학생 학년 + 현재 학기
+  useEffect(() => {
+    if (showAddModal && selectedStudent) setNewNote(prev => ({ ...prev, term: defaultTermFor(selectedStudent) }));
+  }, [showAddModal, selectedStudentId]);
+
+  // 📚 문제 DB 연결 결과를 '지금의' 학생 목록에 반영해 저장 (bank 필드만 바꾼다)
+  const applyBankLinks = async (bankById) => {
+    if (isReadOnly || !selectedStudentId || !bankById || !Object.keys(bankById).length) return;
+    await saveStudents(students.map(s => s.id !== selectedStudentId ? s : {
+      ...s,
+      wrongNotes: (s.wrongNotes || []).map(n => bankById[n.id] ? { ...n, bank: bankById[n.id] } : n),
+    }));
+  };
+
+  // 📅 지난 학기 오답 정리 — 학생별 기준 학기 저장 + 그보다 앞선 오답을 오답 노트에서 뺀다 (수업 기록은 그대로)
+  const applyWrongNoteCutoff = async (cutoffById) => {
+    if (isReadOnly || !cutoffById || !Object.keys(cutoffById).length) return;
+    await saveStudents(students.map(s => {
+      const c = cutoffById[String(s.id)];
+      if (!c) return s;
+      return { ...s, wrongNoteCutoff: c, wrongNotes: (s.wrongNotes || []).filter(n => !isBeforeCutoff(n, c)) };
+    }));
+  };
 
   // 마스터리맵/취약점분석용 reportData 로드
   useEffect(() => {
@@ -40460,7 +42979,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
   const generateWrongNotesReport = () => {
     if (!selectedStudent) return;
     
-    const wrongNotes = selectedStudent.wrongNotes || [];
+    const wrongNotes = excludeTestNotes(selectedStudent.wrongNotes); // 시험 오답 제외 (오답 정복 전담)
     const unconqueredNotes = wrongNotes.filter(n => !n.conquered);
     const conqueredNotes = wrongNotes.filter(n => n.conquered);
     
@@ -40558,7 +43077,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${selectedStudent.name}_오답분석보고서_${new Date().toISOString().split('T')[0]}.doc`;
+    link.download = `${selectedStudent.name}_오답분석보고서_${kstDateStr()}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -40571,9 +43090,10 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
     if (isReadOnly) { alert('읽기 전용 모드입니다.'); return; }
     if (!selectedStudent || (!newNote.textbook && !newNote.page)) return;
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = kstDateStr();
     const note = {
       ...newNote,
+      term: newNote.textbook === '시험' ? '' : (newNote.term || ''),
       id: Date.now().toString(),
       createdAt: new Date().toISOString(),
       conquered: false,
@@ -40628,7 +43148,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
               ...n,
               reviewCount: reviewCount,
               reviewHistory: newHistory,
-              nextReviewDate: nextDate.toISOString().split('T')[0],
+              nextReviewDate: kstDateStr(nextDate),
               reviewStatus: isCompleted ? 'completed' : 'reviewing',
               conquered: isCompleted,
               conqueredAt: isCompleted ? new Date().toISOString() : n.conqueredAt
@@ -40687,12 +43207,12 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
 
   const typeOptions = ['계산 실수', '개념 부족', '문제 이해 오류', '공식 암기 부족', '시간 부족', '기타'];
 
-  const wrongNotes = selectedStudent?.wrongNotes || [];
+  const wrongNotes = excludeTestNotes(selectedStudent?.wrongNotes); // 시험 오답 제외 (오답 정복 전담)
   const unconqueredNotes = wrongNotes.filter(n => !n.conquered);
   const conqueredNotes = wrongNotes.filter(n => n.conquered);
 
   // 오늘 복습할 문제
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const todayReviewNotes = unconqueredNotes.filter(n => 
     (n.nextReviewDate || today) <= today
   );
@@ -40849,6 +43369,8 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
             <Users size={20} className="text-blue-600" />
             학생 선택
           </h3>
+          {/* 📅 지난 학기 오답 정리 */}
+          <WrongNoteCleanup students={students} onApply={applyWrongNoteCutoff} disabled={isReadOnly} />
           <div className="space-y-2 max-h-96 overflow-y-auto">
             {students.length === 0 ? (
               <p className="text-gray-400 text-center py-8">
@@ -40965,7 +43487,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                 <div className="px-4 pb-4 space-y-3">
                   {(() => {
                     const rc = selectedStudent?.reviewControl || {};
-                    const todayStr = new Date().toISOString().split('T')[0];
+                    const todayStr = kstDateStr();
                     const unconqCount = wrongNotes.filter(n => !n.conquered).length;
                     const conqueredCount = wrongNotes.filter(n => n.conquered).length;
                     const reviewDueCount = wrongNotes.filter(n => !n.conquered && n.nextReviewDate && n.nextReviewDate <= todayStr).length;
@@ -41246,7 +43768,7 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                 if (tbEntries.length === 0) return null;
 
                 // 오늘 날짜 seed로 후보 5문제 선택 (매일 갱신)
-                const todaySeed = parseInt(new Date().toISOString().slice(0, 10).replace(/-/g, '')) || 1;
+                const todaySeed = parseInt(kstDateStr().replace(/-/g, '')) || 1;
                 const pickProblems = (notes) => {
                   const seed = todaySeed % (notes.length || 1);
                   const result = [];
@@ -41589,6 +44111,11 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                 </button>
               </div>
 
+              {/* 📚 문제 DB 연결 (유형·오개념 꼬리표 붙이기) */}
+              {!isReadOnly && (
+                <BankLinkButton student={selectedStudent} notes={wrongNotes} onApply={applyBankLinks} />
+              )}
+
               {/* 미정복 문제 */}
               <div className="bg-white rounded-xl shadow-lg p-4">
                 <h4 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
@@ -41651,8 +44178,9 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                             {note.sessionDate && (
                               <span className="text-xs text-gray-400">{note.sessionDate}</span>
                             )}
+                            <BankBadge note={note} />
                           </div>
-                          
+
                           {/* 복습 기록 박스 */}
                           <div className="p-2 bg-white rounded border mb-2">
                             <div className="flex items-center justify-between mb-1">
@@ -41959,7 +44487,12 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                   />
                 </div>
               )}
-              
+
+              {/* 📚 교재 학년·학기 (문제 DB 연결용) */}
+              {newNote.textbook && newNote.textbook !== '시험' && (
+                <TermSelect value={newNote.term} onChange={(v) => setNewNote(prev => ({ ...prev, term: v }))} />
+              )}
+
               {/* 페이지/번호 */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -42127,7 +44660,7 @@ function HomeworkTab({ students, saveStudents }) {
   const [newHomework, setNewHomework] = useState({
     title: '',
     description: '',
-    dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    dueDate: kstDateStr(Date.now() + 7 * 24 * 60 * 60 * 1000),
     assignTo: [] // 학생 ID 배열
   });
 
@@ -42272,7 +44805,7 @@ function HomeworkTab({ students, saveStudents }) {
     setNewHomework({
       title: '',
       description: '',
-      dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+      dueDate: kstDateStr(Date.now() + 7 * 24 * 60 * 60 * 1000),
       assignTo: []
     });
   };
@@ -42280,7 +44813,7 @@ function HomeworkTab({ students, saveStudents }) {
   // 일반 숙제 완료 처리
   const toggleHomeworkComplete = async (studentId, homeworkId) => {
     // 🆕 과제 완료 상태 판정 (문자열/불리언 모두 지원)
-    const isCompletedStatus = (v) => v === true || v === 'completed';
+    const isCompletedStatus = (v) => v === true || v === 'completed' || v === 'exempt'; // 🎫 면제권으로 면제한 과제는 남은 숙제로 치지 않는다
     // 🆕 크로스 소스 동기화 대상 정보 찾기
     const targetStudent = students.find(s => s.id === studentId);
     const targetHw = targetStudent?.homework?.find(h => h.id === homeworkId);
@@ -42350,7 +44883,7 @@ function HomeworkTab({ students, saveStudents }) {
     : students.filter(s => s.className === selectedClass);
 
   // 통계 계산 (일반 숙제 + 학습보고서 과제)
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   
   // 일반 숙제 통계
   const generalHomework = students.reduce((sum, s) => sum + (s.homework?.length || 0), 0);
@@ -43070,7 +45603,7 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
                 wrong,
                 total: answers.length,
                 percent: Math.round((correct / answers.length) * 100),
-                passed: session.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                passed: (session.testType === '기타' || isPassNotApplied(reportData, session.date)) ? null : wrong <= (reportData?.passThreshold ?? 5)
               });
             }
           }
@@ -43091,7 +45624,7 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
                   wrong,
                   total: answers.length,
                   percent: Math.round((correct / answers.length) * 100),
-                  passed: test.testType === '기타' ? null : wrong <= (reportData?.passThreshold ?? 5)
+                  passed: (test.testType === '기타' || isPassNotApplied(reportData, session.date)) ? null : wrong <= (reportData?.passThreshold ?? 5)
                 });
               }
             }
@@ -43237,8 +45770,8 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
           <p className="text-xs text-gray-500">뱃지</p>
         </div>
       </div>
-      {/* 담당 선생님 표시 (원장만) */}
-      {userType === 'director' && teachers.length > 0 && (
+      {/* 담당 선생님 표시 (원장·최고관리자) */}
+      {(userType === 'director' || userType === 'superadmin') && teachers.length > 0 && (
         <div className="mt-3 flex items-center gap-2">
           <span className="text-xs text-gray-500 flex-shrink-0">👨‍🏫 담당:</span>
           <select
@@ -43611,8 +46144,8 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
                     <p className="text-xs text-blue-600 mt-1">학부모/학생 로그인 시 사용됩니다</p>
                   </div>
 
-                  {/* 담당 선생님 배정 (원장만 표시) */}
-                  {userType === 'director' && teachers.length > 0 && (
+                  {/* 담당 선생님 배정 (원장·최고관리자 — 2026-10-19 최고관리자 로그인에서 칸이 안 보이던 문제) */}
+                  {(userType === 'director' || userType === 'superadmin') && teachers.length > 0 && (
                     <div className="bg-orange-50 p-3 rounded-lg border border-orange-200">
                       <label className="block text-sm font-medium mb-1 text-orange-800">👨‍🏫 담당 선생님 배정</label>
                       <select
@@ -43986,8 +46519,8 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
                     />
                   </div>
 
-                  {/* 담당 선생님 변경 (원장만) */}
-                  {userType === 'director' && teachers.length > 0 && (
+                  {/* 담당 선생님 변경 (원장·최고관리자) */}
+                  {(userType === 'director' || userType === 'superadmin') && teachers.length > 0 && (
                     <div className="bg-orange-50 p-3 rounded-lg border border-orange-200">
                       <label className="block text-sm font-medium mb-1 text-orange-800">👨‍🏫 담당 선생님</label>
                       <select
@@ -44457,7 +46990,7 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
                           </thead>
                           <tbody>
                             {graphData.tests.map((t, idx) => (
-                              <tr key={idx} className={`border-t ${t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
+                              <tr key={idx} className={`border-t ${t.passed === null ? '' : t.passed ? 'bg-green-50' : 'bg-red-50'}`}>
                                 <td className="p-2">{t.date}</td>
                                 <td className="p-2">{t.name}{t.scope ? ` (${t.scope})` : ''}</td>
                                 <td className="p-2 text-center font-bold">{t.correct}/{t.total}</td>
@@ -44570,6 +47103,557 @@ function StudentManagementTab({ students, saveStudents, teachers = [], userType 
 }
 
 // ========== 오답 문제 은행 탭 ==========
+// ========== 🔁 오답 정복 탭 (선생님/원장) ==========
+//   일일·주간·월말테스트의 오답만 뽑아 재시험지를 만들고, 오답이 0이 될 때까지 반복한다.
+//   1회차는 시험 기록에서 자동 파생되므로 선생님 추가 입력이 없다.
+function ConquestTab({ students, isReadOnly = false }) {
+  const [studentName, setStudentName] = useState('');
+  const [reportData, setReportData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState({});     // { [key]: 'right'|'wrong'|'' } — 저장 전 채점 표시
+  // 📅 날짜 검색 — 시험 본 날짜(from~to)로 남은 오답·확인 문제를 거른다 (2026-10-14). 비우면 전체
+  const [dateFilter, setDateFilter] = useState({ from: '', to: '' });
+  const dateActive = !!(dateFilter.from || dateFilter.to);
+  const inDate = (d) => (!dateFilter.from || String(d) >= dateFilter.from) && (!dateFilter.to || String(d) <= dateFilter.to);
+  const [saving, setSaving] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+  // 🆕 기간 필터 — 4월부터 누적된 오답이 학생당 수백 개라, 전부 띄우면 재시험지를 쓸 수 없다.
+  //    기본은 최근 4주. 정복은 '최근에 틀린 것을 바로 다시 푸는' 것이 목적이므로 이게 맞다.
+  const [periodDays, setPeriodDays] = useState(28);
+  // 📋 할 일 목록 — 학생을 고르기 전에 '오늘 누구에게 무엇을 해야 하는지'를 먼저 보여준다.
+  //    담당 학생이 스무 명이면 한 명씩 눌러 확인하다 지쳐 기능이 안 돌아가기 때문.
+  const [mode, setMode] = useState('todo');       // 'todo' | 'student'
+  const [allReports, setAllReports] = useState(null);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const today = kstDateStr();
+  const cutoff = periodDays ? addDaysStr(today, -periodDays) : '0000-01-01';
+  const weekAgo = addDaysStr(today, -7);
+
+  const activeStudents = React.useMemo(
+    () => (students || []).filter(s => !isInactiveStudent(s)), [students]);
+
+  const loadReport = async (name) => {
+    if (!name) { setReportData(null); return; }
+    setLoading(true);
+    setReportData(await fetchStudentReport(name));
+    setLoading(false);
+  };
+
+  useEffect(() => { setPending({}); loadReport(studentName); /* eslint-disable-next-line */ }, [studentName]);
+
+  // 담당 학생 전체를 한 번만 읽는다 (공용 캐시 + 병렬 8개, 폴링 없음)
+  const loadAllReports = async () => {
+    setLoadProgress(0);
+    setAllReports(await fetchReportsFor(activeStudents.map(s => s.name), {
+      onProgress: (done) => setLoadProgress(done),
+    }));
+  };
+  useEffect(() => { if (mode === 'todo' && allReports === null) loadAllReports(); /* eslint-disable-next-line */ }, [mode, activeStudents.length]);
+
+  // 학생별 오늘 할 일 계산
+  const todoRows = React.useMemo(() => {
+    if (!allReports) return [];
+    return activeStudents.map(s => {
+      const rd = allReports[s.name];
+      if (!rd) return { student: s, missing: true, open: 0, verify: 0 };
+      const cards = buildConquestCards(rd, today).filter(c => c.date >= cutoff);
+      const openC = cards.filter(c => c.status === 'open');
+      const verifyC = cards.filter(c => c.status === 'verify');
+      const attemptDates = (rd.conquests || []).flatMap(c => (c.attempts || []).map(a => a.date)).filter(Boolean).sort();
+      // 🆕 오늘의 작업 단위 = '가장 최근에 본 시험 하나'.
+      //    4주치를 한꺼번에 내밀면 학생당 44~108문제가 되어 시작할 엄두가 안 난다.
+      //    누적분은 뒤에 숫자로만 보여주고, 버튼은 최근 시험 한 개만 뽑도록 한다.
+      let latest = null;
+      openC.forEach(c => {
+        const k = `${c.date}|${c.testName}`;
+        if (!latest || c.date > latest.date || (c.date === latest.date && k !== latest.k && c.no < 0)) {
+          if (!latest || c.date > latest.date) latest = { k, date: c.date, testName: c.testName, items: [] };
+        }
+      });
+      if (latest) latest.items = openC.filter(c => c.date === latest.date && c.testName === latest.testName);
+      return {
+        student: s,
+        open: openC.length, verify: verifyC.length,
+        openCards: openC, verifyCards: verifyC,
+        latest,                       // { date, testName, items } — 오늘 뽑을 재시험지
+        backlog: openC.length - (latest?.items.length || 0),
+        lastGraded: attemptDates.length ? attemptDates[attemptDates.length - 1] : null,
+        weekConquered: cards.filter(c => c.conqueredAt && c.conqueredAt >= weekAgo).length,
+      };
+    });
+  }, [allReports, activeStudents, today, cutoff, weekAgo]);
+
+  // 최근 시험이 최신인 학생부터 (오늘 수업에서 바로 쓸 순서)
+  const needRetest = todoRows.filter(r => r.open > 0)
+    .sort((a, b) => (b.latest?.date || '').localeCompare(a.latest?.date || '') || b.open - a.open);
+  const needVerify = todoRows.filter(r => r.verify > 0);
+  const clearRows = todoRows.filter(r => r.open === 0 && r.verify === 0 && !r.missing);
+  const weekConqueredTotal = todoRows.reduce((n, r) => n + (r.weekConquered || 0), 0);
+  const daysAgo = (d) => d ? Math.round((new Date(today + 'T03:00:00Z') - new Date(d + 'T03:00:00Z')) / 86400000) : null;
+
+  const goStudent = (name) => { setStudentName(name); setMode('student'); };
+
+  const allCards = React.useMemo(() => reportData ? buildConquestCards(reportData, today) : [], [reportData, today]);
+  const cards = React.useMemo(() => allCards.filter(c => c.date >= cutoff), [allCards, cutoff]);
+  const open = cards.filter(c => c.status === 'open');
+  const verify = cards.filter(c => c.status === 'verify');
+  const done = cards.filter(c => c.status === 'conquered');
+  const todoAll = [...open, ...verify];
+  const todo = dateActive ? todoAll.filter(c => inDate(c.date)) : todoAll;
+  const stats = React.useMemo(() => conquestStats(cards, '0000-01-01', '9999-12-31'), [cards]);
+
+  // 원시험별 묶기
+  const groupBySource = (list) => {
+    const m = new Map();
+    list.forEach(c => {
+      const k = `${c.date}|${c.testName}|${c.scope}`;
+      if (!m.has(k)) m.set(k, { date: c.date, testName: c.testName, scope: c.scope, items: [] });
+      m.get(k).items.push(c);
+    });
+    return [...m.values()].sort((a, b) => b.date.localeCompare(a.date))
+      .map(g => ({ ...g, items: g.items.sort((a, b) => a.no - b.no) }));
+  };
+
+  // 📄 재시험지 워드 출력 (list를 주면 그 문제들만, 없으면 기간 내 전체)
+  const downloadSheet = (list = null, tag = '', forName = '') => {
+    const target = list || todo;
+    const who = forName || studentName;
+    if (!target.length) { alert('재시험할 오답이 없습니다.'); return; }
+    if (target.length > 60 && !window.confirm(
+      `${target.length}문제입니다. 한 번에 풀기 어려울 수 있어요.\n` +
+      `시험별로 나눠 뽑으시려면 취소를 누르고 각 시험의 "이 시험만" 버튼을 쓰세요.\n\n그대로 만들까요?`)) return;
+    const groups = groupBySource(target);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const body = groups.map(g => `
+      <div class="grp">
+        <div class="ghead">${esc(g.date)} · ${esc(g.testName)}${g.scope ? ' · ' + esc(g.scope) : ''}
+          <span class="cnt">${g.items.length}문제</span></div>
+        ${g.items.map(c => `
+          <div class="q">
+            <div class="qno">${c.no}번<span class="rd">${c.rounds}회차${c.status === 'verify' ? ' · 확인' : ''}</span></div>
+            <div class="space"></div>
+          </div>`).join('')}
+      </div>`).join('');
+    const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>오답 재시험지</title><style>
+      @page { margin: 1.6cm 1.4cm; }
+      body { font-family:'Malgun Gothic','맑은 고딕',sans-serif; color:#111827; font-size:11pt; }
+      h1 { font-size:17pt; color:#1e3a8a; margin:0 0 4pt; border-bottom:1.2pt solid #1e3a8a; padding-bottom:5pt; }
+      .sub { color:#6b7280; font-size:9.5pt; margin:0 0 12pt; }
+      .guide { border:0.7pt solid #cbd5e1; background:#f8fafc; padding:8pt 11pt; font-size:9.5pt; margin-bottom:12pt; }
+      .grp { margin-bottom:14pt; }
+      .ghead { background:#eff6ff; border-left:3.5pt solid #2563eb; color:#1e3a8a; font-weight:800;
+               font-size:11pt; padding:5pt 9pt; margin-bottom:6pt; }
+      .cnt { float:right; font-weight:700; color:#2563eb; font-size:9.5pt; }
+      .q { border:0.6pt solid #cbd5e1; padding:6pt 9pt; margin-bottom:7pt; }
+      .qno { font-weight:800; font-size:11pt; color:#0f172a; }
+      .rd { float:right; font-weight:600; font-size:9pt; color:#b45309; }
+      .space { height:78pt; border-bottom:0.4pt dashed #cbd5e1; }
+      .foot { margin-top:16pt; padding-top:8pt; border-top:0.7pt solid #cbd5e1; color:#94a3b8; font-size:8.5pt; text-align:center; }
+    </style></head><body>
+      <h1>🔁 오답 재시험지 — ${esc(who)}</h1>
+      <p class="sub">${esc(today)} · 총 ${target.length}문제 · 파란수학학원 몰입관</p>
+      <div class="guide"><b>푸는 방법.</b> 원래 시험지에서 아래 번호의 문제를 찾아 다시 풉니다.
+        답만 쓰지 말고 <b>풀이 과정을 그대로 써 주세요.</b> 같은 문제를 <b>연속 두 번</b> 맞히면 정복입니다.</div>
+      ${body}
+      <div class="foot">© 파란수학학원 몰입관 · 오답 정복 · ${esc(today)}</div>
+    </body></html>`;
+    const blob = new Blob(['﻿', html], { type: 'application/msword' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${who}_오답재시험지${tag ? '_' + tag : ''}_${today.replace(/-/g, '')}.doc`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  // ✏️ 채점 시작
+  // 🆕 목록에서 바로 채점 — 칩을 누르면 미채점 → O → X → 미채점 순으로 바뀐다.
+  //    누를 때마다 저장하지 않는다. 보고서가 학생당 160~300KB라 통째로 다시 쓰기 때문에,
+  //    화면에서만 모아 두었다가 아래 저장 막대에서 한 번에 기록한다.
+  const cycleMark = (c) => {
+    if (isReadOnly) { alert('읽기 전용 모드입니다.'); return; }
+    setPending(prev => {
+      const cur = prev[c.key] !== undefined ? prev[c.key] : (c.todayResult || '');
+      const next = cur === '' ? 'right' : cur === 'right' ? 'wrong' : '';
+      const saved = c.todayResult || '';
+      const out = { ...prev };
+      if (next === saved) delete out[c.key];   // 저장된 값과 같아지면 변경 목록에서 뺀다
+      else out[c.key] = next;
+      return out;
+    });
+  };
+  const markOf = (c) => (pending[c.key] !== undefined ? pending[c.key] : (c.todayResult || ''));
+  const pendingCount = Object.keys(pending).length;
+
+  const saveGrading = async () => {
+    const filled = Object.entries(pending)
+      .filter(([, v]) => v === 'right' || v === 'wrong')
+      .map(([key, result]) => ({ key, result }));
+    if (!filled.length) { alert('채점한 문제가 없습니다.'); return; }
+    setSaving(true);
+    try {
+      // 저장 직전 최신 보고서를 다시 읽어 병합 — 다른 화면의 동시 수정 보존 (캐시 무시)
+      const fresh = (await fetchStudentReport(studentName, { force: true })) || reportData;
+      const updated = { ...fresh, conquests: appendConquestAttempts(fresh, filled, today) };
+      const json = JSON.stringify(updated);
+      if (window.storage) {
+        await window.storage.set(`paran:report:${studentName}`, json, true);
+        await window.storage.set(`report:${studentName}`, json, true);
+      }
+      try {
+        localStorage.setItem(`paran:report:${studentName}`, json);
+        localStorage.setItem(`report:${studentName}`, json);
+      } catch (e) {}
+      invalidateReport(studentName); // 🆕 저장했으니 캐시를 버려 다른 화면이 최신을 읽게 한다
+      setReportData(updated);
+      setAllReports(prev => prev ? { ...prev, [studentName]: updated } : prev);
+      setPending({});
+      const rights = filled.filter(r => r.result === 'right').length;
+      alert(`✅ 채점 저장 완료\n\n정답 ${rights}개 · 오답 ${filled.length - rights}개\n(연속 2회 정답이면 정복 처리됩니다)`);
+    } catch (e) {
+      console.error('정복 채점 저장 실패:', e);
+      alert('저장에 실패했습니다. 다시 시도해 주세요.');
+    }
+    setSaving(false);
+  };
+
+  const etOptions = ['개념', '계산', '해석', '전략', '조건', '시간', '단위', '기타'];
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl shadow p-4">
+        <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+          <h2 className="text-lg font-bold flex items-center gap-2">🔁 오답 정복</h2>
+          <div className="flex gap-1.5">
+            <button onClick={() => setMode('todo')}
+              className={`px-3 py-1.5 rounded text-xs font-bold ${mode === 'todo' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}>
+              📋 오늘 할 일
+            </button>
+            <button onClick={() => setMode('student')}
+              className={`px-3 py-1.5 rounded text-xs font-bold ${mode === 'student' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}>
+              👤 학생별 보기
+            </button>
+          </div>
+        </div>
+        <p className="text-xs text-gray-500 mb-3">
+          일일·주간·월말테스트의 오답만 모아 반복해서 풉니다. 1회차는 시험 기록에서 자동으로 만들어집니다.
+          같은 문제를 <b>연속 2번</b> 맞히면 정복, 정복 <b>7일 뒤</b> 확인 문제가 한 번 더 나옵니다.
+        </p>
+        {mode === 'student' && (
+          <select value={studentName} onChange={e => setStudentName(e.target.value)}
+            className="w-full px-3 py-2 border rounded-lg text-sm">
+            <option value="">학생을 선택하세요</option>
+            {activeStudents.slice().sort((a, b) => (a.className || '').localeCompare(b.className || '') || a.name.localeCompare(b.name))
+              .map(s => <option key={s.id} value={s.name}>{s.name} ({s.className || '-'})</option>)}
+          </select>
+        )}
+        {/* 기간 선택 — 누적 오답이 많아 기본은 최근 4주 */}
+        <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+          <span className="text-[11px] text-gray-500 font-bold mr-1">기간</span>
+          {[{ d: 14, l: '최근 2주' }, { d: 28, l: '최근 4주' }, { d: 90, l: '3개월' }, { d: 0, l: '전체' }].map(p => (
+            <button key={p.d} onClick={() => setPeriodDays(p.d)}
+              className={`px-2.5 py-1 rounded text-[11px] font-bold ${periodDays === p.d ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}`}>
+              {p.l}
+            </button>
+          ))}
+          {reportData && allCards.length > cards.length && (
+            <span className="text-[10px] text-gray-400 ml-1">전체 {allCards.length}개 중 {cards.length}개 표시</span>
+          )}
+        </div>
+      </div>
+
+      {/* ===== 📋 오늘 할 일 ===== */}
+      {mode === 'todo' && (
+        allReports === null ? (
+          <div className="bg-white rounded-xl shadow p-6 text-center">
+            <p className="text-sm text-gray-600 font-bold mb-2">담당 학생 자료를 읽는 중…</p>
+            <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
+              <div className="bg-blue-500 h-2 transition-all" style={{ width: `${activeStudents.length ? (loadProgress / activeStudents.length) * 100 : 0}%` }} />
+            </div>
+            <p className="text-xs text-gray-400 mt-2">{loadProgress} / {activeStudents.length}명</p>
+          </div>
+        ) : (
+          <>
+            {/* 요약 줄 */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              {[
+                { label: '담당 학생', value: todoRows.length, color: 'bg-gray-50 text-gray-700 border-gray-200' },
+                { label: '재시험 필요', value: needRetest.length, color: 'bg-red-50 text-red-700 border-red-200' },
+                { label: '확인 문제', value: needVerify.length, color: 'bg-amber-50 text-amber-700 border-amber-200' },
+                { label: '이번 주 정복', value: weekConqueredTotal, color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+              ].map(x => (
+                <div key={x.label} className={`rounded-xl border p-3 text-center ${x.color}`}>
+                  <p className="text-2xl font-black">{x.value}</p>
+                  <p className="text-[11px] font-bold mt-0.5">{x.label}</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end">
+              <button onClick={() => { setAllReports(null); }}
+                className="px-3 py-1.5 bg-gray-100 text-gray-700 rounded text-xs font-bold">🔄 다시 읽기</button>
+            </div>
+
+            {/* 🔔 확인 문제 */}
+            {needVerify.length > 0 && (
+              <div className="bg-white rounded-xl shadow p-4">
+                <h3 className="font-bold text-amber-800 text-sm mb-2">🔔 확인 문제 볼 학생 ({needVerify.length})</h3>
+                <p className="text-[11px] text-gray-500 mb-2">정복한 지 7일이 지났습니다. 진짜 아는지 한 번 더 확인합니다.</p>
+                <div className="space-y-1.5">
+                  {needVerify.map(r => (
+                    <div key={r.student.id} className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                      <button onClick={() => goStudent(r.student.name)} className="font-bold text-sm text-amber-900 w-14 text-left flex-shrink-0 truncate">{r.student.name}</button>
+                      <span className="text-[11px] text-gray-500 flex-1 min-w-0 truncate">{r.student.className || '-'} · {r.verify}문제</span>
+                      <button onClick={() => downloadSheet(r.verifyCards, '확인', r.student.name)}
+                        className="px-2.5 py-1 bg-amber-500 text-white rounded text-[11px] font-bold flex-shrink-0">확인지 📄</button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 🔴 재시험 필요 */}
+            <div className="bg-white rounded-xl shadow p-4">
+              <h3 className="font-bold text-red-700 text-sm mb-2">🔴 재시험지 뽑아야 할 학생 ({needRetest.length})</h3>
+              {needRetest.length === 0 ? (
+                <p className="text-sm text-emerald-600 font-bold text-center py-4">🎉 담당 학생 모두 정복 완료!</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {needRetest.map(r => {
+                    const ago = daysAgo(r.lastGraded);
+                    return (
+                      <div key={r.student.id} className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-lg p-2">
+                        <button onClick={() => goStudent(r.student.name)} className="font-bold text-sm text-red-900 w-14 text-left flex-shrink-0 truncate">{r.student.name}</button>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] text-gray-700 truncate">
+                            {r.latest
+                              ? <>{r.latest.date.slice(5)} {r.latest.testName}에서 <b className="text-red-700">{r.latest.items.length}문제</b></>
+                              : <><b className="text-red-700">{r.open}문제</b></>}
+                          </p>
+                          <p className="text-[10px] text-gray-400 truncate">
+                            {r.student.className || '-'}
+                            {r.backlog > 0 && <> · 이전 누적 {r.backlog}개</>}
+                            {' · '}
+                            {r.lastGraded ? `마지막 채점 ${ago === 0 ? '오늘' : ago + '일 전'}` : '재시험 기록 없음'}
+                          </p>
+                        </div>
+                        <button onClick={() => downloadSheet(r.latest ? r.latest.items : r.openCards, '', r.student.name)}
+                          className="px-2.5 py-1 bg-indigo-600 text-white rounded text-[11px] font-bold flex-shrink-0">재시험지 📄</button>
+                        <button onClick={() => goStudent(r.student.name)}
+                          className="px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-bold flex-shrink-0">채점 ✏️</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* ✅ 할 일 없음 */}
+            {clearRows.length > 0 && (
+              <div className="bg-white rounded-xl shadow p-4">
+                <h3 className="font-bold text-gray-700 text-sm mb-2">✅ 오늘 할 일 없음 ({clearRows.length})</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {clearRows.map(r => (
+                    <button key={r.student.id} onClick={() => goStudent(r.student.name)}
+                      className="px-2 py-1 bg-emerald-50 border border-emerald-200 rounded text-[11px] text-emerald-800 font-medium">
+                      {r.student.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {todoRows.some(r => r.missing) && (
+              <p className="text-[11px] text-gray-400 text-center">
+                학습 보고서가 없는 학생 {todoRows.filter(r => r.missing).length}명은 목록에서 제외했습니다.
+              </p>
+            )}
+          </>
+        )
+      )}
+
+      {mode === 'student' && studentName && !loading && !reportData && (
+        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 text-sm text-yellow-800">
+          이 학생의 학습 보고서를 찾지 못했습니다. 보고서가 작성된 뒤 오답이 표시됩니다.
+        </div>
+      )}
+
+      {mode === 'student' && studentName && reportData && (
+        <>
+          {/* 요약 */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {[
+              { label: '남은 오답', value: open.length, color: 'bg-red-50 text-red-700 border-red-200' },
+              { label: '확인 대기', value: verify.length, color: 'bg-amber-50 text-amber-700 border-amber-200' },
+              { label: '정복 완료', value: done.length, color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+              { label: '정복률', value: stats.conquestRate === null ? '-' : stats.conquestRate + '%', color: 'bg-blue-50 text-blue-700 border-blue-200' },
+            ].map(x => (
+              <div key={x.label} className={`rounded-xl border p-3 text-center ${x.color}`}>
+                <p className="text-2xl font-black">{x.value}</p>
+                <p className="text-[11px] font-bold mt-0.5">{x.label}</p>
+              </div>
+            ))}
+          </div>
+          {(stats.avgRounds !== null || stats.relapsed > 0) && (
+            <div className="bg-white rounded-xl shadow p-3 text-xs text-gray-600 flex flex-wrap gap-x-4 gap-y-1">
+              {stats.avgRounds !== null && <span>평균 정복 회차 <b className="text-blue-700">{stats.avgRounds}회</b></span>}
+              {stats.relapsed > 0 && <span>재발(정복 후 다시 틀림) <b className="text-red-600">{stats.relapsed}건</b></span>}
+              <span>누적 오답 <b>{stats.totalCards}개</b></span>
+            </div>
+          )}
+
+          {/* 실행 버튼 */}
+          <div className="flex gap-2 flex-wrap">
+            <button onClick={() => downloadSheet()} disabled={!todo.length}
+              className="flex-1 px-4 py-2.5 bg-indigo-600 text-white rounded-lg font-bold text-sm disabled:opacity-40">
+              📄 재시험지 만들기 ({todo.length})
+            </button>
+          </div>
+          <div className="bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 text-[11px] text-blue-800">
+            💡 아래 <b>문항 번호를 누르면 바로 채점</b>됩니다. 누를 때마다 <b>미채점 → ⭕ → ❌</b> 로 바뀝니다.
+            다 누르신 뒤 아래 <b>저장</b> 막대를 누르면 한 번에 기록됩니다.
+          </div>
+          {/* 📅 날짜 검색 */}
+          {(() => {
+            const dates = [...new Set(todoAll.map(c => String(c.date || '')).filter(Boolean))].sort((a, b) => b.localeCompare(a));
+            const kst = (ms) => new Date(ms).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+            const quick = (days) => setDateFilter({ from: kst(Date.now() - days * 86400000), to: '' });
+            return (
+              <div className="bg-white rounded-xl shadow p-3">
+                <div className="flex items-center gap-2 flex-wrap text-xs">
+                  <span className="font-bold text-gray-700">📅 날짜 검색</span>
+                  <input type="date" value={dateFilter.from} onChange={e => setDateFilter(f => ({ ...f, from: e.target.value }))} className="p-1 border rounded text-xs" aria-label="시작 날짜" />
+                  <span className="text-gray-400">~</span>
+                  <input type="date" value={dateFilter.to} onChange={e => setDateFilter(f => ({ ...f, to: e.target.value }))} className="p-1 border rounded text-xs" aria-label="끝 날짜" />
+                  <button type="button" onClick={() => quick(7)} className="px-2 py-1 rounded border border-gray-300 text-gray-600">최근 7일</button>
+                  <button type="button" onClick={() => quick(30)} className="px-2 py-1 rounded border border-gray-300 text-gray-600">최근 30일</button>
+                  <button type="button" onClick={() => setDateFilter({ from: '', to: '' })} className={`px-2 py-1 rounded border ${dateActive ? 'border-blue-400 text-blue-700 font-bold' : 'border-gray-300 text-gray-600'}`}>전체</button>
+                  {dateActive && <span className="text-blue-700 font-bold">검색 결과 {todo.length}문제</span>}
+                </div>
+                {dates.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {dates.slice(0, 16).map(d => {
+                      const on = dateFilter.from === d && dateFilter.to === d;
+                      const n = todoAll.filter(c => String(c.date) === d).length;
+                      return (
+                        <button key={d} type="button" onClick={() => setDateFilter(on ? { from: '', to: '' } : { from: d, to: d })}
+                          className={`px-2 py-0.5 rounded-full border text-[11px] ${on ? 'bg-blue-600 border-blue-600 text-white font-bold' : 'bg-white border-gray-300 text-gray-600'}`}>
+                          {d.slice(5).replace('-', '/')} <span className="opacity-70">{n}</span>
+                        </button>
+                      );
+                    })}
+                    {dates.length > 16 && <span className="text-[11px] text-gray-400 self-center">… 그 전 날짜는 위 달력으로</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 채점 가능한 목록 — 확인 대기 + 남은 오답 */}
+          {[
+            verify.length ? { title: `🔔 확인 문제 (${dateActive ? `${verify.filter(c => inDate(c.date)).length}/` : ''}${verify.length})`, sub: '정복 후 7일이 지났습니다. 진짜 아는지 한 번 더 확인합니다.', items: dateActive ? verify.filter(c => inDate(c.date)) : verify, tone: 'amber' } : null,
+            { title: `❌ 남은 오답 (${dateActive ? `${open.filter(c => inDate(c.date)).length}/` : ''}${open.length})`, sub: dateActive ? '📅 날짜 검색 중 — 전체를 보려면 위에서 전체를 누르세요' : '', items: dateActive ? open.filter(c => inDate(c.date)) : open, tone: 'red' },
+          ].filter(Boolean).map(sec => (
+            <div key={sec.title} className={`rounded-xl shadow p-4 ${sec.tone === 'amber' ? 'bg-amber-50 border border-amber-200' : 'bg-white'}`}>
+              <h3 className={`font-bold text-sm ${sec.tone === 'amber' ? 'text-amber-800' : 'text-gray-800'}`}>{sec.title}</h3>
+              {sec.sub && <p className="text-[11px] text-gray-500 mt-0.5 mb-2">{sec.sub}</p>}
+              {sec.items.length === 0 ? (
+                <p className="text-sm text-emerald-600 font-bold text-center py-4">{dateActive ? '이 날짜에는 해당 문제가 없습니다' : '🎉 모든 오답을 정복했습니다!'}</p>
+              ) : groupBySource(sec.items).map(g => (
+                <div key={g.date + g.testName + g.scope} className="mb-3 last:mb-0 mt-2">
+                  <div className="flex items-center gap-2 bg-gray-50 px-2 py-1.5 rounded">
+                    <p className="text-xs font-bold text-gray-700 flex-1 min-w-0 truncate">
+                      {g.date} · {g.testName}{g.scope ? ` · ${g.scope}` : ''}
+                    </p>
+                    <span className="text-xs text-blue-600 font-bold flex-shrink-0">{g.items.length}문제</span>
+                    <button onClick={() => downloadSheet(g.items, `${g.testName}${g.date.slice(5).replace('-', '')}`)}
+                      className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[10px] font-bold flex-shrink-0 hover:bg-indigo-200">
+                      이 시험만 📄
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {g.items.map(c => {
+                      const mark = markOf(c);
+                      const dirty = pending[c.key] !== undefined;
+                      // 저장된 지난 회차 기록 (1회차 원시험 오답 포함) — 오늘 채점분은 아래 표시로 대체
+                      const past = c.attempts.filter(a => !(a.round > 1 && a.date === today));
+                      const nearWin = !mark && c.attempts.length > 1 && c.attempts[c.attempts.length - 1].result === 'right';
+                      const tone = mark === 'right' ? 'bg-emerald-500 border-emerald-600 text-white'
+                        : mark === 'wrong' ? 'bg-red-500 border-red-600 text-white'
+                        : nearWin ? 'bg-orange-50 border-orange-300 text-orange-800'
+                        : 'bg-red-50 border-red-200 text-red-800';
+                      return (
+                        <button key={c.key} onClick={() => cycleMark(c)}
+                          title={`${c.no}번 · ${c.rounds}회차${c.currentErrorType ? ' · ' + c.currentErrorType : ''}\n누르면 미채점 → ⭕ → ❌ 순으로 바뀝니다`}
+                          className={`px-2 py-1 rounded border text-[11px] transition-colors ${tone} ${dirty ? 'ring-2 ring-blue-400 ring-offset-1' : ''}`}>
+                          <b>{c.no}번</b>
+                          {/* 1차부터의 결과 — ✗ › ○ 형태 */}
+                          <span className="ml-1">
+                            {past.map((a, i) => (
+                              <span key={i}>
+                                {i > 0 && <span className="opacity-40">›</span>}
+                                <b className={mark ? 'opacity-70' : a.result === 'right' ? 'text-emerald-600' : 'text-red-500'}>
+                                  {a.result === 'right' ? '○' : '✗'}
+                                </b>
+                              </span>
+                            ))}
+                            {mark && <><span className="opacity-40">›</span><b>{mark === 'right' ? '○' : '✗'}</b></>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
+
+          {/* 정복 완료 */}
+          {done.length > 0 && (
+            <div className="bg-white rounded-xl shadow p-4">
+              <button onClick={() => setShowDone(v => !v)} className="w-full flex items-center justify-between">
+                <h3 className="font-bold text-gray-800 text-sm">✅ 정복 완료 ({done.length})</h3>
+                <span className="text-xs text-gray-400">{showDone ? '접기 ▲' : '펼치기 ▼'}</span>
+              </button>
+              {showDone && (
+                <div className="mt-3 space-y-1 max-h-72 overflow-y-auto">
+                  {done.slice().sort((a, b) => (b.conqueredAt || '').localeCompare(a.conqueredAt || '')).map(c => (
+                    <div key={c.key} className="flex items-center gap-2 text-[11px] bg-emerald-50 rounded px-2 py-1">
+                      <span className="font-bold text-emerald-800 w-16 flex-shrink-0">{c.date.slice(5)} {c.no}번</span>
+                      <span className="flex-1 truncate text-gray-600">{c.testName}{c.scope ? ` · ${c.scope}` : ''}</span>
+                      <span className="text-emerald-700 font-bold">{c.rounds}회 만에 정복</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* 🆕 저장 막대 — 채점한 것이 있을 때만 아래에 붙어 따라온다 (누를 때마다 저장하지 않음) */}
+      {pendingCount > 0 && (
+        <div className="sticky bottom-3 z-40">
+          <div className="bg-white border-2 border-emerald-500 rounded-xl shadow-lg p-3 flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-bold text-emerald-800">{pendingCount}문제 채점됨 · 아직 저장 전</p>
+              <p className="text-[11px] text-gray-500 truncate">
+                ⭕ {Object.values(pending).filter(v => v === 'right').length}개 ·
+                ❌ {Object.values(pending).filter(v => v === 'wrong').length}개
+                {Object.values(pending).some(v => v === '') && ' · 취소 ' + Object.values(pending).filter(v => v === '').length + '개'}
+              </p>
+            </div>
+            <button onClick={() => setPending({})}
+              className="px-3 py-2 bg-gray-100 text-gray-600 rounded-lg font-bold text-xs flex-shrink-0">되돌리기</button>
+            <button onClick={saveGrading} disabled={saving}
+              className="px-5 py-2 bg-emerald-600 text-white rounded-lg font-bold text-sm flex-shrink-0 disabled:opacity-50">
+              {saving ? '저장 중…' : '저장'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function WrongProblemBankTab({ students, saveStudents }) {
   const [selectedStudentId, setSelectedStudentId] = useState(null);
   const [problems, setProblems] = useState([]);
@@ -44612,7 +47696,7 @@ function WrongProblemBankTab({ students, saveStudents }) {
   });
 
   // 오늘 복습할 문제
-  const today = new Date().toISOString().split('T')[0];
+  const today = kstDateStr();
   const todayReviewProblems = studentProblems.filter(p => p.nextReviewDate <= today && p.reviewStatus !== 'completed');
 
   // 통계
@@ -44647,7 +47731,7 @@ function WrongProblemBankTab({ students, saveStudents }) {
           ...p,
           reviewStatus: successCount >= 3 ? 'completed' : 'pending',
           reviewHistory: newHistory,
-          nextReviewDate: nextDate.toISOString().split('T')[0]
+          nextReviewDate: kstDateStr(nextDate)
         };
       }
       return p;
@@ -45075,6 +48159,23 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
       saveNotices(notices.filter(n => n.id !== id));
     }
   };
+  // 🆕 원장·최고관리자는 선생님이 쓴 공지(읽기 전용으로 표시되는 것)도 지울 수 있다.
+  //    원본 키(예: paran:notices)를 다시 읽어 그 항목만 빼고 저장 → 선생님·학생·학부모 화면에서도 사라진다.
+  const canDeleteReadonly = userType === 'director' || userType === 'superadmin';
+  const deleteReadonlyNotice = async (notice) => {
+    if (!notice?._sourceKey || !window.storage) return;
+    if (!window.confirm(`${notice._sourceLabel || ''} 공지 "${notice.title}"을(를) 삭제하시겠습니까?\n(작성자 화면에서도 함께 사라집니다)`)) return;
+    try {
+      const r = await window.storage.get(notice._sourceKey);
+      const list = r?.value ? (typeof r.value === 'string' ? JSON.parse(r.value) : r.value) : [];
+      const next = (Array.isArray(list) ? list : []).filter(n => n.id !== notice.id);
+      await window.storage.set(notice._sourceKey, JSON.stringify(next));
+      setReadonlyNotices(prev => prev.filter(n => !(n._sourceKey === notice._sourceKey && n.id === notice.id)));
+    } catch (e) {
+      console.error('읽기 전용 공지 삭제 오류:', e);
+      alert('삭제에 실패했어요. 잠시 후 다시 시도해 주세요.');
+    }
+  };
 
   const classNames = [...new Set(students.map(s => s.className).filter(Boolean))];
 
@@ -45426,8 +48527,9 @@ function NoticeTab({ students, userType, loggedInTeacher, storageKey = 'paran:no
                       );
                     })()}
                   </div>
-                  {!notice._readonly && (
-                    <button onClick={() => deleteNotice(notice.id)} className="text-red-500 hover:text-red-700">
+                  {(!notice._readonly || canDeleteReadonly) && (
+                    <button onClick={() => notice._readonly ? deleteReadonlyNotice(notice) : deleteNotice(notice.id)} className="text-red-500 hover:text-red-700"
+                      title={notice._readonly ? '선생님 공지 삭제 (원장 권한)' : '삭제'}>
                       <Trash2 size={18} />
                     </button>
                   )}
@@ -45452,7 +48554,7 @@ function ConsultTab({ students, saveStudents, storageKey = 'paran:consults' }) {
   const [replyText, setReplyText] = useState('');
   const [replyingTo, setReplyingTo] = useState(null);
   const [newRecord, setNewRecord] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: kstDateStr(),
     type: 'phone',
     content: '',
     action: '',
@@ -45552,7 +48654,7 @@ function ConsultTab({ students, saveStudents, storageKey = 'paran:consults' }) {
     };
     
     saveConsults([record, ...consultRecords]);
-    setNewRecord({ date: new Date().toISOString().split('T')[0], type: 'phone', content: '', action: '', nextDate: '' });
+    setNewRecord({ date: kstDateStr(), type: 'phone', content: '', action: '', nextDate: '' });
     setShowForm(false);
   };
 
@@ -45849,42 +48951,33 @@ function ClassDashboardTab({ students, saveStudents, teachers = [] }) {
   }, [students, selectedClass, selectedSchedule]);
 
   // 전체 학생 보고서 로드
-  useEffect(() => {
-    const loadAll = async (showLoading = false) => {
-      if (showLoading) setLoading(true);
-      const cache = {};
-      for (const st of students) {
-        try {
-          let rd = null;
-          if (window.storage) {
-            const r = await window.storage.get(`paran:report:${st.name}`, true);
-            if (r?.value) rd = JSON.parse(r.value);
-            if (!rd) { const r2 = await window.storage.get(`report:${st.name}`, true); if (r2?.value) rd = JSON.parse(r2.value); }
-          }
-          if (!rd) { const s = localStorage.getItem(`paran:report:${st.name}`) || localStorage.getItem(`report:${st.name}`); if (s) rd = JSON.parse(s); }
-          cache[st.name] = rd;
-        } catch (e) { cache[st.name] = null; }
-      }
-      // ★ 자동 재로드 시 깜빡임 방지: 캐시가 실제로 변경된 경우에만 업데이트
-      setReportCache(prev => {
-        const prevKeys = Object.keys(prev);
-        const newKeys = Object.keys(cache);
-        if (prevKeys.length === newKeys.length) {
-          const same = newKeys.every(k => JSON.stringify(prev[k]) === JSON.stringify(cache[k]));
-          if (same) return prev;
-        }
-        return cache;
-      });
-      if (showLoading) setLoading(false);
-    };
-    loadAll(true); // 최초 로드만 스피너 표시
-
-    // ★ 30초마다 자동 재로드 (선생님이 보고서 저장 후 반별 대시보드에 바로 반영) — 백그라운드 조용히 갱신
-    const interval = setInterval(() => loadAll(false), 30000);
-    const onVisible = () => { if (document.visibilityState === 'visible') loadAll(false); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
+  // 🆕 공용 캐시 사용 + 30초 폴링 제거.
+  //    예전엔 전 학생 보고서 6.4MB를 30초마다 다시 읽어 시간당 768MB를 소모했다.
+  //    이제 화면을 열 때 한 번(병렬) 읽고, 화면에 다시 돌아왔을 때만 캐시 만료분을 갱신한다.
+  const lastLoadRef = useRef(0);
+  const loadAllReports = React.useCallback(async (showLoading = false, force = false) => {
+    if (showLoading) setLoading(true);
+    const cache = await fetchReportsFor(students.map(s => s.name), { force });
+    lastLoadRef.current = Date.now();
+    setReportCache(prev => {
+      const prevKeys = Object.keys(prev), newKeys = Object.keys(cache);
+      if (prevKeys.length === newKeys.length && newKeys.every(k => prev[k] === cache[k])) return prev;
+      return cache;
+    });
+    if (showLoading) setLoading(false);
   }, [students]);
+
+  useEffect(() => {
+    loadAllReports(true);
+    // 다른 화면을 보다 돌아왔을 때만, 그것도 캐시가 만료됐을 때만 갱신
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLoadRef.current < REPORT_CACHE_TTL_MS) return;
+      loadAllReports(false);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadAllReports]);
 
   // 학생별 통계 계산
   const studentStats = useMemo(() => {
@@ -46041,14 +49134,22 @@ function ClassDashboardTab({ students, saveStudents, teachers = [] }) {
       <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-bold">📊 반별 대시보드</h2>
-          {/* 뷰 전환 탭 */}
-          <div className="flex gap-1 bg-white/10 rounded-lg p-1">
-            <button onClick={() => setDashboardView('status')} className={`px-3 py-1 rounded text-xs font-medium transition-all ${dashboardView === 'status' ? 'bg-white text-blue-700 shadow' : 'text-white/80 hover:text-white'}`}>
-              📋 현황
+          <div className="flex items-center gap-2">
+            {/* 🆕 수동 새로고침 — 자동 폴링을 없앤 대신 원할 때 바로 최신화 */}
+            <button onClick={() => { invalidateReport(); loadAllReports(true, true); }} disabled={loading}
+              title="학생 보고서를 다시 읽습니다"
+              className="px-2.5 py-1 rounded text-xs font-medium bg-white/20 text-white hover:bg-white/30 disabled:opacity-50">
+              {loading ? '읽는 중…' : '🔄 새로고침'}
             </button>
-            <button onClick={() => setDashboardView('scores')} className={`px-3 py-1 rounded text-xs font-medium transition-all ${dashboardView === 'scores' ? 'bg-white text-blue-700 shadow' : 'text-white/80 hover:text-white'}`}>
-              🏆 성적
-            </button>
+            {/* 뷰 전환 탭 */}
+            <div className="flex gap-1 bg-white/10 rounded-lg p-1">
+              <button onClick={() => setDashboardView('status')} className={`px-3 py-1 rounded text-xs font-medium transition-all ${dashboardView === 'status' ? 'bg-white text-blue-700 shadow' : 'text-white/80 hover:text-white'}`}>
+                📋 현황
+              </button>
+              <button onClick={() => setDashboardView('scores')} className={`px-3 py-1 rounded text-xs font-medium transition-all ${dashboardView === 'scores' ? 'bg-white text-blue-700 shadow' : 'text-white/80 hover:text-white'}`}>
+                🏆 성적
+              </button>
+            </div>
           </div>
         </div>
         {/* 반 배정 필터 (1차) */}
@@ -46211,28 +49312,49 @@ const toKorWeakType = (t) => WEAK_TYPE_KOR[t] || t || '기타';
 // 📝 학생별 수업 준비 노트 — 종이 기록용 워드 다운로드
 // 빈 ○ 옵션을 인쇄해 선생님이 손으로 체크/메모할 수 있도록 함.
 // ──────────────────────────────────────────────────────────
-function downloadLessonPrepDoc({ student, summary, activeDate }) {
+function downloadLessonPrepDoc({ student, summary, activeDate, saved }) {
   const today = new Date().toLocaleDateString('ko-KR');
   const dow = (() => { try { return ['일','월','화','수','목','금','토'][new Date(activeDate).getDay()]; } catch(e){ return ''; } })();
 
+  // 🆕 저장된 입력값 (없으면 빈 양식으로 출력 — 인쇄 후 손으로 체크하는 기존 방식 유지)
+  const S = saved || {};
+  const val = (k) => (S.options && S.options[k]) || '';           // 선생님이 직접 고른 값만
+  const autoVal = (k) => (S.autos && S.autos[k]) || '';           // 보고서 자동판정(참고용, 체크 아님)
+  const sub = (k) => (S.subMemos && S.subMemos[k]) || '';
+  const hasAny = !!(S.options && Object.values(S.options).some(Boolean))
+    || !!(S.subMemos && Object.values(S.subMemos).some(v => v && v.trim()))
+    || !!(S.memo && S.memo.trim());
+
+  // 저장 값(코드) → 워드 옵션 라벨 매핑
+  const CODE_LABEL = {
+    done:'✅ 완료', partial:'🔶 약간 미완', notdone:'❌ 미완료',
+    good:'👍 충분', weak:'👎 미흡',
+    sincere:'😊 확실히 했음', lazy:'😑 대충 했음',
+    fine:'😊 괜찮음', abit:'😪 약간 졸림', sleepy:'😴 많이 졸림',
+    focused:'🎯 집중함', abitDistract:'🙂 약간 산만', distract:'😵 많이 산만',
+    high:'🔥 높음', mid:'😐 보통', low:'😞 낮음',
+    signed:'✅ 받음', unsigned:'❌ 미확인',
+    written:'✅ 작성', notwritten:'❌ 미작성',
+    pass:'✅ 통과', retest:'🔄 재시험',
+  };
+
   const sections = [
     { title:'📚 숙제 검사', color:'#16a34a', bg:'#f0fdf4', items:[
-      { label:'완료 여부',       icon:'📌', options:['✅ 완료','🔶 약간 미완','❌ 미완료'] },
-      { label:'풀이 과정',       icon:'📝', options:['👍 충분','👎 미흡'] },
-      { label:'틀린 문제 수정',  icon:'✏️', options:['✅ 완료','❌ 미완료'] },
-      { label:'숙제 성실도',     icon:'⭐', options:['😊 확실히 했음','😑 대충 했음'] },
+      { label:'완료 여부',       icon:'📌', key:'hwDone',       options:['✅ 완료','🔶 약간 미완','❌ 미완료'] },
+      { label:'풀이 과정',       icon:'📝', key:'hwProcess',    options:['👍 충분','👎 미흡'] },
+      { label:'틀린 문제 수정',  icon:'✏️', key:'hwCorrect',    options:['✅ 완료','❌ 미완료'] },
+      { label:'숙제 성실도',     icon:'⭐', key:'hwQuality',    options:['😊 확실히 했음','😑 대충 했음'] },
     ]},
     { title:'🧠 수업 태도 점검', color:'#2563eb', bg:'#eff6ff', items:[
-      { label:'졸음·무기력', icon:'😴', options:['😊 괜찮음','😪 약간 졸림','😴 많이 졸림'] },
-      { label:'집중·산만',   icon:'🎯', options:['🎯 집중함','🙂 약간 산만','😵 많이 산만'] },
-      { label:'학습 의욕',   icon:'💪', options:['🔥 높음','😐 보통','😞 낮음'] },
+      { label:'졸음·무기력', icon:'😴', key:'attitudeSleepy',     options:['😊 괜찮음','😪 약간 졸림','😴 많이 졸림'] },
+      { label:'집중·산만',   icon:'🎯', key:'attitudeDistract',   options:['🎯 집중함','🙂 약간 산만','😵 많이 산만'] },
+      { label:'학습 의욕',   icon:'💪', key:'attitudeMotivation', options:['🔥 높음','😐 보통','😞 낮음'] },
     ]},
     { title:'📋 행정', color:'#d97706', bg:'#fffbeb', items:[
-      { label:'부모님 사인', icon:'✍️', options:['✅ 받음','❌ 미확인'] },
-      { label:'오답노트',    icon:'📓', options:['✅ 작성','❌ 미작성'] },
+      { label:'오답노트',    icon:'📓', key:'odalNote',   options:['✅ 작성','❌ 미작성'] },
     ]},
     { title:'🎯 수업 계획', color:'#7c3aed', bg:'#faf5ff', items:[
-      { label:'재시험', icon:'🔄', options:['✅ 통과','🔄 재시험'] },
+      { label:'재시험', icon:'🔄', key:'retestCheck', options:['✅ 통과','🔄 재시험'] },
     ]},
   ];
 
@@ -46261,6 +49383,10 @@ function downloadLessonPrepDoc({ student, summary, activeDate }) {
     .check-table td.opts { width:70%; }
     .opt-pill { display:inline-block; margin-right:14pt; font-size:11pt; }
     .opt-pill .o { color:#374151; font-size:14pt; vertical-align:-1pt; margin-right:4pt; }
+    .opt-pill.picked { border:0.8pt solid #16a34a; border-radius:10pt; padding:1pt 7pt 1pt 5pt; background:#f8fafc; }
+    .submemo { margin-top:3pt; font-size:9.5pt; color:#374151; background:#f9fafb; border-left:2pt solid #9ca3af; padding:2pt 6pt; }
+    .autonote { margin-top:3pt; font-size:9pt; color:#92400e; background:#fffbeb; border-left:2pt solid #f59e0b; padding:2pt 6pt; }
+    .memo-text { margin-top:4pt; font-size:10.5pt; color:#111827; line-height:1.6; white-space:pre-wrap; }
     .memo-box { margin-top:10pt; border:0.5pt solid #1f2937; padding:8pt 10pt; }
     .memo-box .lbl { font-weight:700; color:#111827; font-size:10pt; margin-bottom:4pt; }
     .memo-line { border-bottom:0.5pt solid #6b7280; height:18pt; }
@@ -46290,19 +49416,31 @@ function downloadLessonPrepDoc({ student, summary, activeDate }) {
     <div class="section">
       <div class="section-head" style="background:${sec.bg};color:${sec.color};">${sec.title}</div>
       <table class="check-table">
-        ${sec.items.map(it => `
+        ${sec.items.map(it => {
+          // 🆕 선생님이 직접 고른 항목만 ●로 표시. 미선택이면 전부 ○ (손으로 체크 가능)
+          const chosen = CODE_LABEL[val(it.key)] || '';
+          const autoLbl = !chosen ? (CODE_LABEL[autoVal(it.key)] || '') : '';
+          const memoTxt = sub(it.key);
+          return `
           <tr>
             <td class="lbl">${it.icon} ${it.label}</td>
             <td class="opts">
-              ${it.options.map(o => `<span class="opt-pill"><span class="o">○</span>${o}</span>`).join('')}
+              ${it.options.map(o => (o === chosen
+                ? `<span class="opt-pill picked" style="border-color:${sec.color};color:${sec.color};"><span class="o">●</span><strong>${o}</strong></span>`
+                : `<span class="opt-pill"><span class="o">○</span>${o}</span>`)).join('')}
+              ${autoLbl ? `<div class="autonote">※ 미체크 · 보고서 자동 판정은 <strong>${autoLbl}</strong> 입니다 (선생님 확인 필요)</div>` : ''}
+              ${memoTxt ? `<div class="submemo">📝 ${memoTxt}</div>` : ''}
             </td>
-          </tr>`).join('')}
+          </tr>`;
+        }).join('')}
       </table>
     </div>`).join('');
 
   const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${student?.name||'학생'} 수업 준비 노트</title><style>${STYLE}</style></head><body>
     <h1>📝 수업 준비 노트 (학생별)</h1>
-    <p class="subtitle">파란수학학원 몰입관 · 종이 기록용 — 가장 잘 맞는 항목 ○ 위에 ✔ 또는 동그라미 표시</p>
+    <p class="subtitle">${hasAny
+      ? '파란수학학원 몰입관 · <strong>입력한 기록이 반영된 문서</strong> — ● 표시가 선택한 항목입니다'
+      : '파란수학학원 몰입관 · 종이 기록용 — 가장 잘 맞는 항목 ○ 위에 ✔ 또는 동그라미 표시'}</p>
 
     <table class="info-table"><tr>
       <td class="info-label">학생 이름</td><td class="info-blank">${student?.name||''}</td>
@@ -46332,9 +49470,9 @@ function downloadLessonPrepDoc({ student, summary, activeDate }) {
 
     <div class="memo-box">
       <div class="lbl">📝 메모 (특이사항·전달사항)</div>
-      <div class="memo-line"></div>
-      <div class="memo-line"></div>
-      <div class="memo-line"></div>
+      ${S.memo && S.memo.trim()
+        ? `<div class="memo-text">${String(S.memo).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\n/g,'<br/>')}</div>`
+        : '<div class="memo-line"></div><div class="memo-line"></div><div class="memo-line"></div>'}
     </div>
 
     <div class="footer">© 파란수학학원 몰입관 — 수업 준비 노트 · 학생별 종이 기록용</div>
@@ -46396,7 +49534,7 @@ function downloadTowerGuideDoc() {
     <p class="subtitle">파란수학학원 몰입관 — 학생/학부모용 · 출력일자 ${today}</p>
 
     <div class="intro">
-      <strong>몰입의 탑</strong>은 시험·숙제·태도·자습 데이터를 0.5층 단위로 자동 집계해, 매일의 학습이 보이는 탑으로 쌓이는 게이미피케이션 시스템입니다. 2026년 4월부터 시작되며, 10층 달성마다 면제권 보상이 지급됩니다.
+      <strong>몰입의 탑</strong>은 시험·숙제·태도·자습 데이터를 0.5층 단위로 자동 집계해, 매일의 학습이 보이는 탑으로 쌓이는 게이미피케이션 시스템입니다. 2026년 4월부터 시작되며, 면제권 등 혜택은 오직 탑 층수 도달로만 지급됩니다 (포인트로 교환 불가).
     </div>
 
     <h2 class="good">🎯 층수 적립 (보상)</h2>
@@ -46421,49 +49559,29 @@ function downloadTowerGuideDoc() {
 
     <h2>🏆 마일스톤 보상</h2>
     <table class="rules">
-      <tr><td class="icon">🔟</td><td class="lbl">10층 달성마다</td><td class="val">🛡️ 재시험 면제권 또는 🎯 숙제 면제권 <strong>택 1</strong></td></tr>
-      <tr><td class="icon">👑</td><td class="lbl">학원 1위 (몰입영주)</td><td class="val">전용 칭호 + 면제권 보너스</td></tr>
+      <tr><td class="icon">🔟</td><td class="lbl">${TICKET_MILESTONE_FLOORS.join('·')}층 달성</td><td class="val">🛡️ 재시험 면제권 또는 🎯 숙제 면제권 <strong>택 1</strong> (종류별 최대 ${TICKET_CAP}장 보유)</td></tr>
+      <tr><td class="icon">🎁</td><td class="lbl">10·20·30·40·50·60층</td><td class="val">${Object.entries(MILESTONE_REWARDS).map(([f, r]) => `${f}층 ${r.icon} ${r.name}`).join(' · ')}</td></tr>
+      <tr><td class="icon">👑</td><td class="lbl">학원 1위 (몰입영주)</td><td class="val">전용 칭호</td></tr>
       <tr><td class="icon">📊</td><td class="lbl">주간 / 월간 1위</td><td class="val">명예의 전당 등극</td></tr>
     </table>
 
-    <h2 class="point">⭐ 포인트 시스템 — 두 종류로 분리</h2>
-    <div class="two-col">
-      <div class="col">
-        <div class="intro" style="background:#f0fdf4;border-color:#065f46;">
-          <p style="margin:0 0 3pt;"><strong style="color:#065f46;">누적 P (Lifetime)</strong> — 평생 누적, 절대 감소 X</p>
-          · 층수에 직접 기여 (1P = 1층)<br/>
-          · 선생님이 우수 활동 시 수동 지급<br/>
-          · 보상 상점 구매와 무관하게 유지
-        </div>
-      </div>
-      <div class="col">
-        <div class="intro" style="background:#fffbeb;border-color:#92400e;">
-          <p style="margin:0 0 3pt;"><strong style="color:#92400e;">잔액 P (Balance)</strong> — 보상 상점 사용 가능 잔액</p>
-          · 선생님 지급 시 누적과 함께 +N 증가<br/>
-          · 보상 상점 구매 시 잔액만 -N 감소<br/>
-          · 층수에는 영향 없음
-        </div>
-      </div>
+    <h2 class="point">⭐ 포인트 시스템</h2>
+    <div class="intro" style="background:#f0fdf4;border-color:#065f46;">
+      <p style="margin:0 0 3pt;"><strong style="color:#065f46;">선생님 포인트</strong> — 평생 누적, 절대 감소 X</p>
+      · 선생님이 우수 활동 시 수동 지급<br/>
+      · 층수에 직접 기여 (1P = 1층)<br/>
+      · 포인트로 교환하는 보상 상점은 없습니다 — 면제권 등 혜택은 탑 층수 도달로만 받습니다
     </div>
-
+    ${REWARD_SHOP_ITEMS.length ? `
     <h2 class="point">🎁 보상 상점</h2>
-    <div class="two-col">
-      <div class="col">
-        <table class="shop">
-          ${REWARD_SHOP_ITEMS.slice(0, Math.ceil(REWARD_SHOP_ITEMS.length / 2)).map(it => `<tr><td class="item">${it.name}${it.desc ? `<br><span style="font-size:9pt;color:#888">${it.desc}</span>` : ''}</td><td class="price">${it.cost} P</td></tr>`).join('')}
-        </table>
-      </div>
-      <div class="col">
-        <table class="shop">
-          ${REWARD_SHOP_ITEMS.slice(Math.ceil(REWARD_SHOP_ITEMS.length / 2)).map(it => `<tr><td class="item">${it.name}${it.desc ? `<br><span style="font-size:9pt;color:#888">${it.desc}</span>` : ''}</td><td class="price">${it.cost} P</td></tr>`).join('')}
-        </table>
-      </div>
-    </div>
+    <table class="shop">
+      ${REWARD_SHOP_ITEMS.map(it => `<tr><td class="item">${it.name}${it.desc ? `<br><span style="font-size:9pt;color:#888">${it.desc}</span>` : ''}</td><td class="price">${it.cost} P</td></tr>`).join('')}
+    </table>` : ''}
 
     <h2>💡 자주 묻는 질문</h2>
     <div class="qa">
-      <p><span class="q">Q.</span> 보상 상점에서 물건을 교환하면 탑 층수가 떨어지나요?</p>
-      <p><span class="a">A. 아닙니다. 누적 P(층수 기여)는 그대로 유지되고 잔액 P만 차감됩니다.</span></p>
+      <p><span class="q">Q.</span> 포인트로 면제권을 살 수 있나요?</p>
+      <p><span class="a">A. 아닙니다. 면제권은 몰입의 탑 ${TICKET_MILESTONE_FLOORS.join('·')}층 도달과 마일스톤 보상으로만 받습니다. 포인트는 층수로 쌓입니다.</span></p>
       <p style="margin-top:3pt;"><span class="q">Q.</span> 결석한 날도 방어 패널티가 있나요?</p>
       <p><span class="a">A. 결석 회차에는 시험이 없으므로 직접 패널티는 없습니다. 다만 결석 누적은 학습 태도에 반영되어 간접 영향이 있을 수 있습니다.</span></p>
       <p style="margin-top:3pt;"><span class="q">Q.</span> 시작 시점이 언제인가요?</p>
@@ -46476,6 +49594,144 @@ function downloadTowerGuideDoc() {
   const dateStr = today.replace(/[^\d]/g, '');
   const filename = `몰입의탑_포인트시스템_안내_${dateStr}.doc`;
   const blob = new Blob(['﻿', html], { type:'application/msword' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ──────────────────────────────────────────────────────────
+// 🌳 몰입의 숲 — 숲 친구 도감 매뉴얼 (워드 다운로드)
+//   FOREST_FRIENDS / FOREST_TIERS 단일 정의를 그대로 읽어 표를 만들므로,
+//   캐릭터나 조건이 바뀌면 이 문서도 자동으로 최신 상태가 된다.
+// ──────────────────────────────────────────────────────────
+function downloadForestGuideDoc() {
+  const today = new Date().toLocaleDateString('ko-KR');
+  const TIER_KO = { common: '일반', rare: '희귀', epic: '영웅', legendary: '전설' };
+  const TIER_COLOR = { common: '#92400e', rare: '#475569', epic: '#b45309', legendary: '#a21caf' };
+  const TIER_BG = { common: '#fffbeb', rare: '#f8fafc', epic: '#fffbeb', legendary: '#fdf4ff' };
+
+  const rows = FOREST_FRIENDS.map(f => `
+    <tr>
+      <td class="tier" style="color:${TIER_COLOR[f.tier]};background:${TIER_BG[f.tier]};">${TIER_KO[f.tier]}</td>
+      <td class="nm">${f.name}</td>
+      <td class="how">${f.how}</td>
+      <td class="quote">“${f.quote}”</td>
+    </tr>`).join('');
+
+  const STYLE = `
+    @page { margin: 1.0cm 1.1cm; }
+    body { font-family:'Pretendard','Malgun Gothic','맑은 고딕','Apple SD Gothic Neo',sans-serif; color:#111827; line-height:1.45; letter-spacing:-0.1pt; font-size:9.5pt; }
+    h1 { color:#065f46; font-size:18pt; font-weight:800; letter-spacing:-0.5pt; padding-bottom:4pt; margin:0 0 3pt; border-bottom:1pt solid #1f2937; }
+    .subtitle { color:#6b7280; font-size:9pt; margin:0 0 10pt; }
+    h2 { font-size:11pt; font-weight:800; margin:9pt 0 4pt; padding:3pt 6pt; border-left:3pt solid #059669; background:#f0fdf4; color:#065f46; }
+    h2.amber { border-left-color:#d97706; background:#fffbeb; color:#92400e; }
+    h2.purple { border-left-color:#7c3aed; background:#f5f3ff; color:#5b21b6; }
+    .intro { padding:6pt 8pt; border:0.5pt solid #1f2937; background:#fafafa; margin-bottom:4pt; font-size:9pt; }
+    .flow { width:100%; border-collapse:collapse; margin:2pt 0 4pt; }
+    .flow td { padding:5pt 6pt; border:0.5pt solid #6b7280; background:#f0fdf4; text-align:center; font-size:9pt; font-weight:700; color:#065f46; }
+    .flow td.arrow { border:none; background:none; width:16pt; color:#059669; font-size:12pt; }
+    table.dex { width:100%; border-collapse:collapse; border:0.5pt solid #1f2937; margin:2pt 0 4pt; }
+    table.dex th { padding:4pt 6pt; background:#065f46; color:#fff; font-size:8.5pt; font-weight:700; }
+    table.dex td { padding:4pt 6pt; border-top:0.5pt solid #9ca3af; font-size:8.5pt; vertical-align:middle; }
+    table.dex td.tier { width:34pt; text-align:center; font-weight:800; }
+    table.dex td.nm { width:96pt; font-weight:700; color:#111827; }
+    table.dex td.how { width:150pt; color:#1f2937; }
+    table.dex td.quote { color:#6b7280; font-style:italic; }
+    .rules { width:100%; border-collapse:collapse; border:0.5pt solid #1f2937; margin:2pt 0 4pt; }
+    .rules td { padding:5pt 8pt; border-top:0.5pt solid #9ca3af; font-size:9.5pt; vertical-align:middle; }
+    .rules tr:first-child td { border-top:none; }
+    .rules td.icon { width:24pt; text-align:center; font-size:11pt; }
+    .rules td.lbl { width:34%; font-weight:700; }
+    .rules td.val strong { color:#065f46; }
+    .qa { padding:5pt 8pt; border:0.5pt solid #1f2937; background:#fafafa; font-size:9pt; margin:2pt 0; }
+    .qa p { margin:1pt 0; }
+    .qa .q { font-weight:700; color:#065f46; }
+    .qa .a { color:#374151; }
+    .note { padding:5pt 8pt; border:0.5pt solid #d97706; background:#fffbeb; font-size:9pt; margin:3pt 0; color:#92400e; }
+    .footer { text-align:center; color:#6b7280; font-size:8pt; margin-top:8pt; padding-top:4pt; border-top:0.5pt solid #6b7280; }
+  `;
+
+  const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>몰입의 숲 안내</title><style>${STYLE}</style></head><body>
+    <h1>🌳 몰입의 숲 — 숲 친구 도감 안내</h1>
+    <p class="subtitle">파란수학학원 몰입관 — 학생/학부모용 · 출력일자 ${today}</p>
+
+    <div class="intro">
+      <strong>몰입의 숲</strong>은 몰입의 나무를 끝까지 키워낸 학생에게 <strong>나만의 숲 친구</strong>가 태어나는 시스템입니다.
+      가장 중요한 점은 <strong>어떤 친구가 태어날지는 그 나무를 “어떻게” 키웠는지가 결정한다</strong>는 것입니다.
+      같은 100회라도 매일 조금씩 채운 학생과, 한 번 시들었다가 되살린 학생은 서로 다른 친구를 만나게 됩니다.
+      그래서 캐릭터 한 마리가 곧 그 학기의 학습 기록이 됩니다.
+    </div>
+
+    <h2>🍎 전체 흐름</h2>
+    <table class="flow"><tr>
+      <td>① 공부하면<br/>나무에 물이 쌓임</td><td class="arrow">▶</td>
+      <td>② 물 100회<br/>열매 완성</td><td class="arrow">▶</td>
+      <td>③ 학생이 직접<br/><strong>🍎 수확하기</strong></td><td class="arrow">▶</td>
+      <td>④ 성장 방식에 맞는<br/>숲 친구 탄생</td><td class="arrow">▶</td>
+      <td>⑤ 정원에 저장 +<br/>새 나무 시작</td>
+    </tr></table>
+    <div class="note">
+      💧 물은 <strong>시험·숙제 등 그날의 학습</strong>으로 하루 1회 자동으로 주어지며, 수업 태도 평균이 높을수록 한 번에 더 많이(최대 3회) 채워집니다.
+      미스터리 박스와 선생님의 물방울 선물로도 채울 수 있습니다.
+    </div>
+
+    <h2 class="amber">📖 숲 친구 도감 (전 ${FOREST_FRIENDS.length}종)</h2>
+    <table class="dex">
+      <tr><th>등급</th><th>친구</th><th>이 친구가 태어나는 조건</th><th>친구의 한마디</th></tr>
+      ${rows}
+    </table>
+    <div class="note">
+      ⚠️ <strong>성적으로 등급을 나누지 않습니다.</strong> 희귀도는 “노력의 형태”에 붙습니다.
+      느리게 완성한 학생은 🐢 끈기거북을, 한 번 무너졌다가 스스로 돌아온 학생은 가장 아름다운 🦋 부활나비를 받습니다.
+    </div>
+
+    <h2 class="purple">✨ 숲 친구로 할 수 있는 것</h2>
+    <table class="rules">
+      <tr><td class="icon">✏️</td><td class="lbl">이름 지어주기</td><td class="val">학생이 직접 이름을 붙일 수 있습니다. 붙인 이름은 도감과 대표 카드에 표시됩니다.</td></tr>
+      <tr><td class="icon">🛡️</td><td class="lbl">수호자 배치</td><td class="val">친구 하나를 수호자로 두면 <strong>나무가 시드는 시점이 2일 늦춰집니다.</strong> 바쁜 시험 기간에 유용합니다.</td></tr>
+      <tr><td class="icon">✨</td><td class="lbl">홀로그램 승급</td><td class="val">같은 친구를 또 얻으면 손해가 아니라 <strong>홀로그램 버전으로 업그레이드</strong>되어 카드에 빛이 흐릅니다.</td></tr>
+      <tr><td class="icon">📸</td><td class="lbl">프사로 저장</td><td class="val">캐릭터 카드를 이미지로 저장해 <strong>카카오톡 프로필 사진</strong> 등으로 쓸 수 있습니다.</td></tr>
+      <tr><td class="icon">⭐</td><td class="lbl">대표 친구</td><td class="val">수호자로 둔 친구(없으면 가장 높은 등급)가 학생 화면 맨 위에 <strong>크게 표시</strong>됩니다.</td></tr>
+    </table>
+
+    <h2>🏰 몰입의 탑 보너스</h2>
+    <table class="rules">
+      <tr><td class="icon">🌳</td><td class="lbl">나무 1그루 완성</td><td class="val">몰입의 탑 <strong>+${TREE_COMPLETE_FLOOR_BONUS}층</strong> (정원에 영구 기록)</td></tr>
+      <tr><td class="icon">🎊</td><td class="lbl">도감 ${FOREST_FRIENDS.length}종 전체 완성</td><td class="val">몰입의 탑 <strong>+${FOREST_SET_BONUS_FLOORS}층</strong> 추가 보너스</td></tr>
+      <tr><td class="icon">💧</td><td class="lbl">초과 물방울</td><td class="val">100회를 넘긴 물방울은 <strong>새 나무로 그대로 이월</strong>되어 사라지지 않습니다.</td></tr>
+    </table>
+
+    <h2 class="amber">👨‍👩‍👧 학부모님께</h2>
+    <div class="intro">
+      숲 친구는 단순한 수집 요소가 아니라 <strong>아이가 그 기간을 어떻게 보냈는지 보여주는 기록</strong>입니다.
+      예를 들어 자녀가 <strong>🦋 부활나비 ‘다시’</strong>를 얻었다면, 중간에 한 번 흐름이 끊겼지만
+      <strong>스스로 돌아와 100일을 채웠다</strong>는 뜻입니다. <strong>🐢 끈기거북 ‘느긋’</strong>이라면
+      빠르지는 않았지만 <strong>단 한 번도 멈추지 않았다</strong>는 뜻입니다.
+      아이가 어떤 친구를 얻었는지 물어봐 주시고, 그 의미를 함께 이야기해 주시면 큰 격려가 됩니다.
+    </div>
+
+    <h2>💡 자주 묻는 질문</h2>
+    <div class="qa">
+      <p><span class="q">Q.</span> 원하는 캐릭터를 골라서 얻을 수 있나요?</p>
+      <p><span class="a">A. 고를 수 없습니다. 그 나무를 키운 방식(물 준 패턴·태도·시듦 여부·걸린 기간 등)에 따라 자동으로 결정됩니다. 그래서 캐릭터마다 의미가 다릅니다.</span></p>
+      <p style="margin-top:3pt;"><span class="q">Q.</span> 100회를 채웠는데 친구가 안 나와요.</p>
+      <p><span class="a">A. 열매가 열리면 자동으로 넘어가지 않고 기다립니다. 학생이 직접 <strong>🍎 수확하기</strong> 버튼을 눌러야 친구가 태어납니다.</span></p>
+      <p style="margin-top:3pt;"><span class="q">Q.</span> 나무를 완성하면 그동안 모은 물방울이 사라지나요?</p>
+      <p><span class="a">A. 완성된 나무는 정원에 영구 기록으로 남고, 100회를 넘긴 초과분은 새 나무로 이월됩니다. 노력이 버려지지 않습니다.</span></p>
+      <p style="margin-top:3pt;"><span class="q">Q.</span> 친구가 사라질 수도 있나요?</p>
+      <p><span class="a">A. 없습니다. 한 번 얻은 친구·이름·홀로그램 기록은 영구 보존되도록 설계되어 있습니다.</span></p>
+      <p style="margin-top:3pt;"><span class="q">Q.</span> 화면에 친구가 안 보여요.</p>
+      <p><span class="a">A. 앱이 옛 버전일 수 있습니다. 학생 화면의 <strong>🔄 앱 새로고침</strong> 버튼을 누르면 최신 상태로 갱신됩니다.</span></p>
+    </div>
+
+    <div class="footer">© 파란수학학원 몰입관 · 본 안내문은 학생/학부모용 인쇄 자료입니다.</div>
+  </body></html>`;
+
+  const dateStr = today.replace(/[^\d]/g, '');
+  const filename = `몰입의숲_숲친구도감_안내_${dateStr}.doc`;
+  const blob = new Blob(['﻿', html], { type: 'application/msword' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename;
@@ -47053,7 +50309,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
   // 학부모 카톡 전송용 메시지 미리보기 모달
   const [kakaoPreview, setKakaoPreview] = useState(null); // { studentName, message }
   const [kakaoCopied, setKakaoCopied] = useState(false);
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = kstDateStr();
   
   const classOptions = ['중등몰입A', '중등몰입B', '중등몰입C', '고등몰입A'];
   const classNames = classOptions.filter(cn => students.some(s => s.className === cn));
@@ -47080,20 +50336,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
   useEffect(() => {
     const load = async () => {
       setLoading(true);
-      const cache = {};
-      for (const st of students) {
-        try {
-          let rd = null;
-          if (window.storage) {
-            const r = await window.storage.get(`paran:report:${st.name}`, true);
-            if (r?.value) rd = JSON.parse(r.value);
-            if (!rd) { const r2 = await window.storage.get(`report:${st.name}`, true); if (r2?.value) rd = JSON.parse(r2.value); }
-          }
-          if (!rd) { const s = localStorage.getItem(`paran:report:${st.name}`) || localStorage.getItem(`report:${st.name}`); if (s) rd = JSON.parse(s); }
-          cache[st.name] = rd;
-        } catch (e) { cache[st.name] = null; }
-      }
-      setReportCache(cache);
+      setReportCache(await fetchReportsFor(students.map(s => s.name))); // 🆕 공용 캐시 + 병렬
       // 준비노트
       try {
         if (window.storage) { const r = await window.storage.get('paran:lesson-prep', true); if (r?.value) { setPrepNotes(JSON.parse(r.value)); setLoading(false); return; } }
@@ -47278,7 +50521,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
   };
 
   // 체크리스트 전체 항목 키 목록
-  const CHECKLIST_KEYS = ['hwDone','hwProcess','hwCorrect','hwQuality','attitudeSleepy','attitudeDistract','attitudeMotivation','parentSign','odalNote','retestCheck'];
+  const CHECKLIST_KEYS = ['hwDone','hwProcess','hwCorrect','hwQuality','attitudeSleepy','attitudeDistract','attitudeMotivation','odalNote','retestCheck'];
 
   // ★ 체크리스트 전체 해제 — 모든 버튼을 미선택(빈) 상태로. autoValue 자동표시도 끔.
   const clearAllChecklist = (studentName) => {
@@ -47330,6 +50573,31 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
   };
 
   const getMemo = (studentName) => prepNotes[activeDate]?.[studentName]?.memo || '';
+
+  // 🆕 워드 다운로드용 — 이 학생/날짜에 저장된 입력값을 한 번에 모아준다
+  //    ★ 화면과 동일한 규칙:
+  //      · '__none__'(전체 해제 등 명시적 미선택) → 아무것도 선택 안 함. 보고서 자동판정도 쓰지 않음
+  //      · 선생님이 직접 고른 값만 options에 담아 워드에서 ●로 표시
+  //      · 한 번도 손대지 않은 hwDone은 보고서 자동판정을 'autos'로 따로 전달(참고 표기용, 체크 아님)
+  const collectSaved = (studentName, hwAutoStatus) => {
+    const options = {};
+    const autos = {};
+    CHECKLIST_KEYS.forEach(k => {
+      const raw = getOption(studentName, k); // '__none__' 포함 원본
+      if (raw === '__none__') { options[k] = ''; return; } // 명시적 해제 → 자동값 사용 안 함
+      if (raw) { options[k] = raw; return; }
+      options[k] = '';
+      if (k === 'hwDone' && hwAutoStatus) autos[k] = hwAutoStatus; // 미입력분은 참고로만
+    });
+    const subMemos = {};
+    CHECKLIST_KEYS.forEach(k => { const m = getSubMemo(studentName, k); if (m) subMemos[k] = m; });
+    return { options, autos, subMemos, memo: getMemo(studentName) };
+  };
+
+  // 저장된 입력이 하나라도 있는지 (버튼 안내 문구 전환용)
+  const hasSavedInput = (studentName) =>
+    CHECKLIST_KEYS.some(k => !!getOptionClean(studentName, k) || !!getSubMemo(studentName, k))
+    || !!(getMemo(studentName) || '').trim();
 
   if (loading) return <div className="flex items-center justify-center py-20"><div className="animate-spin rounded-full h-12 w-12 border-4 border-green-500 border-t-transparent" /><span className="ml-3 text-gray-500">수업 데이터 준비 중...</span></div>;
 
@@ -47461,7 +50729,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
 
       {/* 진행률 요약 */}
       {filtered.length > 0 && (() => {
-        const allCheckKeys = ['hwDone','hwProcess','hwCorrect','hwQuality','attitudeSleepy','attitudeDistract','attitudeMotivation','parentSign','odalNote','retestCheck'];
+        const allCheckKeys = ['hwDone','hwProcess','hwCorrect','hwQuality','attitudeSleepy','attitudeDistract','attitudeMotivation','odalNote','retestCheck'];
         const total = filtered.length * allCheckKeys.length;
         const done = filtered.reduce((s, st) => s + allCheckKeys.filter(k => !!getOptionClean(st.name, k)).length, 0);
         const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -47579,7 +50847,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
                       <span className="w-5 h-5 bg-green-100 text-green-600 rounded-full flex items-center justify-center text-xs">📚</span>}
                     {(['attitudeSleepy','attitudeDistract','attitudeMotivation'].every(k => !!getOptionClean(st.name,k))) &&
                       <span className="w-5 h-5 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center text-xs">🧠</span>}
-                    {(['parentSign','odalNote'].every(k => !!getOptionClean(st.name,k))) &&
+                    {(['odalNote'].every(k => !!getOptionClean(st.name,k))) &&
                       <span className="w-5 h-5 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center text-xs">📋</span>}
                     {!!getOptionClean(st.name,'retestCheck') &&
                       <span className="w-5 h-5 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center text-xs">🎯</span>}
@@ -47594,12 +50862,19 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
                         <div className="text-[11px] text-emerald-800 leading-snug">
-                          <span className="font-bold">📄 종이 기록용 워드 다운로드</span>
-                          <span className="ml-1 text-emerald-600">— 인쇄 후 손으로 ○ 위에 ✔ 표시</span>
+                          <span className="font-bold">📄 워드 다운로드</span>
+                          <span className="ml-1 text-emerald-600">
+                            {hasSavedInput(st.name)
+                              ? '— 아래에 입력·저장한 내용이 그대로 반영됩니다'
+                              : '— 아직 입력 전이라 빈 양식으로 나옵니다 (인쇄 후 손으로 체크)'}
+                          </span>
                         </div>
                         <button
                           type="button"
-                          onClick={(e) => { e.stopPropagation(); downloadLessonPrepDoc({ student: st, summary, activeDate }); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            downloadLessonPrepDoc({ student: st, summary, activeDate, saved: collectSaved(st.name, hwAutoStatus) });
+                          }}
                           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm whitespace-nowrap"
                         >
                           📥 워드 다운로드
@@ -47692,7 +50967,7 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
                                 ['졸음·무기력','attitudeSleepy'],['집중·산만','attitudeDistract'],['학습 의욕','attitudeMotivation'],
                               ]],
                               ['📋 행정', [
-                                ['부모님 사인','parentSign'],['오답노트','odalNote'],
+                                ['오답노트','odalNote'],
                               ]],
                               ['🎯 수업 계획', [
                                 ['재시험','retestCheck'],
@@ -48018,14 +51293,9 @@ function LessonPrepTab({ students, saveStudents, teachers = [] }) {
                           ] })}
                       </div>
 
-                      {/* 3. 행정 (준비물 제거, 오답노트 작성/미작성) */}
+                      {/* 3. 행정 (오답노트 작성/미작성) */}
                       <div className="bg-amber-50 rounded-lg p-2.5 border border-amber-100 space-y-2">
                         <p className="text-[11px] font-bold text-amber-700">📋 행정</p>
-                        {OptionGroup({ stName: st.name, stId: st.id, label: "부모님 사인", icon: "✍️", optKey: "parentSign",
-                          options: [
-                            { value:'done',    label:'✅ 받음',   active:'bg-green-500 text-white' },
-                            { value:'notdone', label:'❌ 미확인', active:'bg-red-500 text-white' },
-                          ] })}
                         {OptionGroup({ stName: st.name, stId: st.id, label: "오답노트", icon: "📓", optKey: "odalNote",
                           options: [
                             { value:'written',    label:'✅ 작성',   active:'bg-green-500 text-white' },
@@ -48100,7 +51370,7 @@ function ParentNotifyTab({ students, saveStudents }) {
   const [sending, setSending] = useState(false);
   const [filterClass, setFilterClass] = useState('all');
   const [selectAll, setSelectAll] = useState(false);
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = kstDateStr();
 
   const classNames = [...new Set(students.map(s => s.className).filter(Boolean))];
   const filtered = filterClass === 'all' ? students : students.filter(s => s.className === filterClass);
@@ -48109,16 +51379,7 @@ function ParentNotifyTab({ students, saveStudents }) {
   useEffect(() => {
     const load = async () => {
       setLoading(true);
-      const cache = {};
-      for (const st of students) {
-        try {
-          let rd = null;
-          if (window.storage) { const r = await window.storage.get(`report:${st.name}`, true); if (r?.value) rd = JSON.parse(r.value); if (!rd) { const r2 = await window.storage.get(`paran:report:${st.name}`, true); if (r2?.value) rd = JSON.parse(r2.value); } }
-          if (!rd) { const s = localStorage.getItem(`paran:report:${st.name}`) || localStorage.getItem(`report:${st.name}`); if (s) rd = JSON.parse(s); }
-          cache[st.name] = rd;
-        } catch (e) { cache[st.name] = null; }
-      }
-      setReportCache(cache);
+      setReportCache(await fetchReportsFor(students.map(s => s.name))); // 🆕 공용 캐시 + 병렬
       try {
         if (window.storage) { const r = await window.storage.get('paran:notify-history', true); if (r?.value) { setSentHistory(JSON.parse(r.value)); } }
         else { const s = localStorage.getItem('paran:notify-history'); if (s) setSentHistory(JSON.parse(s)); }
@@ -48504,7 +51765,7 @@ function ScheduleTab({ students }) {
           
           {calendarDays.map((day, idx) => {
             const dayEvents = getEventsForDay(day);
-            const isToday = day && formatDate(day) === new Date().toISOString().split('T')[0];
+            const isToday = day && formatDate(day) === kstDateStr();
             const dayOfWeek = idx % 7;
             
             return (
@@ -48654,7 +51915,7 @@ function ScheduleTab({ students }) {
 
 // ========== 출결 관리 탭 ==========
 function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teacher' }) {
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(kstDateStr());
   const [viewMode, setViewMode] = useState('daily'); // daily, weekly, monthly, stats
   const [attendanceRecords, setAttendanceRecords] = useState({});
   const [showQRModal, setShowQRModal] = useState(false);
@@ -48828,7 +52089,7 @@ function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teac
     return Array.from({ length: 7 }, (_, i) => {
       const newDate = new Date(monday);
       newDate.setDate(monday.getDate() + i);
-      return newDate.toISOString().split('T')[0];
+      return kstDateStr(newDate);
     });
   };
 
@@ -48841,7 +52102,7 @@ function AttendanceTab({ students, saveStudents, teachers = [], userType = 'teac
     const lastDay = new Date(year, month + 1, 0);
     const dates = [];
     for (let i = 1; i <= lastDay.getDate(); i++) {
-      dates.push(new Date(year, month, i).toISOString().split('T')[0]);
+      dates.push(kstDateStr(new Date(year, month, i)));
     }
     return dates;
   };
@@ -49788,7 +53049,7 @@ function PaymentTab({ students, saveStudents }) {
 
 function PaymentModal({ student, month, fee, payment, onSave, onClose }) {
   const [paidAmount, setPaidAmount] = useState(payment?.paidAmount || 0);
-  const [paidDate, setPaidDate] = useState(payment?.paidDate || new Date().toISOString().split('T')[0]);
+  const [paidDate, setPaidDate] = useState(payment?.paidDate || kstDateStr());
   const [paymentMethod, setPaymentMethod] = useState(payment?.paymentMethod || '현금');
   const [memo, setMemo] = useState(payment?.memo || '');
   const formatMoney = (amount) => new Intl.NumberFormat('ko-KR').format(amount) + '원';
@@ -50503,6 +53764,84 @@ function downloadDiagnosisQuestionnaire({ student, type, questions, scaleLabels 
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// 🔗 진단 결과 학부모 링크 — 결과 사본을 shared/{token} 에 저장하고 /api/r/{token} 주소를 만들어 준다.
+//   같은 학생·같은 진단은 주소를 재사용한다(다시 측정해 보내면 같은 링크의 내용이 바뀐다). 보낸 날부터 60일간 열람.
+function DiagnosisShareButton({ student, type, payload, diagnosisData, saveDiagnosisData }) {
+  const [state, setState] = useState(null); // null | { busy } | { url, text } | { error }
+  const [copied, setCopied] = useState(false);
+  const label = type === 'anxiety' ? '수학 불안 측정' : '학습 유형 진단';
+  const send = async () => {
+    setState({ busy: true }); setCopied(false);
+    try {
+      const key = `${type}_${student.id}_share`;
+      let token = diagnosisData[key];
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(String(token || ''))) {
+        const a = new Uint8Array(18); crypto.getRandomValues(a);
+        token = btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+      const now = new Date();
+      const measured = new Date(diagnosisData[`${type}_${student.id}_date`] || now.toISOString());
+      const dt = isNaN(measured.getTime()) ? now : measured;
+      const full = {
+        kind: 'diagnosis', type, title: `${label} 결과`, studentName: student.name,
+        dateLabel: `${dt.getFullYear()}년 ${dt.getMonth() + 1}월 ${dt.getDate()}일 진단`,
+        ...payload,
+        createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 60 * 86400000).toISOString(),
+      };
+      await saveSharedDoc(token, full, {
+        ogTitle: `${student.name} 학생 ${label} 결과`,
+        ogDescription: '파란수학학원 몰입관에서 진행한 진단 결과를 안내해 드립니다.',
+      });
+      saveDiagnosisData({ [key]: token });
+      const url = `https://paran-math.vercel.app/api/r/${token}`;
+      setState({ url, text: `[파란수학학원 몰입관]\n${student.name} 학생의 ${label} 결과를 안내해 드립니다.\n아래 링크에서 확인하실 수 있습니다.\n${url}` });
+    } catch (e) {
+      setState({ error: e?.message || '링크를 만들지 못했습니다' });
+    }
+  };
+  const copy = async (text) => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); }
+    catch (_) { window.prompt('아래 내용을 복사해 주세요', text); }
+  };
+  return (
+    <>
+      <button onClick={send} disabled={!!state?.busy}
+        className="px-4 py-2 bg-gradient-to-r from-amber-400 to-yellow-500 text-gray-900 rounded-lg font-bold text-sm hover:shadow-lg whitespace-nowrap disabled:opacity-60">
+        {state?.busy ? '링크 만드는 중…' : '🔗 학부모께 링크 보내기'}
+      </button>
+      {state && !state.busy && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setState(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+            {state.error ? (
+              <>
+                <h4 className="text-lg font-bold text-red-600 mb-2">링크를 만들지 못했습니다</h4>
+                <p className="text-sm text-gray-600 mb-4 break-all">{state.error}</p>
+              </>
+            ) : (
+              <>
+                <h4 className="text-lg font-bold mb-1">🔗 {student.name} 학생 {label} 결과 링크</h4>
+                <p className="text-xs text-gray-500 mb-3">이 주소를 아는 사람만 볼 수 있고, 오늘부터 60일 동안 열립니다. 다시 측정한 뒤 보내면 같은 주소의 내용이 새 결과로 바뀝니다.</p>
+                <div className="p-3 bg-gray-50 border rounded-lg text-sm whitespace-pre-wrap break-all mb-3">{state.text}</div>
+                <div className="flex flex-wrap gap-2 mb-2">
+                  <button onClick={() => copy(state.text)} className="flex-1 px-3 py-2 bg-violet-500 text-white rounded-lg font-bold text-sm whitespace-nowrap">📋 안내 문구 복사</button>
+                  <button onClick={() => copy(state.url)} className="flex-1 px-3 py-2 bg-violet-100 text-violet-700 rounded-lg font-bold text-sm whitespace-nowrap">주소만 복사</button>
+                  {typeof navigator !== 'undefined' && navigator.share && (
+                    <button onClick={async () => { try { await navigator.share({ title: `${student.name} 학생 ${label} 결과`, text: state.text }); } catch (_) {} }}
+                      className="flex-1 px-3 py-2 bg-yellow-400 text-gray-900 rounded-lg font-bold text-sm whitespace-nowrap">📤 공유하기</button>
+                  )}
+                </div>
+                {copied && <p className="text-xs text-green-600 mb-2">✅ 복사했습니다. 카카오톡·문자에 붙여 넣어 보내 주세요.</p>}
+                <a href={state.url} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 underline">학부모가 보게 될 화면 미리 보기 →</a>
+              </>
+            )}
+            <button onClick={() => setState(null)} className="w-full mt-4 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium text-sm">닫기</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function DiagnosisTab({ students, saveStudents }) {
   const [viewMode, setViewMode] = useState('anxiety'); // anxiety, learning, analysis, report
   const [selectedStudent, setSelectedStudent] = useState(null);
@@ -50735,7 +54074,62 @@ function AnxietyAssessment({ student, questions, diagnosisData, saveDiagnosisDat
               <Heart className="text-red-500" />
               {student.name}님의 수학 불안 지수
             </h3>
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
+              <DiagnosisShareButton student={student} type="anxiety" diagnosisData={diagnosisData} saveDiagnosisData={saveDiagnosisData}
+                payload={(() => {
+                  const t = score <= 40 ? 'good' : score <= 60 ? 'warn' : 'bad';
+                  const cats = [['test', '시험 불안'], ['problem', '문제 풀이 불안'], ['social', '사회적 불안'], ['grade', '성적 걱정'], ['avoidance', '회피 성향']];
+                  const catDesc = {
+                    test: '시험을 앞두거나 결과를 기다릴 때 느끼는 긴장입니다.',
+                    problem: '문제가 막히거나 복잡한 식을 볼 때 느끼는 막막함입니다.',
+                    social: '수업 중 발표하거나 친구와 비교될 때 느끼는 부담입니다.',
+                    grade: '성적이 떨어질까 하는 걱정입니다.',
+                    avoidance: '숙제를 미루거나 수학 시간을 피하고 싶은 마음입니다.',
+                  };
+                  const stateOf = (p) => p <= 40 ? '지금은 편안한 편입니다.' : p <= 60 ? '조금 신경이 쓰이는 정도입니다.' : '부담을 크게 느끼고 있어 관심이 필요합니다.';
+                  const reading = score <= 20 ? `${student.name} 학생은 수학을 편안하게 받아들이고 있습니다. 수학 때문에 위축되는 일이 거의 없어, 새로운 내용이나 어려운 문제에도 자신 있게 도전할 수 있는 상태입니다.`
+                    : score <= 40 ? `${student.name} 학생은 수학에 대해 적당한 긴장감을 가지고 있습니다. 이 정도의 긴장은 오히려 집중에 도움이 되는 건강한 수준이며, 특별히 걱정하실 부분은 없습니다.`
+                    : score <= 60 ? `${student.name} 학생은 또래에서 흔히 볼 수 있는 보통 수준의 불안을 느끼고 있습니다. 평소에는 괜찮지만 시험이나 어려운 단원을 만나면 부담이 커질 수 있어, 아래 영역별 결과에서 높게 나온 부분을 살펴봐 주시면 좋습니다.`
+                    : score <= 80 ? `${student.name} 학생은 수학에 대한 부담을 꽤 크게 느끼고 있습니다. 실력과 별개로 불안 때문에 아는 문제를 놓치거나 공부를 미루게 될 수 있습니다. 혼내거나 재촉하기보다 마음을 먼저 살펴 주시는 것이 중요합니다.`
+                    : `${student.name} 학생은 수학에 대해 매우 큰 부담을 느끼고 있습니다. 지금은 성적보다 수학에 대한 마음을 회복하는 것이 먼저입니다. 학원에서도 세심하게 살피겠으며, 가정에서도 편안하게 이야기를 들어 주시기를 부탁드립니다.`;
+                  return {
+                    before: [
+                      { title: '이 진단은 무엇인가요?', paragraphs: [
+                        '수학 불안은 수학을 공부하거나 시험을 볼 때 느끼는 긴장과 걱정을 말합니다. 실력이 부족해서가 아니라 마음의 부담 때문에 생기며, 불안이 크면 알고 있는 내용도 제대로 발휘하지 못할 수 있습니다.',
+                        '학생이 10개 문항에 스스로 1점(전혀 아니다)부터 5점(매우 그렇다)까지 답한 것을 100점으로 환산했습니다. 점수가 낮을수록 수학을 편안하게 느낀다는 뜻입니다.',
+                      ] },
+                      { title: '결과 풀이', paragraphs: [reading] },
+                    ],
+                    after: [
+                      { title: '점수 구간 안내', rows: [
+                        ['0 ~ 20점', '매우 낮음 — 불안이 거의 없습니다', 'good'],
+                        ['21 ~ 40점', '낮음 — 적절한 긴장감입니다', 'good'],
+                        ['41 ~ 60점', '보통 — 약간의 관리가 필요합니다', 'warn'],
+                        ['61 ~ 80점', '높음 — 관심과 도움이 필요합니다', 'bad'],
+                        ['81 ~ 100점', '매우 높음 — 상담을 권해 드립니다', 'bad'],
+                      ], paragraphs: ['이 결과는 학생이 진단한 날의 마음 상태를 보여 주는 참고 자료이며, 시험 기간이나 컨디션에 따라 달라질 수 있습니다. 의학적·심리학적 진단이 아닙니다.'] },
+                    ],
+                    tiles: [
+                      { label: '수학 불안 지수', value: `${score}점`, sub: '100점 만점 · 낮을수록 편안한 상태', tone: t },
+                      { label: '수준', value: level.level, sub: level.desc, tone: t },
+                    ],
+                    barsTitle: '영역별 불안 정도 (낮을수록 편안)',
+                    bars: cats.map(([c, label]) => {
+                      const qs = questions.filter(q => q.category === c);
+                      const pct = qs.length ? Math.round(qs.reduce((s, q) => s + (answers[q.id] || 0), 0) / (qs.length * 5) * 100) : 0;
+                      return { label, pct, sub: `${catDesc[c]} ${stateOf(pct)}`, tone: pct <= 40 ? 'good' : pct <= 60 ? 'warn' : 'bad' };
+                    }),
+                    tipsTitle: '가정에서 이렇게 도와주세요',
+                    tips: [
+                      ...(score > 60 ? ['아이가 수학에서 무엇을 가장 힘들어하는지 편안한 분위기에서 먼저 들어 주세요. 필요하면 학원과 상담해 주세요.'] : []),
+                      ...(score > 40 ? ['시험 전에는 심호흡·가벼운 복습 같은 정해진 준비 순서를 함께 만들어 주세요.'] : []),
+                      '점수보다 노력한 과정과 작은 성취를 자주 인정해 주세요.',
+                      '어려운 문제는 한 번에 풀려 하기보다 단계별로 나눠 풀도록 격려해 주세요.',
+                    ],
+                    answersNote: '1점(전혀 아니다) ~ 5점(매우 그렇다)',
+                    answers: questions.map((q, i) => ({ n: i + 1, text: q.text, value: answers[q.id] ?? '-' })),
+                  };
+                })()} />
               <button
                 onClick={() => downloadDiagnosisDoc({ student, type: 'anxiety', data: { score, level, questions, answers } })}
                 className="px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-lg font-bold text-sm hover:shadow-lg whitespace-nowrap">
@@ -50890,7 +54284,94 @@ function LearningStyleAssessment({ student, questions, diagnosisData, saveDiagno
               <BookOpen className="text-blue-500" />
               {student.name}님의 학습 유형
             </h3>
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
+              <DiagnosisShareButton student={student} type="learning" diagnosisData={diagnosisData} saveDiagnosisData={saveDiagnosisData}
+                payload={(() => {
+                  const homeTips = {
+                    visual: '개념을 그림·도표·색깔로 정리하게 해 주세요. 풀이를 한눈에 보이게 적는 습관이 도움이 됩니다.',
+                    auditory: '배운 내용을 소리 내어 설명해 보게 해 주세요. 부모님이 들어 주시는 것만으로도 복습이 됩니다.',
+                    kinesthetic: '눈으로만 보지 않고 직접 손으로 쓰고 풀어 보는 시간을 충분히 주세요.',
+                    logical: '"왜 그렇게 되는지"를 물어봐 주세요. 원리를 단계별로 정리할 때 가장 잘 배웁니다.',
+                    social: '배운 내용을 가족에게 설명해 보거나 함께 이야기 나눌 기회를 만들어 주세요.',
+                    solitary: '조용히 혼자 집중할 수 있는 자리와 정해진 시간을 마련해 주세요.',
+                  };
+                  const typeDetail = {
+                    visual: '눈으로 보는 정보에 강합니다. 그림·도표·그래프나 색으로 구분된 정리를 볼 때 빠르게 이해하고, 풀이 과정을 눈에 보이게 적어 두면 오래 기억합니다.',
+                    auditory: '귀로 듣는 정보에 강합니다. 선생님의 설명을 들을 때 잘 이해하고, 배운 내용을 말로 설명하거나 이야기 나누면서 정리가 됩니다.',
+                    kinesthetic: '직접 해 보면서 배웁니다. 설명을 오래 듣기보다 손으로 쓰고 문제를 풀어 보는 과정에서 이해가 깊어집니다.',
+                    logical: '원리와 이유를 따져 가며 배웁니다. 공식을 외우기보다 "왜 그런지"를 알았을 때 실력이 붙고, 단계별로 정리하는 것을 좋아합니다.',
+                    social: '함께할 때 힘이 납니다. 친구나 선생님과 묻고 답하며 공부할 때 집중이 잘 되고, 남에게 설명하면서 스스로도 정리가 됩니다.',
+                    solitary: '혼자 집중할 때 가장 잘 배웁니다. 조용한 환경에서 자기 속도로 공부하는 것을 편안해하며, 방해 없이 생각할 시간이 필요합니다.',
+                  };
+                  // 유형별 자세한 안내 — [강점, 살펴 주실 점, 수학 공부법, 시험 대비, 학원에서]
+                  const typeMore = {
+                    visual: ['도형·그래프·표가 나오는 단원에서 감을 빨리 잡고, 한 번 본 풀이의 모양을 잘 기억합니다.',
+                      '말로만 길게 이어지는 설명은 놓치기 쉽습니다. 풀이를 머릿속으로만 하고 적지 않으면 실수가 늘어납니다.',
+                      '개념을 마인드맵이나 표로 정리하고, 조건에 밑줄·색 표시를 하며 문제를 읽게 해 주세요. 문장제 문제는 그림으로 바꿔 그려 보는 습관이 좋습니다.',
+                      '단원별 핵심 공식과 대표 유형을 한 장으로 정리한 요약 노트를 만들어 시험 전에 반복해서 보게 해 주세요.',
+                      '판서와 그림, 도식을 활용해 설명하고 풀이 과정을 눈에 보이게 적도록 지도하겠습니다.'],
+                    auditory: ['수업 시간의 설명을 잘 흡수하고, 들은 내용을 자기 말로 다시 풀어내는 힘이 있습니다.',
+                      '혼자 조용히 문제집만 풀 때는 집중이 흐트러지기 쉽고, 글로 된 긴 해설을 읽는 것을 지루해할 수 있습니다.',
+                      '풀이 과정을 소리 내어 설명하며 풀게 해 주세요. 틀린 문제는 "왜 틀렸는지"를 말로 설명해 보면 같은 실수가 줄어듭니다.',
+                      '공식과 개념을 소리 내어 읽거나 가족에게 설명하는 방식으로 복습하면 기억에 오래 남습니다.',
+                      '설명을 들은 뒤 학생이 직접 말로 되짚어 보게 하고, 질문과 대답을 자주 주고받겠습니다.'],
+                    kinesthetic: ['문제를 직접 풀어 보는 양이 쌓일수록 실력이 빠르게 오릅니다. 실전 연습에 강합니다.',
+                      '설명을 오래 듣거나 가만히 앉아 읽기만 하는 시간을 힘들어할 수 있습니다. 개념을 건너뛰고 문제부터 풀려는 경향도 살펴 주세요.',
+                      '개념을 배운 직후 바로 문제를 풀어 보게 하고, 공부 시간을 30~40분 단위로 나누어 짧게 쉬어 가게 해 주세요. 손으로 쓰면서 외우는 것이 효과적입니다.',
+                      '눈으로 훑어보는 복습보다 틀렸던 문제를 처음부터 다시 손으로 풀어 보는 방식이 잘 맞습니다.',
+                      '설명은 짧게, 직접 풀어 보는 시간은 충분히 주고 풀이를 손으로 끝까지 쓰도록 지도하겠습니다.'],
+                    logical: ['개념의 원리를 이해하면 응용·심화 문제까지 스스로 확장해 나갑니다. 서술형 문제에 강점을 보일 수 있습니다.',
+                      '이유가 납득되지 않으면 진도가 더디게 느껴질 수 있고, 단순 반복 연습을 지루해해 계산 실수가 나오기도 합니다.',
+                      '공식이 어떻게 만들어졌는지 유도 과정을 함께 보게 하고, 풀이를 단계별로 번호를 붙여 정리하게 해 주세요. 유형 사이의 공통점을 찾아보는 것도 좋습니다.',
+                      '틀린 문제를 "개념 부족·조건 누락·계산 실수"처럼 원인별로 분류해 약한 부분을 집중해서 보완하면 효과적입니다.',
+                      '"왜 그런지"를 충분히 설명하고, 원리를 이해한 뒤에는 계산 연습도 빠뜨리지 않도록 챙기겠습니다.'],
+                    social: ['질문을 잘하고, 친구에게 설명하면서 자신의 이해를 단단하게 만듭니다. 함께하는 분위기에서 의욕이 높아집니다.',
+                      '혼자 공부하는 시간에는 쉽게 지루해하거나 미루기 쉽습니다. 친구와 함께할 때 이야기로 흐르지 않는지도 살펴 주세요.',
+                      '모르는 문제는 바로 질문하게 하고, 배운 내용을 부모님이나 형제에게 가르쳐 보게 해 주세요. 공부 계획과 결과를 가족과 나누면 꾸준히 이어 가는 데 도움이 됩니다.',
+                      '서로 문제를 내고 맞히는 방식의 복습이 잘 맞습니다. 다만 혼자 시간을 재고 푸는 연습도 꼭 함께 해야 합니다.',
+                      '질문과 발표 기회를 자주 주고, 혼자 집중해서 푸는 시간도 조금씩 늘려 가도록 지도하겠습니다.'],
+                    solitary: ['스스로 계획을 세우고 깊이 생각하는 힘이 있습니다. 자기 속도로 공부할 때 집중력이 매우 좋습니다.',
+                      '모르는 것이 있어도 질문하지 않고 혼자 끙끙대다 시간을 많이 쓸 수 있습니다. 막힌 부분을 표시해 두었다가 물어보도록 격려해 주세요.',
+                      '방해받지 않는 자리와 정해진 공부 시간을 마련해 주세요. 스스로 목표량을 정하고 체크하게 하면 성취감이 커집니다.',
+                      '혼자 시간을 재며 실전처럼 풀어 보는 연습이 잘 맞습니다. 풀고 난 뒤 모르는 문제는 꼭 질문으로 해결하게 해 주세요.',
+                      '스스로 생각할 시간을 충분히 주되, 먼저 다가가 막힌 부분이 없는지 확인하겠습니다.'],
+                  };
+                  const moreRows = (k) => [['강점', typeMore[k][0], 'good'], ['살펴 주실 점', typeMore[k][1], 'warn'], ['수학 공부법', typeMore[k][2]], ['시험 대비', typeMore[k][3]], ['학원에서는', typeMore[k][4]]];
+                  const prefOf = (p) => p >= 80 ? '매우 선호하는 방식입니다.' : p >= 60 ? '선호하는 방식입니다.' : p >= 40 ? '보통 수준으로 활용합니다.' : '덜 선호하는 방식입니다.';
+                  return {
+                    before: [
+                      { title: '이 진단은 무엇인가요?', paragraphs: [
+                        '아이마다 잘 배우는 방식이 다릅니다. 학습 유형 진단은 우리 아이가 어떤 방식으로 공부할 때 가장 편하고 효과적인지를 알아보는 검사입니다.',
+                        '학생이 10개 문항에 스스로 1점(전혀 아니다)부터 5점(매우 그렇다)까지 답한 것을 6가지 유형별로 모아 계산했습니다. 가장 높게 나온 유형이 주 학습 유형, 그다음이 보조 학습 유형입니다.',
+                      ] },
+                      { title: '결과 풀이', paragraphs: [
+                        `${student.name} 학생의 주 학습 유형은 ${primary.name}입니다. ${typeDetail[result.primary]}`,
+                        `보조 학습 유형은 ${secondary.name}입니다. ${typeDetail[result.secondary]}`,
+                        '두 유형의 방법을 함께 쓰면 공부 효과가 가장 좋습니다. 학원에서도 이 결과를 참고해 설명 방식과 과제를 맞춰 가겠습니다.',
+                      ] },
+                      { title: `주 학습 유형 자세히 보기 — ${primary.name}`, rows: moreRows(result.primary) },
+                      { title: `보조 학습 유형 자세히 보기 — ${secondary.name}`, rows: moreRows(result.secondary) },
+                    ],
+                    after: [
+                      { title: '6가지 학습 유형 안내', rows: Object.keys(typeDetail).map(k => [typeLabels[k].name, typeDetail[k]]),
+                        paragraphs: ['좋은 유형과 나쁜 유형은 없습니다. 점수가 낮은 유형은 부족하다는 뜻이 아니라 그 방식을 덜 선호한다는 뜻이며, 학습 유형은 성장하면서 달라질 수 있습니다.'] },
+                    ],
+                    tiles: [
+                      { label: '주 학습 유형', value: primary.name, sub: primary.desc, tone: 'good' },
+                      { label: '보조 학습 유형', value: secondary.name, sub: secondary.desc },
+                    ],
+                    barsTitle: '6가지 유형별 점수',
+                    bars: Object.entries(result.scores).sort((a, b) => b[1] - a[1]).map(([k, v]) => {
+                      const max = questions.filter(q => q.type === k).length * 5;
+                      const pct = max ? Math.round(v / max * 100) : 0;
+                      return { label: typeLabels[k].name, pct, sub: `${typeLabels[k].desc} — ${prefOf(pct)}`, tone: k === result.primary ? 'good' : '' };
+                    }),
+                    tipsTitle: '가정에서 이렇게 도와주세요',
+                    tips: [homeTips[result.primary], homeTips[result.secondary], '학습 유형은 고정된 것이 아니라 경향입니다. 아이가 편하게 느끼는 방법을 존중하되 다른 방법도 조금씩 경험하게 해 주세요.'].filter(Boolean),
+                    answersNote: '1점(전혀 아니다) ~ 5점(매우 그렇다)',
+                    answers: questions.map((q, i) => ({ n: i + 1, text: q.text, value: answers[q.id] ?? '-' })),
+                  };
+                })()} />
               <button
                 onClick={() => downloadDiagnosisDoc({ student, type: 'learning', data: { result, labels: typeLabels, questions, answers } })}
                 className="px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-lg font-bold text-sm hover:shadow-lg whitespace-nowrap">
@@ -51616,7 +55097,7 @@ function ComprehensiveReport({ student, diagnosisData, calculateAnxietyScore, ge
   const sortedSessions = [...sessions].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   const firstSession = sortedSessions[0];
   const lastSession = sortedSessions[sortedSessions.length - 1];
-  const enrollDate = student.createdAt ? student.createdAt.slice(0, 10) : (firstSession?.date || '-');
+  const enrollDate = student.createdAt ? kstDateStr(student.createdAt) : (firstSession?.date || '-');
 
   // 출결 통계
   let presentCnt = 0, absentCnt = 0, lateCnt = 0;

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1480" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <defs>
+    <linearGradient id="bg1m" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#ffffff"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="1480" fill="url(#bg1m)"/>
+  <text x="360" y="60" font-size="34" font-weight="900" text-anchor="middle" fill="#0E1B3D">오답 정복 5단계</text>
+  <text x="360" y="100" font-size="26" font-weight="900" text-anchor="middle" fill="#0E1B3D">가정 학습 흐름</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#64748B">한 사이클을 완성하면 한 문제가 정복됩니다</text>
+
+  <!-- 세로 타임라인 -->
+  <line x1="120" y1="220" x2="120" y2="1380" stroke="#CBD5E1" stroke-width="5" stroke-dasharray="8,8"/>
+
+  <!-- STEP 1 -->
+  <g transform="translate(40, 200)">
+    <circle cx="80" cy="65" r="55" fill="#DC2626"/>
+    <text x="80" y="62" font-size="36" text-anchor="middle" fill="#fff" font-weight="900">1</text>
+    <text x="80" y="92" font-size="16" text-anchor="middle" fill="#FECACA" font-weight="700">STEP</text>
+    <rect x="180" y="10" width="500" height="190" rx="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+    <text x="200" y="55" font-size="28" font-weight="900" fill="#991B1B">오답 발견</text>
+    <text x="200" y="100" font-size="20" fill="#1E293B">시험·교재에서 틀린 문제</text>
+    <text x="200" y="132" font-size="20" fill="#1E293B">바로 그날 기록</text>
+    <text x="200" y="172" font-size="17" fill="#64748B" font-style="italic">"틀린 즉시" 잡아야 잊지 않습니다</text>
+  </g>
+
+  <!-- STEP 2 -->
+  <g transform="translate(40, 440)">
+    <circle cx="80" cy="65" r="55" fill="#F59E0B"/>
+    <text x="80" y="62" font-size="36" text-anchor="middle" fill="#fff" font-weight="900">2</text>
+    <text x="80" y="92" font-size="16" text-anchor="middle" fill="#FEF3C7" font-weight="700">STEP</text>
+    <rect x="180" y="10" width="500" height="190" rx="16" fill="#FEF3C7" stroke="#F59E0B" stroke-width="3"/>
+    <text x="200" y="55" font-size="28" font-weight="900" fill="#92400E">원인 분석</text>
+    <text x="200" y="100" font-size="20" fill="#1E293B">개념·계산·이해·전략</text>
+    <text x="200" y="132" font-size="20" fill="#1E293B">4가지 중 어디서 막혔나?</text>
+    <text x="200" y="172" font-size="17" fill="#64748B" font-style="italic">처방이 완전히 달라집니다</text>
+  </g>
+
+  <!-- STEP 3 -->
+  <g transform="translate(40, 680)">
+    <circle cx="80" cy="65" r="55" fill="#2563EB"/>
+    <text x="80" y="62" font-size="36" text-anchor="middle" fill="#fff" font-weight="900">3</text>
+    <text x="80" y="92" font-size="16" text-anchor="middle" fill="#BFDBFE" font-weight="700">STEP</text>
+    <rect x="180" y="10" width="500" height="190" rx="16" fill="#DBEAFE" stroke="#2563EB" stroke-width="3"/>
+    <text x="200" y="55" font-size="28" font-weight="900" fill="#1E40AF">백지에 다시 풀기</text>
+    <text x="200" y="100" font-size="20" fill="#1E293B">풀이 안 보고</text>
+    <text x="200" y="132" font-size="20" fill="#1E293B">처음부터 끝까지 혼자</text>
+    <text x="200" y="172" font-size="17" fill="#64748B" font-style="italic">"눈으로 보면 안다 ≠ 풀 수 있다"</text>
+  </g>
+
+  <!-- STEP 4 -->
+  <g transform="translate(40, 920)">
+    <circle cx="80" cy="65" r="55" fill="#7C3AED"/>
+    <text x="80" y="62" font-size="36" text-anchor="middle" fill="#fff" font-weight="900">4</text>
+    <text x="80" y="92" font-size="16" text-anchor="middle" fill="#DDD6FE" font-weight="700">STEP</text>
+    <rect x="180" y="10" width="500" height="190" rx="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+    <text x="200" y="55" font-size="28" font-weight="900" fill="#5B21B6">간격 복습</text>
+    <text x="200" y="100" font-size="20" fill="#1E293B">1·3·7·14·30일</text>
+    <text x="200" y="132" font-size="20" fill="#1E293B">망각곡선에 맞춰 반복</text>
+    <text x="200" y="172" font-size="17" fill="#64748B" font-style="italic">한 문제를 5번 풀어야 정복</text>
+  </g>
+
+  <!-- STEP 5 -->
+  <g transform="translate(40, 1160)">
+    <circle cx="80" cy="65" r="55" fill="#059669"/>
+    <text x="80" y="62" font-size="36" text-anchor="middle" fill="#fff" font-weight="900">5</text>
+    <text x="80" y="92" font-size="16" text-anchor="middle" fill="#A7F3D0" font-weight="700">STEP</text>
+    <rect x="180" y="10" width="500" height="190" rx="16" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+    <text x="200" y="55" font-size="28" font-weight="900" fill="#047857">백지 테스트</text>
+    <text x="200" y="100" font-size="20" fill="#1E293B">개념·공식·예제를</text>
+    <text x="200" y="132" font-size="20" fill="#1E293B">외워서 백지에 재구성</text>
+    <text x="200" y="172" font-size="17" fill="#64748B" font-style="italic">✅ 여기까지 = 진짜 정복</text>
+  </g>
+
+  <text x="360" y="1450" font-size="16" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

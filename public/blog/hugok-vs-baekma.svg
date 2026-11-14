@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#F0FDF4"/>
+  <text x="640" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#0E1B3D">후곡 vs 백마 — 일산 두 학원가의 차이</text>
+  <text x="640" y="86" font-size="14" text-anchor="middle" fill="#475569">우리 아이에게 더 잘 맞는 곳은 어디일까요?</text>
+
+  <!-- 가운데 VS 표시 -->
+  <g transform="translate(620, 350)">
+    <circle cx="20" cy="20" r="40" fill="#0E1B3D"/>
+    <text x="20" y="32" font-size="24" font-weight="900" text-anchor="middle" fill="#FFFFFF">VS</text>
+  </g>
+
+  <!-- 좌측: 후곡 -->
+  <g transform="translate(60, 130)">
+    <rect width="540" height="500" rx="18" fill="#FFFFFF" stroke="#2563EB" stroke-width="3"/>
+    <rect width="540" height="80" rx="18" fill="#2563EB"/>
+    <text x="270" y="42" font-size="26" font-weight="900" text-anchor="middle" fill="#FFFFFF">🏢 후곡 학원가</text>
+    <text x="270" y="66" font-size="14" text-anchor="middle" fill="#BFDBFE">일산서구 후곡마을 일대</text>
+
+    <!-- 특징 -->
+    <g transform="translate(30, 110)">
+      <text x="0" y="0" font-size="16" font-weight="900" fill="#1E40AF">📊 규모</text>
+      <text x="0" y="28" font-size="14" fill="#334155">경기도 내 평촌 다음의</text>
+      <text x="0" y="50" font-size="14" font-weight="900" fill="#1E40AF">대형 학원 밀집지역</text>
+
+      <line x1="0" y1="74" x2="480" y2="74" stroke="#E0F2FE"/>
+
+      <text x="0" y="100" font-size="16" font-weight="900" fill="#1E40AF">🎯 학원 특성</text>
+      <text x="0" y="124" font-size="14" fill="#334155">• 종합학원·대형학원 중심</text>
+      <text x="0" y="146" font-size="14" fill="#334155">• 영어·수학·국어 통합</text>
+      <text x="0" y="168" font-size="14" fill="#334155">• 학생 수가 많음 (시너지·경쟁)</text>
+      <text x="0" y="190" font-size="14" fill="#334155">• 등급제·반편성 시험 활성화</text>
+
+      <line x1="0" y1="208" x2="480" y2="208" stroke="#E0F2FE"/>
+
+      <text x="0" y="234" font-size="16" font-weight="900" fill="#1E40AF">👥 적합한 학생</text>
+      <text x="0" y="258" font-size="14" fill="#334155">• 또래 경쟁 속에서 동기 ↑</text>
+      <text x="0" y="280" font-size="14" fill="#334155">• 다양한 학년·반 선택 원하는 경우</text>
+      <text x="0" y="302" font-size="14" fill="#334155">• 종합 관리 선호</text>
+
+      <line x1="0" y1="320" x2="480" y2="320" stroke="#E0F2FE"/>
+
+      <rect x="0" y="338" width="480" height="50" rx="10" fill="#EFF6FF"/>
+      <text x="20" y="358" font-size="13" font-weight="900" fill="#1E40AF">📍 접근성</text>
+      <text x="20" y="378" font-size="12" fill="#475569">3호선 정발산역·일산역에서 도보·버스</text>
+    </g>
+  </g>
+
+  <!-- 우측: 백마 -->
+  <g transform="translate(680, 130)">
+    <rect width="540" height="500" rx="18" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="540" height="80" rx="18" fill="#7C3AED"/>
+    <text x="270" y="42" font-size="26" font-weight="900" text-anchor="middle" fill="#FFFFFF">🏘️ 백마 학원가</text>
+    <text x="270" y="66" font-size="14" text-anchor="middle" fill="#DDD6FE">일산동구 백마역 인근</text>
+
+    <g transform="translate(30, 110)">
+      <text x="0" y="0" font-size="16" font-weight="900" fill="#5B21B6">📊 규모</text>
+      <text x="0" y="28" font-size="14" fill="#334155">중·소형 학원 중심</text>
+      <text x="0" y="50" font-size="14" font-weight="900" fill="#5B21B6">전문성·소수정예 강조</text>
+
+      <line x1="0" y1="74" x2="480" y2="74" stroke="#F3E8FF"/>
+
+      <text x="0" y="100" font-size="16" font-weight="900" fill="#5B21B6">🎯 학원 특성</text>
+      <text x="0" y="124" font-size="14" fill="#334155">• 단과·전문 학원 중심</text>
+      <text x="0" y="146" font-size="14" fill="#334155">• 시험대비·내신 집중</text>
+      <text x="0" y="168" font-size="14" fill="#334155">• 소수 정예 관리 강함</text>
+      <text x="0" y="190" font-size="14" fill="#334155">• 학원장 직접 지도 비율 높음</text>
+
+      <line x1="0" y1="208" x2="480" y2="208" stroke="#F3E8FF"/>
+
+      <text x="0" y="234" font-size="16" font-weight="900" fill="#5B21B6">👥 적합한 학생</text>
+      <text x="0" y="258" font-size="14" fill="#334155">• 세심한 관리 필요한 경우</text>
+      <text x="0" y="280" font-size="14" fill="#334155">• 특정 과목·약점 집중 공략</text>
+      <text x="0" y="302" font-size="14" fill="#334155">• 시험 단기 대비</text>
+
+      <line x1="0" y1="320" x2="480" y2="320" stroke="#F3E8FF"/>
+
+      <rect x="0" y="338" width="480" height="50" rx="10" fill="#F5F3FF"/>
+      <text x="20" y="358" font-size="13" font-weight="900" fill="#5B21B6">📍 접근성</text>
+      <text x="20" y="378" font-size="12" fill="#475569">경의중앙선 백마역 인근, 마을버스 편리</text>
+    </g>
+  </g>
+
+  <!-- 하단 정리 -->
+  <g transform="translate(140, 660)">
+    <text x="500" y="0" font-size="14" font-weight="900" text-anchor="middle" fill="#475569">💡 '큰 게 좋다 / 작은 게 좋다'가 아닌, '우리 아이 성향에 맞는가'가 핵심입니다</text>
+  </g>
+
+  <text x="640" y="710" font-size="11" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

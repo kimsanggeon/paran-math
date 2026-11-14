@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" font-family="'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<defs><radialGradient id="g" cx="20%" cy="0%" r="80%"><stop offset="0" stop-color="#24407a"/><stop offset="1" stop-color="#0f1f3d"/></radialGradient>
+<pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse"><path d="M56 0H0V56" fill="none" stroke="rgba(255,255,255,0.05)"/></pattern>
+<pattern id="lines" width="20" height="28" patternUnits="userSpaceOnUse"><path d="M0 27.5H20" stroke="rgba(255,255,255,0.10)"/></pattern></defs>
+<rect width="1200" height="630" fill="url(#g)"/><rect width="1200" height="630" fill="url(#grid)"/>
+<!-- 노트 한 장 -->
+<g transform="translate(820 110) rotate(6)">
+  <rect x="0" y="0" width="300" height="400" rx="10" fill="#f8fafc" stroke="#c6a969" stroke-width="3"/>
+  <rect x="0" y="0" width="300" height="400" rx="10" fill="url(#lines)"/>
+  <rect x="22" y="26" width="110" height="14" rx="4" fill="#24407a"/>
+  <rect x="22" y="60" width="256" height="8" rx="4" fill="#94a3b8"/>
+  <rect x="22" y="80" width="200" height="8" rx="4" fill="#94a3b8"/>
+  <path d="M60 150 L150 115 L240 150 Z" fill="none" stroke="#1e3a8a" stroke-width="3"/>
+  <path d="M96 136 L204 136" stroke="#1e3a8a" stroke-width="3"/>
+  <rect x="22" y="190" width="240" height="8" rx="4" fill="#94a3b8"/>
+  <rect x="22" y="210" width="180" height="8" rx="4" fill="#94a3b8"/>
+  <rect x="22" y="250" width="256" height="60" rx="6" fill="#fff7ed" stroke="#f59e0b" stroke-width="2"/>
+  <rect x="36" y="268" width="150" height="8" rx="4" fill="#b45309"/>
+  <rect x="36" y="286" width="200" height="8" rx="4" fill="#b45309"/>
+  <circle cx="250" cy="350" r="26" fill="none" stroke="#dc2626" stroke-width="3"/>
+  <path d="M238 350 L248 360 L264 340" fill="none" stroke="#dc2626" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<rect x="80" y="96" width="6" height="52" fill="#c6a969"/>
+<text x="104" y="134" font-size="24" font-weight="700" fill="#c6a969" letter-spacing="4">개념노트 · 백지테스트 업그레이드</text>
+<text x="80" y="290" font-size="68" font-weight="900" fill="#ffffff">푸는 수학에서</text>
+<text x="80" y="380" font-size="68" font-weight="900" fill="#c6a969">설명하는 수학으로</text>
+<text x="80" y="460" font-size="28" fill="#b7c3da">학생마다 다른 노트, 교재 덮고 보는 시험</text>
+<text x="80" y="560" font-size="22" font-weight="700" fill="#ffffff" opacity="0.85">파란수학학원 <tspan fill="#c6a969">몰입관</tspan> · 관리형 몰입수업</text>
+</svg>

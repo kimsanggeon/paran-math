@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1440" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1440" fill="#FEF2F2"/>
+  <text x="360" y="58" font-size="30" font-weight="900" text-anchor="middle" fill="#7F1D1D">스마트폰 4시간이</text>
+  <text x="360" y="96" font-size="30" font-weight="900" text-anchor="middle" fill="#7F1D1D">마음을 위협합니다</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#991B1B">한국 청소년 연구·미 공중보건국 자문 기반</text>
+
+  <!-- 위험 게이지 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="500" rx="18" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="3"/>
+    <text x="320" y="40" font-size="22" font-weight="900" text-anchor="middle" fill="#0E1B3D">하루 스마트폰 사용 시간</text>
+
+    <g transform="translate(50, 75)">
+      <text x="0" y="32" font-size="22" font-weight="900" fill="#059669">~1시간</text>
+      <rect x="160" y="14" width="80" height="28" rx="8" fill="#A7F3D0"/>
+      <text x="260" y="33" font-size="18" fill="#475569">정상 범위</text>
+
+      <text x="0" y="100" font-size="22" font-weight="900" fill="#0891B2">~2시간</text>
+      <rect x="160" y="82" width="160" height="28" rx="8" fill="#A5F3FC"/>
+      <text x="340" y="101" font-size="18" fill="#475569">관리 필요</text>
+
+      <text x="0" y="168" font-size="22" font-weight="900" fill="#D97706">~3시간</text>
+      <rect x="160" y="150" width="240" height="28" rx="8" fill="#FCD34D"/>
+      <text x="420" y="169" font-size="18" fill="#475569">⚠️ 우울 1.5배</text>
+
+      <text x="0" y="236" font-size="22" font-weight="900" fill="#DC2626">4시간+</text>
+      <rect x="160" y="218" width="320" height="28" rx="8" fill="#FCA5A5"/>
+      <text x="0" y="278" font-size="18" font-weight="700" fill="#7F1D1D">🚨 자살사고·스트레스 유의 증가</text>
+
+      <text x="0" y="346" font-size="22" font-weight="900" fill="#7F1D1D">6시간+</text>
+      <rect x="160" y="328" width="400" height="28" rx="8" fill="#991B1B"/>
+      <text x="0" y="388" font-size="18" font-weight="700" fill="#7F1D1D">위험군 — 즉시 개입 필요</text>
+    </g>
+  </g>
+
+  <!-- 데이터 카드들 -->
+  <g transform="translate(40, 720)">
+    <rect width="640" height="130" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+    <circle cx="70" cy="65" r="40" fill="#FEE2E2"/>
+    <text x="70" y="78" font-size="40" text-anchor="middle">📱</text>
+    <text x="130" y="48" font-size="18" font-weight="900" fill="#7F1D1D">NIA 한국정보화진흥원</text>
+    <text x="130" y="82" font-size="24" font-weight="900" fill="#0E1B3D">중학생 과의존</text>
+    <text x="130" y="108" font-size="24" font-weight="900" fill="#0E1B3D">위험군 <tspan fill="#DC2626">45.4%</tspan></text>
+  </g>
+
+  <g transform="translate(40, 870)">
+    <rect width="640" height="130" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+    <circle cx="70" cy="65" r="40" fill="#FEE2E2"/>
+    <text x="70" y="78" font-size="40" text-anchor="middle">💔</text>
+    <text x="130" y="48" font-size="18" font-weight="900" fill="#7F1D1D">PMC 한국 청소년 연구</text>
+    <text x="130" y="82" font-size="22" font-weight="900" fill="#0E1B3D">4시간+ 사용 →</text>
+    <text x="130" y="108" font-size="22" font-weight="900" fill="#DC2626">자살사고 유의 증가</text>
+  </g>
+
+  <g transform="translate(40, 1020)">
+    <rect width="640" height="130" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+    <circle cx="70" cy="65" r="40" fill="#FEE2E2"/>
+    <text x="70" y="78" font-size="40" text-anchor="middle">⚠️</text>
+    <text x="130" y="48" font-size="18" font-weight="900" fill="#7F1D1D">미 공중보건국 자문</text>
+    <text x="130" y="82" font-size="22" font-weight="900" fill="#0E1B3D">SNS 3시간+ →</text>
+    <text x="130" y="108" font-size="22" font-weight="900" fill="#DC2626">우울·불안 2배</text>
+  </g>
+
+  <!-- 하단 메시지 -->
+  <g transform="translate(40, 1190)">
+    <rect width="640" height="220" rx="16" fill="#FFFFFF" stroke="#DC2626" stroke-width="3"/>
+    <text x="40" y="48" font-size="24" font-weight="900" fill="#0E1B3D">⏰ 학원 시간 =</text>
+    <text x="40" y="82" font-size="24" font-weight="900" fill="#0E1B3D">디지털 디톡스</text>
+    <text x="40" y="124" font-size="18" fill="#334155">하루 2~3시간 학원 시간이 자녀를</text>
+    <text x="40" y="152" font-size="18" fill="#334155">스마트폰에서 자연스럽게 떼어내는</text>
+    <text x="40" y="180" font-size="18" fill="#334155">가장 효과적인 방법입니다.</text>
+  </g>
+
+  <text x="360" y="1432" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>
