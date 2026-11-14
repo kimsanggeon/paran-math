@@ -1,6 +1,7 @@
 // Firebase 설정 및 유틸리티
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, onSnapshot, doc, setDoc, getDoc, deleteDoc, updateDoc, deleteField, runTransaction, collection, getDocs, writeBatch, query, where, orderBy, limit, increment, arrayUnion } from 'firebase/firestore';
+import { mergeStale, createVersionBook } from './staleMerge';
 
 let db = null;
 
@@ -404,6 +405,9 @@ const stableKey = (obj) => {
 //    두 저장이 동시에 돌다가 먼저 시작한(=낡은) 저장이 나중에 도착해 새 저장을 덮어썼다.
 //    앞 저장이 끝난 뒤 다음 저장을 시작하면, 뒤 저장은 앞 저장 결과를 읽고 병합하므로 순서가 보장된다.
 let __saveChain = Promise.resolve();
+// 🛡️ 학생별 '판' 기록 (읽어 온 판·이 기기가 쓴 판의 내용) — src/staleMerge.js
+const __versions = createVersionBook(6);
+const cloneData = (v) => { try { return structuredClone(v); } catch (e) { return JSON.parse(JSON.stringify(v)); } };
 export const saveStudentsToFirebase = (students, academyId = 'default') => {
   const run = () => saveStudentsToFirebaseNow(students, academyId);
   const p = __saveChain.then(run, run);
@@ -445,28 +449,58 @@ const saveStudentsToFirebaseNow = async (students, academyId = 'default') => {
     // ★ 각 학생을 개별 문서로 저장 (기존 문서 ID 재사용, 이름 기준)
     const savedNames = new Set();
     let written = 0, skipped = 0;
+    const mergedNames = [], blockedNames = [];
     await Promise.all(students.map(student => {
       if (savedNames.has(student.name)) return Promise.resolve(); // 같은 이름 스킵
       savedNames.add(student.name);
       // 기존에 같은 이름의 문서가 있으면 그 docId 사용, 없으면 student.id
       const existingDocId = existingByName[student.name]?.[0];
       const docId = existingDocId || String(student.id);
-      // 🆕 tower 상태 격하 방지 병합 — stale 배열이 최신 처리 상태를 되돌리지 않도록
       const existingData = existingDocId ? existingById[existingDocId] : null;
-      const toSave = mergeTowerOnSave(student, existingData);
+      const { _v: myLoadedV, ...mine } = student;
+      // 🛡️ 낡은 화면 덮어쓰기 방지 (2026-11-15) — 서버본이 이 화면이 읽어 온 판보다 새로우면
+      //    이 화면이 바꾼 칸만 서버본 위에 얹는다. 무엇을 바꿨는지 알 수 없으면 이 학생은 쓰지 않는다.
+      const myV = myLoadedV ? __versions.effective(student.id, myLoadedV) : null;
+      const serverV = existingData?.updatedAt || null;
+      let source = mine, conflict = false;
+      if (existingData && serverV && myV && serverV !== myV) {
+        const base = __versions.base(student.id, myV);
+        if (!base) { blockedNames.push(student.name); return Promise.resolve(); }
+        const { merged } = mergeStale(existingData, base, mine);
+        if (!merged) { skipped++; return Promise.resolve(); }
+        source = merged; conflict = true;
+      }
+      // 🆕 tower 상태 격하 방지 병합 — stale 배열이 최신 처리 상태를 되돌리지 않도록
+      const toSave = mergeTowerOnSave(source, existingData);
       const payload = { ...toSave, id: student.id }; // 원래 ID 유지
+      delete payload._v;
       // ⚡ 변경 없는 학생은 쓰기 생략 — Firestore 무료 쓰기 할당량(일 20,000건) 보호.
       //    기존에는 누가 무엇을 하든 전체 학생(수십 명)을 매번 덮어써 쓰기가 수십 배 증폭됐고,
       //    할당량이 소진되면 쓰기가 RESOURCE_EXHAUSTED로 거부→무한 재시도되어 저장이 멈추고,
       //    뒤늦게 flush된 stale 쓰기가 최신 데이터를 되돌리는 손상까지 유발했음.
       if (existingData && stableKey(existingData) === stableKey(payload)) { skipped++; return Promise.resolve(); }
       written++;
+      const newV = new Date().toISOString();
       return setDoc(doc(db, 'academies', academyId, 'students', docId), {
         ...payload,
-        updatedAt: new Date().toISOString()
+        updatedAt: newV
+      }).then(() => {
+        // 정상 저장이면 '이 화면의 판 → 새 판'을 이어 둔다. 병합 저장은 잇지 않는다(화면이 여전히 낡았으므로).
+        if (conflict) mergedNames.push(student.name);
+        else __versions.wrote(student.id, myV, newV, cloneData(mine));
       });
     }));
     if (written > 0 || skipped > 0) console.log(`💾 학생 저장: 변경 ${written}명 기록 · ${skipped}명 생략(쓰기 절약)`);
+    if (mergedNames.length) console.warn(`🛡️ 다른 기기가 먼저 바꾼 학생 ${mergedNames.length}명 — 이 화면에서 고친 칸만 저장: ${mergedNames.join(', ')}`);
+    if (blockedNames.length) console.warn(`🛡️ 다른 기기가 먼저 바꾼 학생 ${blockedNames.length}명 — 낡은 화면이라 저장하지 않음: ${blockedNames.join(', ')}`);
+    if ((mergedNames.length || blockedNames.length) && typeof window !== 'undefined' && !window.__staleSaveWarned) {
+      window.__staleSaveWarned = true;
+      try {
+        alert(blockedNames.length
+          ? `다른 기기에서 먼저 바뀐 학생이 있어, 이 화면의 오래된 내용으로 덮어쓰지 않았습니다: ${blockedNames.join(', ')}\n화면을 새로고침한 뒤 다시 저장해 주세요.`
+          : `다른 기기에서 먼저 바뀐 학생(${mergedNames.join(', ')})은 이 화면에서 고친 부분만 저장했습니다.\n새로고침하면 최신 내용이 보입니다.`);
+      } catch (e) { /* 알림 실패는 무시 */ }
+    }
 
     return true;
   } catch (e) {
@@ -485,7 +519,10 @@ export const loadStudentsFromFirebase = async (academyId = 'default') => {
       const students = [];
       snap.forEach(d => {
         const data = d.data();
+        const v = data.updatedAt || null;
         delete data.updatedAt;
+        // 🛡️ 이 학생 내용이 서버의 어느 판인지 표시하고, 그 판의 내용을 기억한다 (낡은 화면 덮어쓰기 방지용)
+        if (v) { __versions.remember(data.id ?? d.id, v, cloneData(data)); data._v = v; }
         students.push(data);
       });
       return students;
