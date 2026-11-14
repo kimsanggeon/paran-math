@@ -5,6 +5,7 @@
 //
 //   body.action:
 //     match { notes:[{ textbook, term, page, number }] } → analysis.match_wrong_notes 결과 (입력 순서 그대로)
+//     twins { targets:[{ key, type_id, misconception_ids[] }], exclude:[item_id], perTarget } → analysis.twin_problems (창작 문항 본문)
 //
 //   🔒 문제 DB 로 보내는 것: 교재 이름·학기(M1-2)·쪽·번호 '만'. 학생 이름·id·연락처는 보내지 않는다
 //      (요청에 무엇이 들어오든 아래 cleanNote 가 네 칸만 골라 다시 만든다).
@@ -92,9 +93,33 @@ export default async function handler(req, res) {
       }));
       return res.status(200).json({ ok: true, results });
     }
+    // 쌍둥이 문제 — 오답의 유형·오개념만 보내고(학생 정보 없음), '사용가능' 창작 문항 본문을 받는다
+    if (body.action === 'twins') {
+      const list = Array.isArray(body.targets) ? body.targets : null;
+      if (!list || !list.length || list.length > 200) return res.status(400).json({ error: 'bad_request' });
+      const ID_RE = /^[A-Za-z0-9_-]{1,60}$/;
+      const targets = list.map((x) => ({
+        key: clean(x?.key, 80),
+        type_id: ID_RE.test(String(x?.type_id || '')) ? String(x.type_id) : '',
+        misconception_ids: (Array.isArray(x?.misconception_ids) ? x.misconception_ids : []).map(String).filter((s) => ID_RE.test(s)).slice(0, 10),
+      })).filter((x) => x.key && (x.type_id || x.misconception_ids.length));
+      if (!targets.length) return res.status(200).json({ ok: true, results: [] });
+      const exclude = (Array.isArray(body.exclude) ? body.exclude : []).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 2000);
+      const per = Math.max(1, Math.min(3, Number(body.perTarget) || 1));
+      const rows = await callRpc(cfg, 'twin_problems', { p_targets: targets, p_exclude: exclude, p_per_target: per });
+      const results = (Array.isArray(rows) ? rows : []).map((r) => ({
+        key: r.key, matchKind: r.match_kind || '', creativeId: r.creative_id ?? null, itemId: r.item_id ?? null, code: r.code || '',
+        format: r.format || '', difficulty: r.difficulty ?? null, stem: r.stem_latex || '', choices: Array.isArray(r.choices) ? r.choices : [],
+        figureSvg: r.figure_svg || '', answer: r.answer ?? '', solution: r.solution_latex || '', typeName: r.type_name || '',
+        misconceptions: Array.isArray(r.misconceptions) ? r.misconceptions : [],
+      }));
+      return res.status(200).json({ ok: true, results });
+    }
     return res.status(400).json({ error: 'bad_request' });
   } catch (e) {
     console.error('api/problembank:', e.message);
+    // 문제 DB 에 08_twin_problems.sql 을 아직 실행하지 않았으면 함수가 없다고(404) 온다
+    if (/twin_problems 404/.test(e.message)) return res.status(503).json({ error: 'twins_not_installed' });
     return res.status(502).json({ error: 'bank_failed' });
   }
 }

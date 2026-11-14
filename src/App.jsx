@@ -104,6 +104,7 @@ import { TermSelect, BankLinkButton, BankBadge } from './WrongNoteBankLink';
 import { defaultTermFor, isBeforeCutoff } from './problemBank';
 import { slimNote, fitNotesToBudget, warnNoteBudget } from './wrongNoteSize';
 import WrongNoteCleanup from './WrongNoteCleanup';
+import TwinExamBuilder from './TwinExamBuilder';
 import { useHomeworkExemption, cancelHomeworkExemption, pushLessonContentToCheck, LESSON_CHECK_LAUNCH as LC_LAUNCH, saveSharedDoc } from './firebase';
 import { lcLists, applyLcRow, sessionToLc, sessionToLcScores, mergeLcItems, mergeLcScores, lcStamp, LC_LESSON_FIELDS, LC_ASSIGN_FIELDS } from './lessonContentSync';
 import SharedLessonReport from './SharedLessonReport';
@@ -42827,16 +42828,19 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
   const [selectedStudentId, setSelectedStudentId] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [studentQuery, setStudentQuery] = useState(''); // 🔍 학생 검색
+  const [showTwinExam, setShowTwinExam] = useState(false); // 📝 워드 시험지
   const [similarProblemTarget, setSimilarProblemTarget] = useState(null); // 유사문제 생성 대상 오답
   const [reportData, setReportData] = useState(null); // 마스터리맵/취약점분석용
 
   // ★ 뒤로가기: 모달/학생선택 순서로 닫기
   useBackButton('wrong-nav', () => {
     if (similarProblemTarget) { setSimilarProblemTarget(null); return; }
+    if (showTwinExam) { setShowTwinExam(false); return; }
     if (showReportModal) { setShowReportModal(false); return; }
     if (showAddModal) { setShowAddModal(false); return; }
     if (selectedStudentId) { setSelectedStudentId(null); BackButtonManager.pop('wrong-nav'); }
-  }, !!selectedStudentId || showAddModal || showReportModal || !!similarProblemTarget);
+  }, !!selectedStudentId || showAddModal || showReportModal || showTwinExam || !!similarProblemTarget);
   const [newNote, setNewNote] = useState({
     textbook: '',
     customTextbook: '',
@@ -42870,6 +42874,14 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
     await saveStudents(students.map(s => s.id !== selectedStudentId ? s : {
       ...s,
       wrongNotes: (s.wrongNotes || []).map(n => bankById[n.id] ? { ...n, bank: bankById[n.id] } : n),
+    }));
+  };
+
+  // 📝 워드 시험지에 낸 쌍둥이 문항 기록 (다음 시험지에서 겹치지 않게) — 최근 30회만
+  const recordTwinSheet = async (sheet) => {
+    if (isReadOnly || !selectedStudentId || !sheet) return;
+    await saveStudents(students.map(s => s.id !== selectedStudentId ? s : {
+      ...s, twinSheets: [...(s.twinSheets || []), sheet].slice(-30),
     }));
   };
 
@@ -43371,13 +43383,16 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
           </h3>
           {/* 📅 지난 학기 오답 정리 */}
           <WrongNoteCleanup students={students} onApply={applyWrongNoteCutoff} disabled={isReadOnly} />
+          {/* 🔍 학생 검색 */}
+          <input type="search" value={studentQuery} onChange={(e) => setStudentQuery(e.target.value)}
+            placeholder="🔍 학생 이름 검색" className="w-full p-2 mb-2 border rounded-lg text-sm" />
           <div className="space-y-2 max-h-96 overflow-y-auto">
             {students.length === 0 ? (
               <p className="text-gray-400 text-center py-8">
                 학생이 없습니다
               </p>
             ) : (
-              students.map(student => {
+              students.filter(s => !studentQuery.trim() || String(s.name || '').includes(studentQuery.trim())).map(student => {
                 const notes = student.wrongNotes || [];
                 const unconquered = notes.filter(n => !n.conquered).length;
                 return (
@@ -44110,6 +44125,17 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
                   오답 보고서
                 </button>
               </div>
+
+              {/* 📝 쌍둥이 문제 워드 시험지 (표지 10종 · 원래 문제 쪽·번호 표시) */}
+              {!isReadOnly && (
+                <button
+                  onClick={() => setShowTwinExam(true)}
+                  className="w-full p-3 bg-gradient-to-r from-indigo-600 to-blue-600 text-white rounded-xl font-bold flex items-center justify-center gap-2"
+                >
+                  📝 워드 시험지 만들기 (쌍둥이 문제)
+                </button>
+              )}
+              {showTwinExam && <TwinExamBuilder student={selectedStudent} onClose={() => setShowTwinExam(false)} onSaved={recordTwinSheet} />}
 
               {/* 📚 문제 DB 연결 (유형·오개념 꼬리표 붙이기) */}
               {!isReadOnly && (

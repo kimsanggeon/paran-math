@@ -84,6 +84,7 @@ async function callBank(action, payload) {
   if (body.error === 'not_configured') throw new Error('문제 DB 연결 설정(Vercel 환경 변수)이 아직 없습니다. 원장님께 문의해 주세요.');
   if (body.error === 'bad_request') throw new Error('보낼 오답이 없거나 너무 많습니다 (한 번에 400개까지).');
   if (body.error === 'bank_failed') throw new Error('문제 DB 가 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요.');
+  if (body.error === 'twins_not_installed') throw new Error('문제 DB 에 쌍둥이 문제 기능(08_twin_problems.sql)이 아직 설치되지 않았습니다. Supabase SQL Editor 에서 실행해 주세요.');
   throw new Error(`문제 DB 서버 오류 (${res.status})`);
 }
 
@@ -92,6 +93,16 @@ export async function matchWrongNotes(notes) {
   const body = await callBank('match', { notes });
   const out = new Array(notes.length).fill(null);
   (body.results || []).forEach((r) => { const i = Number(r.seq) - 1; if (i >= 0 && i < out.length) out[i] = r; });
+  return out;
+}
+
+// 쌍둥이 문제: targets [{ key, type_id, misconception_ids }] → 창작 문항 배열 (각 항목의 key 로 원래 오답을 찾는다)
+export async function fetchTwins(targets, { exclude = [], perTarget = 1 } = {}) {
+  const out = [];
+  for (let i = 0; i < targets.length; i += 200) {
+    const body = await callBank('twins', { targets: targets.slice(i, i + 200), exclude: [...exclude, ...out.map((r) => r.itemId).filter(Boolean)], perTarget });
+    out.push(...(body.results || []));
+  }
   return out;
 }
 
