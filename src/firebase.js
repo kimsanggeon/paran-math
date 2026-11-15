@@ -405,6 +405,9 @@ const stableKey = (obj) => {
 //    두 저장이 동시에 돌다가 먼저 시작한(=낡은) 저장이 나중에 도착해 새 저장을 덮어썼다.
 //    앞 저장이 끝난 뒤 다음 저장을 시작하면, 뒤 저장은 앞 저장 결과를 읽고 병합하므로 순서가 보장된다.
 let __saveChain = Promise.resolve();
+// 🛡️ 새 앱 표시 — Firestore 규칙(firestore.rules freshStudentWrite)이 이 값 이상인 저장만 받는다.
+//    옛 앱(이 표시 없음)의 통째 저장은 서버가 거부한다. 규칙의 숫자와 함께만 올린다.
+export const CLIENT_VER = 20261115;
 // 🛡️ 학생별 '판' 기록 (읽어 온 판·이 기기가 쓴 판의 내용) — src/staleMerge.js
 const __versions = createVersionBook(6);
 const cloneData = (v) => { try { return structuredClone(v); } catch (e) { return JSON.parse(JSON.stringify(v)); } };
@@ -472,7 +475,7 @@ const saveStudentsToFirebaseNow = async (students, academyId = 'default') => {
       }
       // 🆕 tower 상태 격하 방지 병합 — stale 배열이 최신 처리 상태를 되돌리지 않도록
       const toSave = mergeTowerOnSave(source, existingData);
-      const payload = { ...toSave, id: student.id }; // 원래 ID 유지
+      const payload = { ...toSave, id: student.id, clientVer: CLIENT_VER }; // 원래 ID 유지 + 새 앱 표시
       delete payload._v;
       // ⚡ 변경 없는 학생은 쓰기 생략 — Firestore 무료 쓰기 할당량(일 20,000건) 보호.
       //    기존에는 누가 무엇을 하든 전체 학생(수십 명)을 매번 덮어써 쓰기가 수십 배 증폭됐고,
