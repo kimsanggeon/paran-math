@@ -79,7 +79,7 @@ service cloud.firestore {
       // 🛡️ 2026-11-15: 업데이트 안 된 옛 앱이 오래된 학생 목록을 통째로 다시 써서 31명 기록이 되돌려졌다.
       //    학생 문서를 통째로 쓰는 저장은 '새 앱 표시'(clientVer)가 있어야 받는다.
       //    수업체크 앱·면제권처럼 tower 칸만 고치는 작은 수정(updateDoc)은 표시 없이도 그대로 허용한다.
-      function freshStudentWrite() { return request.resource.data.get('clientVer', 0) >= 20261115; }
+      function freshStudentWrite() { return request.resource.data.get('clientVer', 0) >= 20261116; }
       function towerOnlyUpdate() { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tower']); }
       match /students/{id} {
         allow read: if inAcademy() && isMember();

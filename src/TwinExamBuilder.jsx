@@ -103,7 +103,12 @@ export default function TwinExamBuilder({ student, onClose, onSaved }) {
       const originAnswers = {};
       try {
         const res = await matchWrongNotes(linkedNotes.map((n) => ({ textbook: noteTextbookName(n), term: noteTerm(n, student).term, page: String(n.page || ''), number: String(n.problemNumber || '') })));
-        linkedNotes.forEach((n, i) => { if (res[i]?.answer) originAnswers[n.id] = res[i].answer; });
+        // 스캔 누락 쪽에서 추정한 정답(검수중·수정필요)은 선생님용에 '확인 필요'를 붙인다
+        linkedNotes.forEach((n, i) => {
+          const r = res[i];
+          if (!r?.answer) return;
+          originAnswers[n.id] = /검수중|수정필요/.test(String(r.reviewStatus || '')) ? `${r.answer} (확인 필요)` : r.answer;
+        });
       } catch (e) { /* 원래 정답 없이 진행 */ }
       let problems = assembleProblems(picked, twins, originAnswers);
       if (Number(maxCount)) problems = problems.slice(0, Number(maxCount));

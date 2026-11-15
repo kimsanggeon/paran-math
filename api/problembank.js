@@ -90,6 +90,9 @@ export default async function handler(req, res) {
         difficulty: r.difficulty ?? null,
         answer: r.answer ?? null,
         misconceptions: Array.isArray(r.misconceptions) ? r.misconceptions : [],
+        // 2026-11-15 문제 DB 패치로 추가된 칸 (패치 전이면 null): 스캔 누락 쪽 문항은 '검수중'·'수정필요' = 정답 확인 필요
+        reviewStatus: r.review_status ?? null,
+        matchNote: r.match_note ?? null,
       }));
       return res.status(200).json({ ok: true, results });
     }

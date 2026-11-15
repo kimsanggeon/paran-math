@@ -407,7 +407,7 @@ const stableKey = (obj) => {
 let __saveChain = Promise.resolve();
 // 🛡️ 새 앱 표시 — Firestore 규칙(firestore.rules freshStudentWrite)이 이 값 이상인 저장만 받는다.
 //    옛 앱(이 표시 없음)의 통째 저장은 서버가 거부한다. 규칙의 숫자와 함께만 올린다.
-export const CLIENT_VER = 20261115;
+export const CLIENT_VER = 20261116; // 20261115 판은 판 표시 없는 옛 저장본으로 덮어쓰는 구멍이 있어 서버에서 차단
 // 🛡️ 학생별 '판' 기록 (읽어 온 판·이 기기가 쓴 판의 내용) — src/staleMerge.js
 const __versions = createVersionBook(6);
 const cloneData = (v) => { try { return structuredClone(v); } catch (e) { return JSON.parse(JSON.stringify(v)); } };
@@ -466,6 +466,9 @@ const saveStudentsToFirebaseNow = async (students, academyId = 'default') => {
       const myV = myLoadedV ? __versions.effective(student.id, myLoadedV) : null;
       const serverV = existingData?.updatedAt || null;
       let source = mine, conflict = false;
+      // 🛡️ 2026-11-15 22:49: 한 달 넘게 안 연 기기가 '판 표시(_v)가 없는 옛 기기 저장본'으로 시작해 35명을 한 달 전 값으로 덮어썼다.
+      //    판 표시가 없는 내용은 이미 있는 학생 문서를 덮어쓰지 못한다 (새 학생 등록만 허용).
+      if (existingData && serverV && !myLoadedV) { blockedNames.push(student.name); return Promise.resolve(); }
       if (existingData && serverV && myV && serverV !== myV) {
         const base = __versions.base(student.id, myV);
         if (!base) { blockedNames.push(student.name); return Promise.resolve(); }

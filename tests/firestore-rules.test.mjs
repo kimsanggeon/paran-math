@@ -92,8 +92,8 @@ test('블로그: 누구나 읽기, 좋아요 ±1만, 댓글은 역할 사칭 불
 test('학생: 명부·순위용 학생 문서는 읽고 쓰되 평문 비밀번호는 거부', async () => {
   const db = as('student');
   await assertSucceeds(getDocs(collection(db, 'academies/default/students')));
-  await assertSucceeds(setDoc(doc(db, 'academies/default/students/101'), { id: 101, name: '홍길동', studentPassword: LOCKED, parentPassword: LOCKED, exp: 5, clientVer: 20261115 }));
-  await assertFails(setDoc(doc(db, 'academies/default/students/101'), { id: 101, name: '홍길동', studentPassword: '1234', parentPassword: LOCKED, clientVer: 20261115 }));
+  await assertSucceeds(setDoc(doc(db, 'academies/default/students/101'), { id: 101, name: '홍길동', studentPassword: LOCKED, parentPassword: LOCKED, exp: 5, clientVer: 20261116 }));
+  await assertFails(setDoc(doc(db, 'academies/default/students/101'), { id: 101, name: '홍길동', studentPassword: '1234', parentPassword: LOCKED, clientVer: 20261116 }));
   await assertSucceeds(getDoc(doc(db, 'storage/paran__students')));
   await assertSucceeds(setDoc(doc(db, 'storage/paran__tower-snapshot__2026-09-26'), { value: '[]' }));
   await assertSucceeds(getDoc(doc(db, 'storage/paran__report__홍길동')));
@@ -145,6 +145,8 @@ test('옛 앱 덮어쓰기 차단: 학생 문서 통째 저장은 새 앱 표시
     // 옛 앱: 표시 없이 통째 저장 → 거부 (오늘 31명이 되돌려진 경로)
     await assertFails(setDoc(doc(db, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, exp: 1, updatedAt: '2026-11-15T02:57:00Z' }));
     await assertFails(setDoc(doc(db, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, clientVer: 20261001 }));
+    // 2026-11-15 판(옛 저장본 구멍이 있던 판)도 거부
+    await assertFails(setDoc(doc(db, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, clientVer: 20261115 }));
     // 옛 앱의 새 학생 등록도 거부
     await assertFails(setDoc(doc(db, 'academies/default/students/999'), { id: 999, name: '새학생', studentPassword: LOCKED, parentPassword: LOCKED }));
     // 수업체크 앱·면제권처럼 tower 칸만 고치는 작은 수정은 표시 없이도 허용 (표시 없는 옛 문서에도)
@@ -154,7 +156,7 @@ test('옛 앱 덮어쓰기 차단: 학생 문서 통째 저장은 새 앱 표시
   }
   // 새 앱: 표시를 달고 통째 저장 → 허용, 이후 표시가 남은 문서의 작은 수정도 허용
   const d = as('director');
-  await assertSucceeds(setDoc(doc(d, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, exp: 3, clientVer: 20261115, updatedAt: '2026-11-15T03:00:00Z' }));
+  await assertSucceeds(setDoc(doc(d, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, exp: 3, clientVer: 20261116, updatedAt: '2026-11-15T03:00:00Z' }));
   await assertSucceeds(updateDoc(doc(as('teacher'), 'academies/default/students/102'), { exp: 4 }));
   // 표시를 지우는 옛 앱 저장은 다시 거부
   await assertFails(setDoc(doc(d, 'academies/default/students/102'), { id: 102, name: '김철수', studentPassword: LOCKED, parentPassword: LOCKED, exp: 0 }));
