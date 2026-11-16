@@ -28,7 +28,14 @@ function makeMathStore() {
         omml = mml2omml(temml.renderToString(tex, { xml: true, throwOnError: true }))
           .replace(/\sxmlns:\w+="[^"]*"/g, '')
           // mathml2omml 은 화살표 위치를 <m:chr m:pos> 로 잘못 써서 워드가 화살표를 글자 '아래'에 그린다 → 올바른 형식으로
-          .replace(/<m:chr m:val="([^"]*)" m:pos="(top|bot)"\/>/g, (_, ch, pos) => `<m:chr m:val="${ch}"/><m:pos m:val="${pos}"/><m:vertJc m:val="${pos === 'top' ? 'bot' : 'top'}"/>`);
+          .replace(/<m:chr m:val="([^"]*)" m:pos="(top|bot)"\/>/g, (_, ch, pos) => `<m:chr m:val="${ch}"/><m:pos m:val="${pos}"/><m:vertJc m:val="${pos === 'top' ? 'bot' : 'top'}"/>`)
+          // mathml2omml 은 수식 글자 속 <, >, & 를 그대로 써서 부등식(x<-2 등)이 있으면 워드 파일이 깨진다 → 글자 칸 안만 바꿔 준다
+          .replace(/(<m:t(?: [^>]*)?>)([\s\S]*?)(<\/m:t>)/g, (_, a, body, z) => a + body.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + z);
+        // 만든 수식 조각이 올바른 XML 인지 마지막 확인 — 아니면 글자로 넣는다 (파일 전체가 깨지는 것 방지)
+        if (omml && typeof DOMParser !== 'undefined') {
+          const bad = new DOMParser().parseFromString(`<r xmlns:m="m" xmlns:w="w">${omml}</r>`, 'application/xml').getElementsByTagName('parsererror').length;
+          if (bad) omml = '';
+        }
       } catch (e) { omml = ''; }
       map.set(key, { tex, omml });
       return key;
@@ -104,8 +111,8 @@ const academy = (meta, color = '333333', size = 22) => P([t(meta.academy || '파
 
 // ── 표지 10종 ────────────────────────────────────────────────────────
 //  각 함수는 표지 한 쪽의 문단·표 배열과 쪽 테두리 설정을 돌려준다.
-export { COVER_STYLES } from './examDocx.meta';
-import { COVER_STYLES } from './examDocx.meta';
+export { COVER_STYLES } from './examDocx.meta.js';
+import { COVER_STYLES } from './examDocx.meta.js';
 
 function cover(styleId, meta) {
   const title = meta.title || '수학 오답 정복 평가';
