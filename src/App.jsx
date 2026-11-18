@@ -105,6 +105,7 @@ import { defaultTermFor, isBeforeCutoff } from './problemBank';
 import { slimNote, fitNotesToBudget, warnNoteBudget } from './wrongNoteSize';
 import WrongNoteCleanup from './WrongNoteCleanup';
 import TwinExamBuilder from './TwinExamBuilder';
+import BulkWrongNoteSync from './BulkWrongNoteSync';
 import { useHomeworkExemption, cancelHomeworkExemption, pushLessonContentToCheck, LESSON_CHECK_LAUNCH as LC_LAUNCH, saveSharedDoc } from './firebase';
 import { lcLists, applyLcRow, sessionToLc, sessionToLcScores, mergeLcItems, mergeLcScores, lcStamp, LC_LESSON_FIELDS, LC_ASSIGN_FIELDS } from './lessonContentSync';
 import SharedLessonReport from './SharedLessonReport';
@@ -25366,10 +25367,15 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
 
   // 시험 삭제
   const removeTest = (testIndex) => {
+    // 🔗 수업체크에서 자동으로 들어온 시험은 '지웠다'는 표시를 남겨, 보고서를 다시 열어도 되살아나지 않게 한다 (2026-11-17 장정후 11/16 백지테스트)
+    const cur = reportData?.sessions?.[reportData.currentSessionIndex]?.tests?.[testIndex];
+    if (cur?.fromLessonCheck && !window.confirm(`수업체크에서 자동으로 들어온 '${cur.testType || '시험'}'을 이 보고서에서 지울까요?\n\n· 다시 자동으로 들어오지 않습니다.\n· 수업체크에 적힌 점수는 그대로 남습니다.`)) return;
     setReportData(prev => {
       const newSessions = [...prev.sessions];
       const session = { ...newSessions[prev.currentSessionIndex] };
       const tests = [...(session.tests || [])];
+      const gone = tests[testIndex];
+      if (gone?.fromLessonCheck && gone.lcKey) session.lcTestDeleted = { ...(session.lcTestDeleted || {}), [gone.lcKey]: Date.now() };
       tests.splice(testIndex, 1);
       session.tests = tests;
       
@@ -29808,18 +29814,26 @@ function LearningReportTab({ students, saveStudents, userType, loggedInTeacher, 
                     
                     {/* 다중 시험 목록 */}
                     {(currentSession.tests || []).map((test, testIndex) => (
-                      <div key={test.id || testIndex} style={{marginBottom:"12px", padding:"12px", background: test.fromStudentChecklist ? "#eef2ff" : "white", borderRadius:"8px", border: test.fromStudentChecklist ? "1px solid #a5b4fc" : "1px solid #bfdbfe", width:"100%", boxSizing:"border-box", overflow:"hidden"}}>
+                      <div key={test.id || test.lcKey || testIndex} style={{marginBottom:"12px", padding:"12px", background: test.fromStudentChecklist ? "#eef2ff" : test.fromLessonCheck ? "#fffbeb" : "white", borderRadius:"8px", border: test.fromStudentChecklist ? "1px solid #a5b4fc" : test.fromLessonCheck ? "2px solid #f59e0b" : "1px solid #bfdbfe", width:"100%", boxSizing:"border-box", overflow:"hidden"}}>
                         <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-medium text-blue-600">📝 시험 #{testIndex + 1}</span>
                             {test.fromStudentChecklist && (
                               <span className="px-2 py-0.5 bg-indigo-200 text-indigo-700 rounded text-xs font-medium">📱 학생 입력</span>
+                            )}
+                            {test.fromLessonCheck && (
+                              <span className="px-2 py-0.5 bg-amber-400 text-white rounded text-xs font-bold">🔗 수업체크에서 자동 입력</span>
                             )}
                           </div>
                           <button onClick={() => removeTest(testIndex)} className="p-1 text-red-400 hover:text-red-600" title="삭제">
                             <Trash2 size={14} />
                           </button>
                         </div>
+                        {test.fromLessonCheck && (
+                          <p className="text-xs text-amber-800 bg-amber-100 rounded px-2 py-1.5 mb-2" style={{wordBreak:'keep-all'}}>
+                            {String(test.lcKey || '').slice(5, 10).replace('-', '/')} 수업체크 '테스트 점수'에 적힌 점수가 자동으로 들어온 시험입니다{test.lcStageText ? ` (${test.lcStageText})` : ''}. 이 보고서에서 지우면 다시 들어오지 않으며, 수업체크의 점수는 그대로 남습니다.
+                          </p>
+                        )}
                         <div style={{display:"flex", flexDirection:"column", gap:"8px", marginBottom:"8px", width:"100%", boxSizing:"border-box", overflow:"hidden"}}>
                           <ChipSelect value={test.testType || ''} onChange={(e) => {
                             const newType = e.target.value;
@@ -42877,6 +42891,23 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
     }));
   };
 
+  // 📥 전체 학생 오답 가져오기 + 문제 DB 연결 — 몇 분 걸리므로 저장 순간의 최신 학생 목록에 합친다
+  const wnStudentsRef = useRef(students);
+  wnStudentsRef.current = students;
+  const applyBulkWrongNotes = async ({ importsById, bankByNoteId }) => {
+    if (isReadOnly) return;
+    const noteKey = (n) => `${n.textbook}|${n.page}|${n.problemNumber}|${n.sessionDate}`;
+    const latest = wnStudentsRef.current || [];
+    await saveStudents(latest.map(s => {
+      const adds = importsById[String(s.id)] || [];
+      const have = new Set((s.wrongNotes || []).map(noteKey));
+      const merged = [...(s.wrongNotes || []), ...adds.filter(n => !have.has(noteKey(n)))];
+      let touched = merged.length !== (s.wrongNotes || []).length;
+      const withBank = merged.map(n => { const b = bankByNoteId[n.id]; if (!b) return n; touched = true; return { ...n, bank: b }; });
+      return touched ? { ...s, wrongNotes: withBank } : s;
+    }));
+  };
+
   // 📝 워드 시험지에 낸 쌍둥이 문항 기록 (다음 시험지에서 겹치지 않게) — 최근 30회만
   const recordTwinSheet = async (sheet) => {
     if (isReadOnly || !selectedStudentId || !sheet) return;
@@ -43383,6 +43414,8 @@ function WrongNotesTab({ students, saveStudents, isReadOnly = false }) {
           </h3>
           {/* 📅 지난 학기 오답 정리 */}
           <WrongNoteCleanup students={students} onApply={applyWrongNoteCutoff} disabled={isReadOnly} />
+          {/* 📥 전체 학생 오답 가져오기 + 문제 DB 연결 */}
+          <BulkWrongNoteSync students={students} onApply={applyBulkWrongNotes} disabled={isReadOnly} />
           {/* 🔍 학생 검색 */}
           <input type="search" value={studentQuery} onChange={(e) => setStudentQuery(e.target.value)}
             placeholder="🔍 학생 이름 검색" className="w-full p-2 mb-2 border rounded-lg text-sm" />
