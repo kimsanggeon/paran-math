@@ -121,6 +121,10 @@ export function bankFieldFrom(r, term, guessed) {
     typeId: r?.typeId || null,
     typeName: r?.typeName || null,
     difficulty: r?.difficulty ?? null,
+    // 실제 연결된 쪽·인쇄 번호 (2026-11-19 '근처 쪽' 패치: 학생이 p.168 로 적어도 실제 p.169 에서 찾을 수 있다)
+    page: r?.page ?? null,
+    printedNo: r?.printedNo || null,
+    ...(r?.matchNote ? { matchNote: r.matchNote } : {}),
     misconceptions: (r?.misconceptions || []).map((m) => ({ id: m.id, name: m.name, wrong: m.wrong ?? null })),
     matchedAt: new Date().toISOString(),
   };

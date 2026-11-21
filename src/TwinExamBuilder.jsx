@@ -17,6 +17,13 @@ export function sortNotes(list) {
     || num(a.page) - num(b.page) || num(a.problemNumber) - num(b.problemNumber));
 }
 
+// 원래 문제의 쪽: 문제 DB 가 실제로 연결한 쪽이 있으면 그 쪽 (숫자만 비교 — 'p.25'·'25쪽' 같은 표기 차이는 학생 기록 유지)
+export function actualPage(n) {
+  const real = n?.bank?.status === '연결됨' ? n.bank.page : null;
+  const mine = Number(String(n?.page ?? '').match(/\d+/)?.[0]);
+  return real != null && Number(real) !== mine ? String(real) : n?.page;
+}
+
 // 쌍둥이를 찾을 수 있는 오답 = 문제 DB '연결됨' (유형·오개념을 안다)
 export function twinTargets(notes) {
   return notes.filter((n) => n.bank?.status === '연결됨' && (n.bank.typeId || (n.bank.misconceptions || []).length))
@@ -32,7 +39,8 @@ export function assembleProblems(notes, twins, originAnswers = {}) {
     stem: r.stem, choices: r.choices || [], answer: r.answer, solution: r.solution, format: r.format,
     typeName: r.typeName || n.bank?.typeName || '', misconceptions: (r.misconceptions || []).map((m) => m.name || m.id).filter(Boolean),
     figureSvg: r.figureSvg || '', itemId: r.itemId, matchKind: r.matchKind, noteId: n.id,
-    origin: { textbook: noteTextbookName(n), page: n.page, number: n.problemNumber, answer: originAnswers[n.id] || '' },
+    // 문제 DB 가 근처 쪽에서 찾았으면(학생 기록 p.168 → 실제 p.169) 실제 쪽을 쓴다 — 학생이 교재를 펴서 바로 찾도록
+    origin: { textbook: noteTextbookName(n), page: actualPage(n), number: n.problemNumber, answer: originAnswers[n.id] || '' },
   })));
   return out;
 }
