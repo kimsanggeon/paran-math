@@ -84,6 +84,9 @@ export function BankBadge({ note }) {
         🧩 {b.typeName || '유형 미지정'}
       </span>
       {mis.slice(0, 2).map((m) => <span key={m} className="px-2 py-0.5 bg-rose-100 text-rose-700 rounded text-xs">⚠ {m}</span>)}
+      {/판 확인/.test(String(b.matchNote || '')) && (
+        <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded text-xs" title={b.matchNote}>📘 판 확인</span>
+      )}
     </span>
   );
 }

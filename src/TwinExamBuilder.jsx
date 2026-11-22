@@ -19,7 +19,8 @@ export function sortNotes(list) {
 
 // 원래 문제의 쪽: 문제 DB 가 실제로 연결한 쪽이 있으면 그 쪽 (숫자만 비교 — 'p.25'·'25쪽' 같은 표기 차이는 학생 기록 유지)
 export function actualPage(n) {
-  const real = n?.bank?.status === '연결됨' ? n.bank.page : null;
+  // '교재 판 확인'(쎈: 적힌 쪽과 크게 달라 번호로만 연결) — 학생 책 판이 다를 수 있으니 학생이 적은 쪽을 그대로 쓴다
+  const real = n?.bank?.status === '연결됨' && !/판 확인/.test(String(n.bank.matchNote || '')) ? n.bank.page : null;
   const mine = Number(String(n?.page ?? '').match(/\d+/)?.[0]);
   return real != null && Number(real) !== mine ? String(real) : n?.page;
 }
