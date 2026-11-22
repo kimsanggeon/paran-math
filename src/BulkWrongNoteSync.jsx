@@ -7,6 +7,8 @@ import { planImport } from './wrongNoteImport';
 import { noteTextbookName, noteTerm, isBankSeries, matchWrongNotes, bankFieldFrom } from './problemBank';
 
 const active = (s) => s && s.status !== 'withdrawn' && s.status !== 'transferred';
+// 다시 맞춰 볼 오답: 아직 연결 안 된 것 + '교재 판 확인' 표시로 연결된 것 (문제 DB 가 판을 확인한 뒤 결과가 바뀔 수 있다)
+const needsMatch = (n) => n.bank?.status !== '연결됨' || /판 확인/.test(String(n.bank?.matchNote || ''));
 
 async function loadSessions(name) {
   try {
@@ -34,7 +36,7 @@ export default function BulkWrongNoteSync({ students, onApply, disabled = false 
       rows.push({ s, ...planImport(s, sessions) });
     }
     const linkable = rows.reduce((sum, r) => sum + [...(r.s.wrongNotes || []), ...r.notes]
-      .filter((n) => n.bank?.status !== '연결됨' && isBankSeries(noteTextbookName(n)) && (n.page || n.problemNumber)).length, 0);
+      .filter((n) => needsMatch(n) && isBankSeries(noteTextbookName(n)) && (n.page || n.problemNumber)).length, 0);
     setPlan({ rows, linkable });
     setBusy('');
   };
@@ -47,7 +49,7 @@ export default function BulkWrongNoteSync({ students, onApply, disabled = false 
       // 문제 DB 연결 대상 (기존 + 새 오답 중 아직 '연결됨'이 아닌 바이블·쎈 계열)
       const targets = [];
       plan.rows.forEach((r) => [...(r.s.wrongNotes || []), ...r.notes].forEach((n) => {
-        if (n.bank?.status === '연결됨' || !isBankSeries(noteTextbookName(n)) || !(n.page || n.problemNumber)) return;
+        if (!needsMatch(n) || !isBankSeries(noteTextbookName(n)) || !(n.page || n.problemNumber)) return;
         const t = noteTerm(n, r.s);
         targets.push({ id: n.id, term: t.term, guessed: t.guessed, q: { textbook: noteTextbookName(n), term: t.term, page: String(n.page || ''), number: String(n.problemNumber || '') } });
       }));
