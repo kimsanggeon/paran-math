@@ -22,6 +22,9 @@ function makeMathStore() {
   const map = new Map();
   return {
     add(tex) {
+      // 평행 기호는 교과서 표기대로 ∥ 대신 // 로
+      //   (워드 수식은 '/\!/' 의 음수 간격을 빈칸으로 바꿔 '/  /' 가 되므로 '//' 한 덩어리로 넣는다)
+      tex = String(tex).replace(/\\parallel(?![a-zA-Z])|∥/g, '\\mathrel{//}');
       const key = `⟦M${map.size + 1}⟧`;
       let omml = '';
       try {
@@ -47,11 +50,81 @@ function makeMathStore() {
 // '한 직선 위에 $\overline{AB}$ …' → TextRun 배열 (수식은 자리표시)
 function richRuns(text, math, style = {}) {
   const out = [];
-  const parts = String(text ?? '').split(/(\$[^$]+\$)/g);
+  // $$…$$ (표시 수식)는 글 속에서는 $…$ 로 다룬다 — 문제 본문의 $$표$$ 는 problemBlock 이 워드 표로 따로 만든다
+  const parts = String(text ?? '').replace(/\$\$([\s\S]+?)\$\$/g, (_, x) => `$${x.replace(/\s*\n\s*/g, ' ')}$`).split(/(\$[^$]+\$)/g);
   parts.forEach((p) => {
     if (!p) return;
     if (p.startsWith('$') && p.endsWith('$') && p.length > 2) out.push(new TextRun({ text: math.add(p.slice(1, -1)), font: FONT, ...style }));
     else p.split('\n').forEach((line, i) => out.push(new TextRun({ text: line, font: FONT, break: i ? 1 : 0, ...style })));
+  });
+  return out;
+}
+
+// $$\begin{array}{|c|c|}\hline 계급 & 도수 \\ \hline … \end{array}$$ → 표 칸 배열 (못 읽으면 null)
+export function parseArrayTable(tex) {
+  const m = String(tex || '').match(/\\begin\{array\}\{([^}]*)\}([\s\S]*?)\\end\{array\}/);
+  if (!m) return null;
+  const rows = m[2].replace(/\\hline/g, '').split(/\\\\/).map((r) => r.trim()).filter(Boolean)
+    .map((r) => r.split(/(?<!\\)&/).map((c) => c.trim()));
+  if (!rows.length) return null;
+  const n = Math.max(...rows.map((r) => r.length));
+  return rows.map((r) => [...r, ...Array(n - r.length).fill('')]);
+}
+
+// 표 칸 하나: \text{…} 만이면 글자, 그 밖은 워드 수식
+function arrayCellRuns(c, math, style) {
+  const s = String(c || '').trim();
+  if (!s) return [new TextRun({ text: '', font: FONT, ...style })];
+  const only = s.match(/^\\(?:text|mathrm)\{([^{}]*)\}$/);
+  if (only) return [new TextRun({ text: only[1], font: FONT, ...style })];
+  // 숫자·한글만이면 글자 (x, -3 같은 것은 수식으로: 기울임 x, 바른 빼기 기호)
+  if (/^[0-9가-힣 .,()]+$/.test(s)) return [new TextRun({ text: s, font: FONT, ...style })];
+  return [new TextRun({ text: math.add(s), font: FONT, ...style })];
+}
+
+// 문제 본문 속 표 → 워드 표 (2단 한 단 폭 안)
+const COL_W = Math.floor((INNER_W - 600) / 2);
+function arrayTableBlock(rows, math) {
+  const n = rows[0].length;
+  const total = Math.min(COL_W - 100, n * 1100);
+  // 가로 도수분포표는 첫 칸(항목 이름)이 길다 → 첫 칸을 두 몫으로
+  const wide = n >= 4 && rows.some((r) => String(r[0]).replace(/\\text\{|\}/g, '').length >= 5);
+  const unit = Math.floor(total / (n + (wide ? 1 : 0)));
+  const ws = Array(n).fill(unit).map((x, i) => (wide && i === 0 ? unit * 2 : x));
+  const b = { style: BorderStyle.SINGLE, size: 6, color: '000000' };
+  return new Table({
+    width: { size: ws.reduce((a, x) => a + x, 0), type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: ws, alignment: AlignmentType.CENTER,
+    borders: { top: b, bottom: b, left: b, right: b, insideHorizontal: b, insideVertical: b },
+    rows: rows.map((r, ri) => new TableRow({ cantSplit: true, children: r.map((c, ci) => new TableCell({
+      width: { size: ws[ci], type: WidthType.DXA }, verticalAlign: VerticalAlign.CENTER,
+      margins: { top: 30, bottom: 30, left: 60, right: 60 },
+      ...(ri === 0 ? { shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F2F2F2' } } : {}),
+      // keepNext: 표를 다음 줄(질문·보기)과 같은 단에 둔다
+      children: [new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, children: arrayCellRuns(c, math, { size: 18 }) })],
+    })) })),
+  });
+}
+
+// 문제 본문을 글 문단과 표시 수식($$…$$: 표는 워드 표, 그 밖은 가운데 수식 줄)으로 나눈다
+function stemBlocks(stem, math, keepNext) {
+  const out = [];
+  const parts = String(stem || '').split(/(\$\$[\s\S]+?\$\$)/g);
+  parts.forEach((part, k) => {
+    const last = k === parts.length - 1;
+    const isDisp = part.startsWith('$$') && part.endsWith('$$') && part.length > 4;
+    if (!isDisp) {
+      const txt = part.replace(/^\n+|\n+$/g, '');
+      if (txt.trim()) out.push(new Paragraph({ children: richRuns(txt, math, { size: 21 }), spacing: { after: 100, line: 300 }, keepNext: keepNext || !last, keepLines: true }));
+      return;
+    }
+    const tex = part.slice(2, -2);
+    const rows = /\\begin\{array\}/.test(tex) ? parseArrayTable(tex) : null;
+    if (rows) {
+      out.push(arrayTableBlock(rows, math));
+      out.push(new Paragraph({ children: [new TextRun({ text: '', font: FONT })], spacing: { after: 80 }, keepNext: keepNext || !last }));
+    } else {
+      out.push(new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: math.add(tex.replace(/\s*\n\s*/g, ' ')), font: FONT, size: 21 })], spacing: { after: 100 }, keepNext: keepNext || !last }));
+    }
   });
   return out;
 }
@@ -249,7 +322,7 @@ function problemBlock(p, i, math) {
   out.push(P([t(`${i + 1}.`, { bold: true, size: 22 })].concat(originText ? [t(`  〔원래 문제: ${originText}〕`, { size: 16, color: '1E3A8A' })] : []), { spacing: { before: 160, after: 60 }, keepNext: true }));
   const stem = String(p.stem ?? '').replace(/^\s*\[그림\]\s*\n?/gm, '');
   const choices = p.choices || [];
-  out.push(P(richRuns(stem, math, { size: 21 }), { spacing: { after: 100, line: 300 }, keepNext: !!(choices.length || p.figurePng), keepLines: true }));
+  out.push(...stemBlocks(stem, math, !!(choices.length || p.figurePng)));
   if (p.figurePng) {
     // 그림: SVG(선명) + PNG(옛 워드용 대체). 폭은 한 단에 맞게 최대 230px
     const w = Math.min(230, p.figureSize?.w || 230);
