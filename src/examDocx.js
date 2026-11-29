@@ -325,8 +325,10 @@ function problemBlock(p, i, math) {
   out.push(...stemBlocks(stem, math, !!(choices.length || p.figurePng)));
   if (p.figurePng) {
     // 그림: SVG(선명) + PNG(옛 워드용 대체). 폭은 한 단에 맞게 최대 230px
-    const w = Math.min(230, p.figureSize?.w || 230);
-    const h = Math.round(w * ((p.figureSize?.h || 160) / (p.figureSize?.w || 230)));
+    //   높이는 최대 175px — 한 칸(반쪽)에 문제 글·그림·보기가 함께 들어가도록
+    const ratio = (p.figureSize?.h || 160) / (p.figureSize?.w || 230);
+    let w = Math.min(230, p.figureSize?.w || 230), h = Math.round(w * ratio);
+    if (h > 175) { h = 175; w = Math.round(h / ratio); }
     const img = p.figureSvg
       ? new ImageRun({ type: 'svg', data: new TextEncoder().encode(p.figureSvg), fallback: { type: 'png', data: p.figurePng }, transformation: { width: w, height: h } })
       : new ImageRun({ type: 'png', data: p.figurePng, transformation: { width: w, height: h } });
@@ -334,26 +336,49 @@ function problemBlock(p, i, math) {
   }
   // 보기는 한 단 안에 모아 둔다 (마지막 보기 전까지 '다음과 같은 쪽')
   choices.forEach((c, k) => out.push(P(richRuns(c, math, { size: 20 }), { spacing: { after: 40 }, indent: { left: 200 }, keepNext: k < choices.length - 1 })));
-  // 풀이 공간은 표 밖에 둔다 (단 끝에 오면 워드가 빈 줄을 다음 단으로 넘기지 않고 흡수해 공간 낭비가 적다)
-  const room = p.format === '서술형' ? 6 : 3;
-  const roomParas = Array.from({ length: room }, () => P(t(''), { spacing: { after: 120 } }));
-  // 한 문제(번호~보기)를 테두리 없는 한 칸 표의 '나뉘지 않는 줄'에 담는다
-  //   → 워드가 문제 중간에서 단·쪽을 넘기지 않는다 (keepNext 만으로는 워드가 무시하는 경우가 있었음)
-  return [
-    new Table({
-      width: { size: COL_W, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [COL_W], borders: noBorders,
-      rows: [new TableRow({ cantSplit: true, children: [new TableCell({ children: out, borders: noBorders, margins: { top: 0, bottom: 0, left: 0, right: 0 }, width: { size: COL_W, type: WidthType.DXA } })] })],
-    }),
-    ...roomParas,   // 표 사이 빈 줄 역할도 한다 (표끼리 붙으면 워드가 한 표로 합쳐 버린다)
-  ];
+  return out;   // 풀이 공간은 문제 칸의 높이(아래 problemGrid)가 맡는다
+}
+
+// 문제지 배치: 한 쪽 = 위·아래 2줄 × 왼쪽·오른쪽 2칸 (쪽마다 4문제, 번호는 왼쪽 단 위→아래, 오른쪽 단 위→아래)
+//   · 표 한 줄에 왼쪽·오른쪽 문제를 함께 넣어 두 문제의 첫 줄 높이가 항상 같다 (예: 7번과 9번이 나란히)
+//   · 줄은 '나뉘지 않음' + 최소 높이 반쪽 → 문제가 단·쪽에서 잘리지 않고, 위아래 간격이 쪽마다 같다
+//   · 가운데 빈 칸(GAP_W) 한가운데에 머리글의 세로선이 지나간다
+const GAP_W = 600;
+const CELL_W = Math.floor((INNER_W - GAP_W) / 2);
+const ROW_H = 6950;   // 본문 높이(A4 − 위·아래 여백 = 14938) 의 절반에서 머리글·줄 여유를 뺀 값 (더 크면 끝에 빈 쪽이 생김)
+function problemGrid(problems, math) {
+  const blocks = problems.map((p, i) => problemBlock(p, i, math));
+  const tcell = (children, w) => new TableCell({
+    children: children && children.length ? children : [P(t(''))], borders: noBorders, width: { size: w, type: WidthType.DXA },
+    margins: { top: 0, bottom: 0, left: 0, right: 0 }, verticalAlign: VerticalAlign.TOP,
+  });
+  // 아주 작은 문단 (표 사이·끝에 꼭 있어야 하는 문단이 빈 쪽을 만들지 않게)
+  const tiny = (o = {}) => P(t('', { size: 2 }), { spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' }, ...o });
+  const out = [];
+  for (let s = 0; s < blocks.length; s += 4) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((k) => blocks[s + k]);
+    // 마지막 쪽에 문제가 1~3개면: 1개 → 왼쪽 위, 2개 → 왼쪽 위·오른쪽 위, 3개 → 왼쪽 위·아래 + 오른쪽 위
+    const left = [a, blocks.length - s === 2 ? null : b], right = [blocks.length - s === 2 ? b : c, d];
+    const rows = [];
+    for (let r = 0; r < 2; r++) {
+      if (!left[r] && !right[r]) continue;
+      rows.push(new TableRow({ cantSplit: true, height: { value: ROW_H, rule: HeightRule.ATLEAST },
+        children: [tcell(left[r], CELL_W), tcell(null, GAP_W), tcell(right[r], CELL_W)] }));
+    }
+    // 쪽마다 표를 따로 두고 새 쪽에서 시작 → 한 문제가 길어 넘쳐도 다음 쪽 번호 순서가 흐트러지지 않는다
+    if (s) out.push(tiny({ pageBreakBefore: true }));
+    out.push(new Table({ width: { size: INNER_W, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [CELL_W, GAP_W, CELL_W], borders: noBorders, rows }));
+  }
+  out.push(tiny());
+  return out;
 }
 
 // 두 단 사이 세로선: 워드 기본 '단 사이 선'은 글이 있는 높이까지만 그려져 마지막 쪽에서 짧아진다
-//   → 머리글에 쪽 위 여백 끝 ~ 아래 여백 끝까지 닿는 선을 직접 그린다 (모든 쪽에 같은 길이)
+//   → 머리글에 머리글 밑줄 ~ 쪽 아래 여백 끝까지 닿는 선을 직접 그린다 (모든 문제 쪽에 같은 길이)
 const COL_LINE_KEY = '⟦COLLINE⟧';
 function colLineXml() {
   const pt = (tw) => (tw / 20).toFixed(2);
-  const x = pt(MARGIN.left + INNER_W / 2), y1 = pt(MARGIN.top), y2 = pt(A4.height - MARGIN.bottom);
+  const x = pt(MARGIN.left + INNER_W / 2), y1 = pt(MARGIN.top), y2 = pt(A4.height - MARGIN.bottom + 200);
   return `<w:r><w:pict><v:line id="colsep" style="position:absolute;z-index:-251658240;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" from="${x}pt,${y1}pt" to="${x}pt,${y2}pt" strokecolor="#000000" strokeweight=".75pt"/></w:pict></w:r>`;
 }
 
@@ -400,9 +425,9 @@ export async function buildExamDocx({ meta, problems, covers = [1], includeAnswe
     const caption = coverCaption ? [P(t(`표지 디자인 ${id}번 — ${COVER_STYLES[id - 1]?.name || ''}`, { size: 16, color: 'DC2626', bold: true }), { alignment: AlignmentType.RIGHT })] : [];
     sections.push({ properties: { ...pageProps(c.borders), type: SectionType.NEXT_PAGE }, children: [...caption, ...c.children] });
   });
-  const body = problems.flatMap((p, i) => problemBlock(p, i, math));
+  const body = problems.length ? problemGrid(problems, math) : [];
   sections.push({
-    properties: { ...pageProps(null), type: SectionType.NEXT_PAGE, column: { space: 600, count: 2, separate: false } },
+    properties: { ...pageProps(null), type: SectionType.NEXT_PAGE },
     headers: { default: new Header({ children: [P([t(`${m.title || '수학 오답 정복 평가'}   |   ${m.studentName || '이름: ________'}`, { size: 16, color: '555555' }), t(COL_LINE_KEY, { size: 2 })], { border: { bottom: line('999999', 4) } })] }) },
     footers: { default: footerWithPage(m.academy || '파란수학학원 몰입관') },
     children: body.length ? body : [P(t('(문제가 없습니다)'))],
