@@ -334,9 +334,27 @@ function problemBlock(p, i, math) {
   }
   // 보기는 한 단 안에 모아 둔다 (마지막 보기 전까지 '다음과 같은 쪽')
   choices.forEach((c, k) => out.push(P(richRuns(c, math, { size: 20 }), { spacing: { after: 40 }, indent: { left: 200 }, keepNext: k < choices.length - 1 })));
+  // 풀이 공간은 표 밖에 둔다 (단 끝에 오면 워드가 빈 줄을 다음 단으로 넘기지 않고 흡수해 공간 낭비가 적다)
   const room = p.format === '서술형' ? 6 : 3;
-  for (let k = 0; k < room; k++) out.push(P(t(''), { spacing: { after: 120 } }));
-  return out;
+  const roomParas = Array.from({ length: room }, () => P(t(''), { spacing: { after: 120 } }));
+  // 한 문제(번호~보기)를 테두리 없는 한 칸 표의 '나뉘지 않는 줄'에 담는다
+  //   → 워드가 문제 중간에서 단·쪽을 넘기지 않는다 (keepNext 만으로는 워드가 무시하는 경우가 있었음)
+  return [
+    new Table({
+      width: { size: COL_W, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [COL_W], borders: noBorders,
+      rows: [new TableRow({ cantSplit: true, children: [new TableCell({ children: out, borders: noBorders, margins: { top: 0, bottom: 0, left: 0, right: 0 }, width: { size: COL_W, type: WidthType.DXA } })] })],
+    }),
+    ...roomParas,   // 표 사이 빈 줄 역할도 한다 (표끼리 붙으면 워드가 한 표로 합쳐 버린다)
+  ];
+}
+
+// 두 단 사이 세로선: 워드 기본 '단 사이 선'은 글이 있는 높이까지만 그려져 마지막 쪽에서 짧아진다
+//   → 머리글에 쪽 위 여백 끝 ~ 아래 여백 끝까지 닿는 선을 직접 그린다 (모든 쪽에 같은 길이)
+const COL_LINE_KEY = '⟦COLLINE⟧';
+function colLineXml() {
+  const pt = (tw) => (tw / 20).toFixed(2);
+  const x = pt(MARGIN.left + INNER_W / 2), y1 = pt(MARGIN.top), y2 = pt(A4.height - MARGIN.bottom);
+  return `<w:r><w:pict><v:line id="colsep" style="position:absolute;z-index:-251658240;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" from="${x}pt,${y1}pt" to="${x}pt,${y2}pt" strokecolor="#000000" strokeweight=".75pt"/></w:pict></w:r>`;
 }
 
 function answerSection(problems, math, meta) {
@@ -384,12 +402,13 @@ export async function buildExamDocx({ meta, problems, covers = [1], includeAnswe
   });
   const body = problems.flatMap((p, i) => problemBlock(p, i, math));
   sections.push({
-    properties: { ...pageProps(null), type: SectionType.NEXT_PAGE, column: { space: 600, count: 2, separate: true } },
-    headers: { default: new Header({ children: [P([t(`${m.title || '수학 오답 정복 평가'}   |   ${m.studentName || '이름: ________'}`, { size: 16, color: '555555' })], { border: { bottom: line('999999', 4) } })] }) },
+    properties: { ...pageProps(null), type: SectionType.NEXT_PAGE, column: { space: 600, count: 2, separate: false } },
+    headers: { default: new Header({ children: [P([t(`${m.title || '수학 오답 정복 평가'}   |   ${m.studentName || '이름: ________'}`, { size: 16, color: '555555' }), t(COL_LINE_KEY, { size: 2 })], { border: { bottom: line('999999', 4) } })] }) },
     footers: { default: footerWithPage(m.academy || '파란수학학원 몰입관') },
     children: body.length ? body : [P(t('(문제가 없습니다)'))],
   });
-  if (includeAnswers) sections.push({ properties: { ...pageProps(null), type: SectionType.NEXT_PAGE }, footers: { default: footerWithPage('선생님용') }, children: answerSection(problems, math, m) });
+  // 정답 쪽에는 빈 머리글을 따로 둔다 (없으면 앞 구역 머리글의 단 사이 세로선을 물려받는다)
+  if (includeAnswers) sections.push({ properties: { ...pageProps(null), type: SectionType.NEXT_PAGE }, headers: { default: new Header({ children: [P(t(''))] }) }, footers: { default: footerWithPage('선생님용') }, children: answerSection(problems, math, m) });
 
   const doc = new Document({
     creator: m.academy || '파란수학학원 몰입관', title: `${m.studentName || ''} ${m.title || '오답 정복 평가'}`,
@@ -405,6 +424,17 @@ export async function buildExamDocx({ meta, problems, covers = [1], includeAnswe
     const re = new RegExp(`<w:r>(?:(?!<w:r>).)*?<w:t[^>]*>${key}</w:t></w:r>`, 's');
     xml = xml.replace(re, omml || `<w:r><w:t xml:space="preserve">${tex.replace(/[<&>]/g, '')}</w:t></w:r>`);
   }
+  // 문제는 이제 '나뉘지 않는 표 줄'로 묶이므로 '다음 문단과 함께' 는 필요 없다.
+  //   표 칸 안에 이것이 남아 있으면 워드가 표 줄끼리 줄줄이 묶어 한 쪽에 문제가 1~2개만 들어간다 → 모두 지운다
+  xml = xml.replace(/<w:keepNext(?:\s[^>]*)?\/>/g, '');
   zip.file('word/document.xml', xml);
+  // 머리글의 자리표시 → 단 사이 세로선
+  for (const name of Object.keys(zip.files).filter((n) => /^word\/header\d+\.xml$/.test(n))) {
+    let hx = await zip.file(name).async('string');
+    if (!hx.includes(COL_LINE_KEY)) continue;
+    hx = hx.replace(new RegExp(`<w:r>(?:(?!<w:r>).)*?<w:t[^>]*>${COL_LINE_KEY}</w:t></w:r>`, 's'), colLineXml());
+    if (!/xmlns:v=/.test(hx.slice(0, 3000))) hx = hx.replace('<w:hdr ', '<w:hdr xmlns:v="urn:schemas-microsoft-com:vml" ');
+    zip.file(name, hx);
+  }
   return zip.generateAsync({ type: output === 'buffer' ? 'nodebuffer' : 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
 }
