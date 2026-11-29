@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#EFF6FF"/>
+
+  <!-- 제목 -->
+  <text x="640" y="72" font-size="40" font-weight="900" text-anchor="middle" fill="#0E1B3D">수능, 객관식에서 서술·논술형으로</text>
+  <text x="640" y="112" font-size="19" text-anchor="middle" fill="#475569">국가교육위원회, 전 과목 절대평가·서술형 문항 도입 검토</text>
+
+  <!-- ── 왼쪽: 객관식 (지나가는 방식) ── -->
+  <g transform="translate(70, 165)">
+    <rect width="470" height="410" rx="20" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="3"/>
+    <path d="M0 20 A20 20 0 0 1 20 0 H450 A20 20 0 0 1 470 20 V74 H0 Z" fill="#94A3B8"/>
+    <text x="235" y="48" font-size="24" font-weight="800" text-anchor="middle" fill="#FFFFFF">객관식 5지선다</text>
+
+    <!-- OMR 마킹 -->
+    <g transform="translate(44, 112)">
+      <g fill="none" stroke="#CBD5E1" stroke-width="2.5">
+        <circle cx="14" cy="14" r="13"/><circle cx="62" cy="14" r="13"/><circle cx="158" cy="14" r="13"/><circle cx="206" cy="14" r="13"/>
+        <circle cx="14" cy="62" r="13"/><circle cx="110" cy="62" r="13"/><circle cx="158" cy="62" r="13"/><circle cx="206" cy="62" r="13"/>
+        <circle cx="62" cy="110" r="13"/><circle cx="110" cy="110" r="13"/><circle cx="158" cy="110" r="13"/><circle cx="206" cy="110" r="13"/>
+      </g>
+      <circle cx="110" cy="14" r="13" fill="#64748B"/>
+      <circle cx="62" cy="62" r="13" fill="#64748B"/>
+      <circle cx="14" cy="110" r="13" fill="#64748B"/>
+      <text x="272" y="20" font-size="15" fill="#94A3B8">3번</text>
+      <text x="272" y="68" font-size="15" fill="#94A3B8">2번</text>
+      <text x="272" y="116" font-size="15" fill="#94A3B8">1번</text>
+    </g>
+
+    <line x1="40" y1="272" x2="430" y2="272" stroke="#E2E8F0" stroke-width="2"/>
+    <text x="40" y="308" font-size="17" fill="#64748B">· 답만 맞으면 만점 — 과정은 보지 않음</text>
+    <text x="40" y="340" font-size="17" fill="#64748B">· 소거법·역산 등 기술이 통함</text>
+    <text x="40" y="372" font-size="17" fill="#64748B">· 찍어도 20%는 맞음</text>
+  </g>
+
+  <!-- ── 가운데 화살표 ── -->
+  <g transform="translate(578, 340)">
+    <path d="M0 22 H86 V0 L130 37 L86 74 V52 H0 Z" fill="#2563EB"/>
+  </g>
+
+  <!-- ── 오른쪽: 서술·논술형 (다가오는 방식) ── -->
+  <g transform="translate(740, 165)">
+    <rect width="470" height="410" rx="20" fill="#FFFFFF" stroke="#2563EB" stroke-width="4"/>
+    <path d="M0 20 A20 20 0 0 1 20 0 H450 A20 20 0 0 1 470 20 V74 H0 Z" fill="#2563EB"/>
+    <text x="235" y="48" font-size="24" font-weight="800" text-anchor="middle" fill="#FFFFFF">서술·논술형</text>
+
+    <!-- 풀이 과정 -->
+    <g transform="translate(40, 108)">
+      <text x="0" y="18" font-size="16" font-weight="700" fill="#1D4ED8">풀이</text>
+      <g stroke="#1E3A8A" stroke-width="3" stroke-linecap="round">
+        <line x1="46" y1="12" x2="330" y2="12"/>
+        <line x1="46" y1="48" x2="286" y2="48"/>
+        <line x1="46" y1="84" x2="352" y2="84"/>
+        <line x1="46" y1="120" x2="242" y2="120"/>
+      </g>
+      <g fill="#2563EB" font-size="14" font-weight="700">
+        <text x="358" y="17">+3</text>
+        <text x="314" y="53">+3</text>
+        <text x="380" y="89">+2</text>
+        <text x="270" y="125">+2</text>
+      </g>
+    </g>
+
+    <line x1="40" y1="272" x2="430" y2="272" stroke="#DBEAFE" stroke-width="2"/>
+    <text x="40" y="308" font-size="17" font-weight="600" fill="#1E3A8A">· 풀이 과정 자체가 점수</text>
+    <text x="40" y="340" font-size="17" font-weight="600" fill="#1E3A8A">· 부분점수 — 이해한 만큼만 인정</text>
+    <text x="40" y="372" font-size="17" font-weight="600" fill="#1E3A8A">· 설명 못 하면 백지</text>
+  </g>
+
+  <!-- 하단 바 -->
+  <rect x="70" y="614" width="1140" height="66" rx="16" fill="#0E1B3D"/>
+  <text x="640" y="656" font-size="21" font-weight="800" text-anchor="middle" fill="#FFFFFF">
+    파란수학학원 몰입관 — 답을 고르는 힘에서, 과정을 설명하는 힘으로
+  </text>
+</svg>

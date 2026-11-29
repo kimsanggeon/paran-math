@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1700" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1700" fill="#FFFBEB"/>
+  <text x="360" y="58" font-size="26" font-weight="900" text-anchor="middle" fill="#0E1B3D">내신 1.07 서울대 의대생이 보여준</text>
+  <text x="360" y="100" font-size="32" font-weight="900" text-anchor="middle" fill="#92400E">12년 누적의 힘</text>
+  <text x="360" y="138" font-size="16" text-anchor="middle" fill="#78716C">종로학원 임성호 대표 분석 (한경 2026.4.24)</text>
+
+  <!-- 내신 vs 수능 카드 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="620" rx="18" fill="#FFFFFF" stroke="#FCD34D" stroke-width="3"/>
+    <rect width="640" height="60" rx="18" fill="#FEF3C7"/>
+    <text x="320" y="40" font-size="22" font-weight="900" text-anchor="middle" fill="#92400E">📊 학교 내신 vs 수능 — 큰 격차</text>
+
+    <!-- 내신 -->
+    <text x="40" y="110" font-size="20" font-weight="900" fill="#0E1B3D">학교 내신 90점 이상</text>
+
+    <text x="40" y="160" font-size="18" fill="#475569">국어</text>
+    <rect x="40" y="170" width="560" height="40" rx="8" fill="#E5E7EB"/>
+    <rect x="40" y="170" width="168" height="40" rx="8" fill="#22C55E"/>
+    <text x="220" y="197" font-size="20" font-weight="900" fill="#FFFFFF">28.0%</text>
+
+    <text x="40" y="244" font-size="18" fill="#475569">수학</text>
+    <rect x="40" y="254" width="560" height="40" rx="8" fill="#E5E7EB"/>
+    <rect x="40" y="254" width="157" height="40" rx="8" fill="#22C55E"/>
+    <text x="215" y="281" font-size="20" font-weight="900" fill="#FFFFFF">26.3%</text>
+
+    <line x1="40" y1="320" x2="600" y2="320" stroke="#E2E8F0" stroke-width="2"/>
+
+    <!-- 수능 -->
+    <text x="40" y="358" font-size="20" font-weight="900" fill="#991B1B">전국 모의고사 90점 이상</text>
+
+    <text x="40" y="408" font-size="18" fill="#475569">국어</text>
+    <rect x="40" y="418" width="560" height="40" rx="8" fill="#FEE2E2"/>
+    <rect x="40" y="418" width="18" height="40" rx="8" fill="#DC2626"/>
+    <text x="80" y="445" font-size="20" font-weight="900" fill="#991B1B">2.9%</text>
+
+    <text x="40" y="492" font-size="18" fill="#475569">수학</text>
+    <rect x="40" y="502" width="560" height="40" rx="8" fill="#FEE2E2"/>
+    <rect x="40" y="502" width="8" height="40" rx="8" fill="#DC2626"/>
+    <text x="80" y="529" font-size="20" font-weight="900" fill="#991B1B">1.2%</text>
+
+    <rect x="40" y="558" width="560" height="44" rx="10" fill="#FEF3C7"/>
+    <text x="320" y="586" font-size="18" font-weight="900" text-anchor="middle" fill="#92400E">→ 약 20배 격차!</text>
+  </g>
+
+  <!-- 외대부고 카드 -->
+  <g transform="translate(40, 820)">
+    <rect width="640" height="380" rx="18" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="640" height="60" rx="18" fill="#F3E8FF"/>
+    <text x="320" y="40" font-size="20" font-weight="900" text-anchor="middle" fill="#5B21B6">🏆 외대부고 2024학년도</text>
+
+    <text x="320" y="140" font-size="72" font-weight="900" text-anchor="middle" fill="#5B21B6">58명</text>
+    <text x="320" y="172" font-size="18" text-anchor="middle" fill="#64748B">서울대 합격 (전국 1위)</text>
+
+    <line x1="60" y1="200" x2="580" y2="200" stroke="#E2E8F0"/>
+
+    <g transform="translate(60, 220)">
+      <rect width="240" height="90" rx="12" fill="#EFF6FF"/>
+      <text x="120" y="36" font-size="18" font-weight="900" text-anchor="middle" fill="#1E40AF">수시</text>
+      <text x="120" y="72" font-size="36" font-weight="900" text-anchor="middle" fill="#1E40AF">28명</text>
+    </g>
+    <g transform="translate(340, 220)">
+      <rect width="240" height="90" rx="12" fill="#FDF2F8"/>
+      <text x="120" y="36" font-size="18" font-weight="900" text-anchor="middle" fill="#9D174D">정시</text>
+      <text x="120" y="72" font-size="36" font-weight="900" text-anchor="middle" fill="#9D174D">30명</text>
+    </g>
+
+    <text x="320" y="350" font-size="14" text-anchor="middle" fill="#475569">베리타스알파 idxno=493155 — 일반고도 충분히 가능</text>
+  </g>
+
+  <!-- 하단 -->
+  <g transform="translate(40, 1220)">
+    <rect width="640" height="280" rx="18" fill="#FFFFFF" stroke="#92400E" stroke-width="3"/>
+    <text x="40" y="54" font-size="22" font-weight="900" fill="#92400E">📌 핵심 메시지</text>
+    <text x="40" y="98" font-size="18" fill="#0E1B3D">▸ 공부량 ≠ 성적</text>
+    <text x="80" y="124" font-size="15" fill="#475569">일관성·집중력·방향성·환경이 결정</text>
+    <text x="40" y="166" font-size="18" fill="#0E1B3D">▸ 학교 시험 잘 본다 ≠ 수능 잘 본다</text>
+    <text x="80" y="192" font-size="15" fill="#475569">두 시험은 평가하는 깊이가 다름</text>
+    <text x="40" y="234" font-size="18" fill="#0E1B3D">▸ 중학교 = '깊이 있는 기초'를 쌓는 시기</text>
+    <text x="80" y="260" font-size="15" fill="#475569">한 문제를 끝까지 푸는 힘</text>
+  </g>
+
+  <g transform="translate(40, 1520)">
+    <rect width="640" height="140" rx="16" fill="#0E1B3D"/>
+    <text x="320" y="42" font-size="20" font-weight="900" text-anchor="middle" fill="#FCD34D">💎 12년 누적의 힘</text>
+    <text x="320" y="78" font-size="15" text-anchor="middle" fill="#FFFFFF">"공부량과 성적은 비례하지 않습니다.</text>
+    <text x="320" y="100" font-size="15" text-anchor="middle" fill="#FFFFFF">12년의 노력이 쌓이고 쌓인 것입니다."</text>
+    <text x="320" y="124" font-size="13" text-anchor="middle" fill="#BFDBFE">— 합격생 커뮤니티 인식</text>
+  </g>
+
+  <text x="360" y="1692" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

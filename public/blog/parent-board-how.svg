@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" font-family="'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<rect width="1200" height="420" rx="20" fill="#f8fafc"/>
+<text x="600" y="62" font-size="30" font-weight="900" fill="#0f1f3d" text-anchor="middle">게시판 들어가는 방법</text>
+<text x="600" y="98" font-size="18" fill="#64748b" text-anchor="middle">몰입관 홈페이지 molip.paranmath.com</text>
+<defs><marker id="b" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>
+<g transform="translate(60 140)">
+  <rect width="320" height="220" rx="18" fill="#ffffff" stroke="#24407a" stroke-width="3"/>
+  <circle cx="52" cy="54" r="26" fill="#24407a"/><text x="52" y="63" font-size="26" font-weight="900" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="92" y="62" font-size="21" font-weight="800" fill="#0f1f3d">홈페이지 메뉴</text>
+  <text x="30" y="118" font-size="17" fill="#475569">위쪽 메뉴에서</text>
+  <text x="30" y="146" font-size="17" font-weight="700" fill="#24407a">"학부모 게시판"</text>
+  <text x="30" y="174" font-size="17" fill="#475569">을 누릅니다 (휴대폰은 ☰)</text>
+</g>
+<line x1="388" y1="250" x2="432" y2="250" stroke="#94a3b8" stroke-width="3" marker-end="url(#b)"/>
+<g transform="translate(440 140)">
+  <rect width="320" height="220" rx="18" fill="#ffffff" stroke="#24407a" stroke-width="3"/>
+  <circle cx="52" cy="54" r="26" fill="#24407a"/><text x="52" y="63" font-size="26" font-weight="900" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="92" y="62" font-size="21" font-weight="800" fill="#0f1f3d">학부모 로그인</text>
+  <text x="30" y="118" font-size="17" fill="#475569">자녀 이름과</text>
+  <text x="30" y="146" font-size="17" fill="#475569">학부모 비밀번호로</text>
+  <text x="30" y="174" font-size="17" fill="#475569">로그인합니다</text>
+</g>
+<line x1="768" y1="250" x2="812" y2="250" stroke="#94a3b8" stroke-width="3" marker-end="url(#b)"/>
+<g transform="translate(820 140)">
+  <rect width="320" height="220" rx="18" fill="#f0fdf4" stroke="#15803d" stroke-width="3"/>
+  <circle cx="52" cy="54" r="26" fill="#15803d"/><text x="52" y="63" font-size="26" font-weight="900" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="92" y="62" font-size="21" font-weight="800" fill="#0f1f3d">글 남기기</text>
+  <text x="30" y="118" font-size="17" fill="#475569">게시판이 바로 열립니다.</text>
+  <text x="30" y="146" font-size="17" font-weight="700" fill="#15803d">"학원에 글 남기기"</text>
+  <text x="30" y="174" font-size="17" fill="#475569">를 눌러 적어 주세요</text>
+</g>
+<text x="600" y="394" font-size="16" fill="#64748b" text-anchor="middle">이미 로그인하셨다면 대시보드 맨 위의 "학부모 게시판" 칸을 누르셔도 됩니다.</text>
+</svg>

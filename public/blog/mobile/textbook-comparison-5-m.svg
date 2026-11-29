@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1820" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1820" fill="#F8FAFC"/>
+  <text x="360" y="60" font-size="32" font-weight="900" text-anchor="middle" fill="#0E1B3D">중1 수학 교재 5선</text>
+  <text x="360" y="100" font-size="32" font-weight="900" text-anchor="middle" fill="#0E1B3D">한눈에 비교</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#475569">개념·유형·심화·문제수까지 한 번에</text>
+
+  <!-- 개념원리 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="280" rx="20" fill="#FFFFFF" stroke="#2563EB" stroke-width="3"/>
+    <rect width="640" height="64" rx="20" fill="#EFF6FF"/>
+    <text x="40" y="44" font-size="28" font-weight="900" fill="#1E40AF">① 개념원리</text>
+    <text x="610" y="44" font-size="18" text-anchor="end" fill="#1E40AF" font-weight="700">RPM 시리즈</text>
+    <text x="40" y="108" font-size="20" font-weight="900" fill="#0E1B3D">"개념 잡기의 정석"</text>
+    <text x="40" y="148" font-size="19" fill="#334155">▪ 개념 설명 <tspan font-weight="900" fill="#059669">★★★★★</tspan></text>
+    <text x="40" y="180" font-size="19" fill="#334155">▪ 유형 다양성 <tspan font-weight="900" fill="#0EA5E9">★★★☆☆</tspan></text>
+    <text x="40" y="212" font-size="19" fill="#334155">▪ 심화 수준 <tspan font-weight="900" fill="#94A3B8">★★☆☆☆</tspan></text>
+    <rect x="40" y="232" width="560" height="36" rx="8" fill="#EFF6FF"/>
+    <text x="60" y="256" font-size="17" fill="#1E40AF" font-weight="700">추천: 개념 잡기 좋은 기초~중하위권</text>
+  </g>
+
+  <!-- 쎈 -->
+  <g transform="translate(40, 480)">
+    <rect width="640" height="280" rx="20" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3"/>
+    <rect width="640" height="64" rx="20" fill="#FEF3C7"/>
+    <text x="40" y="44" font-size="28" font-weight="900" fill="#92400E">② 쎈</text>
+    <text x="610" y="44" font-size="18" text-anchor="end" fill="#92400E" font-weight="700">A·B·C 단계</text>
+    <text x="40" y="108" font-size="20" font-weight="900" fill="#0E1B3D">"유형 훈련의 표준"</text>
+    <text x="40" y="148" font-size="19" fill="#334155">▪ 개념 설명 <tspan font-weight="900" fill="#0EA5E9">★★★☆☆</tspan></text>
+    <text x="40" y="180" font-size="19" fill="#334155">▪ 유형 다양성 <tspan font-weight="900" fill="#059669">★★★★★</tspan></text>
+    <text x="40" y="212" font-size="19" fill="#334155">▪ 문제 수 <tspan font-weight="900" fill="#DC2626">매우 많음 (1500+)</tspan></text>
+    <rect x="40" y="232" width="560" height="36" rx="8" fill="#FEF3C7"/>
+    <text x="60" y="256" font-size="17" fill="#92400E" font-weight="700">추천: 시험 대비 / 중상위권 모두</text>
+  </g>
+
+  <!-- 일품 -->
+  <g transform="translate(40, 780)">
+    <rect width="640" height="280" rx="20" fill="#FFFFFF" stroke="#EC4899" stroke-width="3"/>
+    <rect width="640" height="64" rx="20" fill="#FCE7F3"/>
+    <text x="40" y="44" font-size="28" font-weight="900" fill="#9D174D">③ 일품</text>
+    <text x="610" y="44" font-size="18" text-anchor="end" fill="#9D174D" font-weight="700">필수·발전·최상위</text>
+    <text x="40" y="108" font-size="20" font-weight="900" fill="#0E1B3D">"상위권 심화의 대표"</text>
+    <text x="40" y="148" font-size="19" fill="#334155">▪ 개념 설명 <tspan font-weight="900" fill="#94A3B8">★★☆☆☆</tspan></text>
+    <text x="40" y="180" font-size="19" fill="#334155">▪ 유형 다양성 <tspan font-weight="900" fill="#0EA5E9">★★★☆☆</tspan></text>
+    <text x="40" y="212" font-size="19" fill="#334155">▪ 심화 수준 <tspan font-weight="900" fill="#059669">★★★★★</tspan></text>
+    <rect x="40" y="232" width="560" height="36" rx="8" fill="#FCE7F3"/>
+    <text x="60" y="256" font-size="17" fill="#9D174D" font-weight="700">추천: 상위권 심화 / 특목고·경시</text>
+  </g>
+
+  <!-- 수학의 바이블 -->
+  <g transform="translate(40, 1080)">
+    <rect width="640" height="280" rx="20" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="640" height="64" rx="20" fill="#EDE9FE"/>
+    <text x="40" y="44" font-size="28" font-weight="900" fill="#5B21B6">④ 수학의 바이블</text>
+    <text x="610" y="44" font-size="18" text-anchor="end" fill="#5B21B6" font-weight="700">개념+유형</text>
+    <text x="40" y="108" font-size="20" font-weight="900" fill="#0E1B3D">"개념과 유형의 균형"</text>
+    <text x="40" y="148" font-size="19" fill="#334155">▪ 개념 설명 <tspan font-weight="900" fill="#059669">★★★★★</tspan></text>
+    <text x="40" y="180" font-size="19" fill="#334155">▪ 유형 다양성 <tspan font-weight="900" fill="#0EA5E9">★★★★☆</tspan></text>
+    <text x="40" y="212" font-size="19" fill="#334155">▪ 자세한 풀이 해설</text>
+    <rect x="40" y="232" width="560" height="36" rx="8" fill="#EDE9FE"/>
+    <text x="60" y="256" font-size="17" fill="#5B21B6" font-weight="700">추천: 자기주도 가능한 중상위권</text>
+  </g>
+
+  <!-- 블랙라벨 -->
+  <g transform="translate(40, 1380)">
+    <rect width="640" height="280" rx="20" fill="#FFFFFF" stroke="#DC2626" stroke-width="3"/>
+    <rect width="640" height="64" rx="20" fill="#FEE2E2"/>
+    <text x="40" y="44" font-size="28" font-weight="900" fill="#991B1B">⑤ 블랙라벨</text>
+    <text x="610" y="44" font-size="18" text-anchor="end" fill="#991B1B" font-weight="700">최상위 심화</text>
+    <text x="40" y="108" font-size="20" font-weight="900" fill="#0E1B3D">"최상위 심화의 끝"</text>
+    <text x="40" y="148" font-size="19" fill="#334155">▪ 킬러문항·경시 대비</text>
+    <text x="40" y="180" font-size="19" fill="#334155">▪ 심화 수준 <tspan font-weight="900" fill="#059669">★★★★★</tspan></text>
+    <text x="40" y="212" font-size="19" fill="#334155">▪ 발상·창의력 요구</text>
+    <rect x="40" y="232" width="560" height="36" rx="8" fill="#FEE2E2"/>
+    <text x="60" y="256" font-size="17" fill="#991B1B" font-weight="700">추천: 최상위권 / 경시 입상권</text>
+  </g>
+
+  <!-- 하단 메시지 -->
+  <g transform="translate(40, 1700)">
+    <rect width="640" height="100" rx="16" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="3"/>
+    <text x="40" y="40" font-size="20" font-weight="900" fill="#0E1B3D">📌 어떤 순서로 풀어야 할까요?</text>
+    <text x="40" y="70" font-size="16" fill="#334155">기초: 개념원리 → 쎈 A·B → 일품 필수</text>
+    <text x="40" y="90" font-size="16" fill="#334155">중상위: 바이블 → 쎈 B·C → 일품 발전 → 블랙라벨</text>
+  </g>
+
+  <text x="360" y="1814" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" font-family="'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<rect width="1200" height="520" rx="20" fill="#f8fafc"/>
+<text x="600" y="62" font-size="30" font-weight="900" fill="#0f1f3d" text-anchor="middle">몰입관 기말고사 대비 4단계</text>
+<text x="600" y="98" font-size="18" fill="#64748b" text-anchor="middle">개념을 굳히고 → 실전처럼 풀고 → 시험처럼 치르고 → 구멍을 메웁니다</text>
+<defs><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>
+<g font-weight="700">
+  <g transform="translate(40 140)">
+    <rect width="250" height="270" rx="16" fill="#ffffff" stroke="#24407a" stroke-width="3"/>
+    <rect width="250" height="64" rx="16" fill="#24407a"/><rect y="44" width="250" height="20" fill="#24407a"/>
+    <text x="125" y="42" font-size="22" fill="#ffffff" text-anchor="middle">① 백지테스트</text>
+    <text x="125" y="110" font-size="19" fill="#0f1f3d" text-anchor="middle">개념 점검</text>
+    <text x="125" y="156" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">교재·노트를 덮고</text>
+    <text x="125" y="182" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">개념을 내 손으로 써 봄</text>
+    <text x="125" y="232" font-size="15" fill="#24407a" text-anchor="middle">"아는 것 같다"를 걸러냄</text>
+  </g>
+  <g transform="translate(330 140)">
+    <rect width="250" height="270" rx="16" fill="#ffffff" stroke="#b08d3c" stroke-width="3"/>
+    <rect width="250" height="64" rx="16" fill="#c6a969"/><rect y="44" width="250" height="20" fill="#c6a969"/>
+    <text x="125" y="42" font-size="22" fill="#0f1f3d" text-anchor="middle">② 실전 모의고사</text>
+    <text x="125" y="110" font-size="19" fill="#0f1f3d" text-anchor="middle">몰입관 자체 제작</text>
+    <text x="125" y="156" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">학년별 · 시험 범위 그대로</text>
+    <text x="125" y="182" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">기본 문제부터 최상 문제까지</text>
+    <text x="125" y="232" font-size="15" fill="#8a6a1f" text-anchor="middle">45분, 시간을 재고 풉니다</text>
+  </g>
+  <g transform="translate(620 140)">
+    <rect width="250" height="270" rx="16" fill="#ffffff" stroke="#0f766e" stroke-width="3"/>
+    <rect width="250" height="64" rx="16" fill="#0f766e"/><rect y="44" width="250" height="20" fill="#0f766e"/>
+    <text x="125" y="42" font-size="22" fill="#ffffff" text-anchor="middle">③ 일요 모의고사</text>
+    <text x="125" y="110" font-size="19" fill="#0f1f3d" text-anchor="middle">매주 일요일 12시~3시</text>
+    <text x="125" y="156" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">학교 시험과 같은 방식으로</text>
+    <text x="125" y="182" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">치르고 그 자리에서 채점</text>
+    <text x="125" y="232" font-size="15" fill="#0f766e" text-anchor="middle">긴장감까지 미리 연습</text>
+  </g>
+  <g transform="translate(910 140)">
+    <rect width="250" height="270" rx="16" fill="#ffffff" stroke="#b91c1c" stroke-width="3"/>
+    <rect width="250" height="64" rx="16" fill="#b91c1c"/><rect y="44" width="250" height="20" fill="#b91c1c"/>
+    <text x="125" y="42" font-size="22" fill="#ffffff" text-anchor="middle">④ 오답 체크 · 보완</text>
+    <text x="125" y="110" font-size="19" fill="#0f1f3d" text-anchor="middle">틀린 이유를 8가지로</text>
+    <text x="125" y="156" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">개념·계산·해석·전략</text>
+    <text x="125" y="182" font-size="16" font-weight="400" fill="#475569" text-anchor="middle">조건·시간·단위·기타</text>
+    <text x="125" y="232" font-size="15" fill="#b91c1c" text-anchor="middle">부족한 곳만 골라 채움</text>
+  </g>
+</g>
+<g stroke="#94a3b8" stroke-width="3" marker-end="url(#a)"><path d="M294 275H324"/><path d="M584 275H614"/><path d="M874 275H904"/></g>
+<path d="M1035 414 V456 H165 V418" fill="none" stroke="#94a3b8" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="600" y="492" font-size="17" font-weight="700" fill="#475569" text-anchor="middle">구멍이 보이면 다시 개념으로 — 시험 전날까지 이 순환을 반복합니다</text>
+</svg>

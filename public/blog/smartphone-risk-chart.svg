@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="1280" height="720" fill="#FEF2F2"/>
+  <text x="640" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#7F1D1D">스마트폰 4시간이 마음을 위협합니다</text>
+  <text x="640" y="86" font-size="15" text-anchor="middle" fill="#991B1B">한국 청소년 대상 PMC 연구·미 공중보건국 자문 데이터 기반</text>
+
+  <!-- 좌측: 4시간 위험 게이지 -->
+  <g transform="translate(80, 130)">
+    <text x="220" y="20" font-size="18" font-weight="900" text-anchor="middle" fill="#0E1B3D">하루 스마트폰 사용 시간</text>
+    <rect x="40" y="40" width="360" height="380" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+
+    <!-- 게이지 막대들 -->
+    <g transform="translate(70, 70)">
+      <!-- 1시간 -->
+      <text x="0" y="26" font-size="16" font-weight="900" fill="#059669">~1시간</text>
+      <rect x="80" y="10" width="60" height="22" rx="6" fill="#A7F3D0"/>
+      <text x="160" y="26" font-size="13" fill="#475569">정상 범위</text>
+
+      <!-- 2시간 -->
+      <text x="0" y="76" font-size="16" font-weight="900" fill="#0891B2">~2시간</text>
+      <rect x="80" y="60" width="120" height="22" rx="6" fill="#A5F3FC"/>
+      <text x="220" y="76" font-size="13" fill="#475569">관리 필요</text>
+
+      <!-- 3시간 -->
+      <text x="0" y="126" font-size="16" font-weight="900" fill="#D97706">~3시간</text>
+      <rect x="80" y="110" width="180" height="22" rx="6" fill="#FCD34D"/>
+      <text x="280" y="126" font-size="13" fill="#475569">⚠️ 우울 1.5배</text>
+
+      <!-- 4시간+ -->
+      <text x="0" y="176" font-size="16" font-weight="900" fill="#DC2626">4시간+</text>
+      <rect x="80" y="160" width="240" height="22" rx="6" fill="#FCA5A5"/>
+      <text x="80" y="208" font-size="13" font-weight="700" fill="#7F1D1D">🚨 자살사고·스트레스</text>
+      <text x="80" y="226" font-size="13" font-weight="700" fill="#7F1D1D">유의 증가</text>
+
+      <!-- 6시간+ -->
+      <text x="0" y="276" font-size="16" font-weight="900" fill="#7F1D1D">6시간+</text>
+      <rect x="80" y="260" width="280" height="22" rx="6" fill="#991B1B"/>
+      <text x="80" y="308" font-size="13" font-weight="700" fill="#7F1D1D">위험군 — 즉시 개입 필요</text>
+    </g>
+  </g>
+
+  <!-- 우측: 핵심 데이터 -->
+  <g transform="translate(540, 130)">
+    <text x="330" y="20" font-size="18" font-weight="900" text-anchor="middle" fill="#0E1B3D">핵심 데이터 (검증된 출처)</text>
+
+    <!-- 데이터 카드 1 -->
+    <g transform="translate(20, 40)">
+      <rect width="640" height="100" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+      <circle cx="50" cy="50" r="32" fill="#FEE2E2"/>
+      <text x="50" y="60" font-size="34" text-anchor="middle">📱</text>
+      <text x="100" y="38" font-size="14" font-weight="900" fill="#7F1D1D">NIA 한국정보화진흥원</text>
+      <text x="100" y="68" font-size="22" font-weight="900" fill="#0E1B3D">중학생 과의존 위험군 <tspan fill="#DC2626">45.4%</tspan></text>
+      <text x="100" y="88" font-size="12" fill="#64748B">전 학년군 중 가장 높은 비율</text>
+    </g>
+
+    <!-- 데이터 카드 2 -->
+    <g transform="translate(20, 160)">
+      <rect width="640" height="100" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+      <circle cx="50" cy="50" r="32" fill="#FEE2E2"/>
+      <text x="50" y="60" font-size="34" text-anchor="middle">💔</text>
+      <text x="100" y="38" font-size="14" font-weight="900" fill="#7F1D1D">한국 청소년 대상 PMC 연구</text>
+      <text x="100" y="68" font-size="22" font-weight="900" fill="#0E1B3D">4시간+ 사용 → 자살사고 <tspan fill="#DC2626">유의 증가</tspan></text>
+      <text x="100" y="88" font-size="12" fill="#64748B">PMC12999235 한국 청소년 종단연구</text>
+    </g>
+
+    <!-- 데이터 카드 3 -->
+    <g transform="translate(20, 280)">
+      <rect width="640" height="100" rx="14" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="2"/>
+      <circle cx="50" cy="50" r="32" fill="#FEE2E2"/>
+      <text x="50" y="60" font-size="34" text-anchor="middle">⚠️</text>
+      <text x="100" y="38" font-size="14" font-weight="900" fill="#7F1D1D">미국 공중보건국 자문</text>
+      <text x="100" y="68" font-size="22" font-weight="900" fill="#0E1B3D">SNS 3시간+ → 우울·불안 <tspan fill="#DC2626">2배</tspan></text>
+      <text x="100" y="88" font-size="12" fill="#64748B">2023 Surgeon General Advisory</text>
+    </g>
+  </g>
+
+  <!-- 하단 메시지 -->
+  <g transform="translate(140, 580)">
+    <rect width="1000" height="100" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.5"/>
+    <text x="40" y="36" font-size="17" font-weight="900" fill="#0E1B3D">⏰ 학원 시간이 디지털 디톡스가 됩니다</text>
+    <text x="40" y="62" font-size="14" fill="#334155">하루 2~3시간 학원 시간은 자녀를 스마트폰에서 자연스럽게 떼어내는 가장 효과적인 방법.</text>
+    <text x="40" y="84" font-size="14" fill="#334155">공부에만 몰입하는 환경 + 또래 친구들과의 건강한 상호작용 = 일석이조의 효과.</text>
+  </g>
+
+  <text x="640" y="710" font-size="12" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

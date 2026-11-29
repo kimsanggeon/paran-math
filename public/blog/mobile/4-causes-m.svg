@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1480" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1480" fill="#F8FAFC"/>
+  <text x="360" y="58" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">오답 원인 4가지 분류</text>
+  <text x="360" y="96" font-size="26" font-weight="900" text-anchor="middle" fill="#0E1B3D">원인별 대응법</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#64748B">"왜 틀렸는지"를 알아야 같은 실수를 안 합니다</text>
+
+  <!-- ① 개념 부족 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="280" fill="#FFFFFF" stroke="#FB923C" stroke-width="3" rx="18"/>
+    <rect width="10" height="280" fill="#FB923C" rx="5"/>
+    <circle cx="110" cy="100" r="55" fill="#FFEDD5"/>
+    <text x="110" y="116" font-size="56" text-anchor="middle">📚</text>
+    <text x="200" y="60" font-size="28" font-weight="900" fill="#0E1B3D">① 개념 부족</text>
+    <text x="200" y="96" font-size="20" fill="#9A3412" font-weight="700">"공식·정의를 헷갈렸어요"</text>
+    <text x="40" y="180" font-size="18" fill="#475569">▸ 해당 단원 교과서·개념서 다시 정독</text>
+    <text x="40" y="212" font-size="18" fill="#475569">▸ '왜 그런지' 자기 말로 노트 정리</text>
+    <text x="40" y="244" font-size="18" fill="#475569">▸ 같은 단원 기본 유형 3~5문제 재풀이</text>
+    <text x="40" y="270" font-size="16" fill="#9A3412" font-style="italic">💡 정답이 아니라 '개념 설명'을 요청해 보세요</text>
+  </g>
+
+  <!-- ② 계산 실수 -->
+  <g transform="translate(40, 500)">
+    <rect width="640" height="280" fill="#FFFFFF" stroke="#EC4899" stroke-width="3" rx="18"/>
+    <rect width="10" height="280" fill="#EC4899" rx="5"/>
+    <circle cx="110" cy="100" r="55" fill="#FCE7F3"/>
+    <text x="110" y="116" font-size="56" text-anchor="middle">🧮</text>
+    <text x="200" y="60" font-size="28" font-weight="900" fill="#0E1B3D">② 계산 실수</text>
+    <text x="200" y="96" font-size="20" fill="#9D174D" font-weight="700">"부호·이항·약분에서 틀렸어요"</text>
+    <text x="40" y="180" font-size="18" fill="#475569">▸ 풀이 한 줄도 생략하지 않고 적기</text>
+    <text x="40" y="212" font-size="18" fill="#475569">▸ 끝나면 반드시 '검토 5분'</text>
+    <text x="40" y="244" font-size="18" fill="#475569">▸ 매일 5분 연산 훈련 누적</text>
+    <text x="40" y="270" font-size="16" fill="#9D174D" font-style="italic">💡 "실수도 실력" — 가볍게 넘기지 마세요</text>
+  </g>
+
+  <!-- ③ 문제 이해 -->
+  <g transform="translate(40, 820)">
+    <rect width="640" height="280" fill="#FFFFFF" stroke="#0891B2" stroke-width="3" rx="18"/>
+    <rect width="10" height="280" fill="#0891B2" rx="5"/>
+    <circle cx="110" cy="100" r="55" fill="#CFFAFE"/>
+    <text x="110" y="116" font-size="56" text-anchor="middle">🤔</text>
+    <text x="200" y="60" font-size="28" font-weight="900" fill="#0E1B3D">③ 문제 이해</text>
+    <text x="200" y="96" font-size="20" fill="#155E75" font-weight="700">"조건을 잘못 읽었어요"</text>
+    <text x="40" y="180" font-size="18" fill="#475569">▸ 문제를 천천히 두 번 읽기</text>
+    <text x="40" y="212" font-size="18" fill="#475569">▸ 조건에 밑줄, 구하는 것에 동그라미</text>
+    <text x="40" y="244" font-size="18" fill="#475569">▸ 그림·표·식으로 시각화</text>
+    <text x="40" y="270" font-size="16" fill="#155E75" font-style="italic">💡 "이 문제가 묻는 게 뭐야?" 한 마디로 OK</text>
+  </g>
+
+  <!-- ④ 풀이 전략 -->
+  <g transform="translate(40, 1140)">
+    <rect width="640" height="280" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3" rx="18"/>
+    <rect width="10" height="280" fill="#7C3AED" rx="5"/>
+    <circle cx="110" cy="100" r="55" fill="#EDE9FE"/>
+    <text x="110" y="116" font-size="56" text-anchor="middle">🎯</text>
+    <text x="200" y="60" font-size="28" font-weight="900" fill="#0E1B3D">④ 풀이 전략</text>
+    <text x="200" y="96" font-size="20" fill="#5B21B6" font-weight="700">"접근 방법을 못 찾았어요"</text>
+    <text x="40" y="180" font-size="18" fill="#475569">▸ 1~2분 '계획 세우기' 먼저</text>
+    <text x="40" y="212" font-size="18" fill="#475569">▸ 유사 유형 예제 다시 풀이</text>
+    <text x="40" y="244" font-size="18" fill="#475569">▸ "다른 방법으로도 풀리나?" 점검</text>
+    <text x="40" y="270" font-size="16" fill="#5B21B6" font-style="italic">💡 답을 알려주지 말고 힌트만 한 줄</text>
+  </g>
+
+  <text x="360" y="1460" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

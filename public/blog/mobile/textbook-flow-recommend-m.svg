@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1640" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1640" fill="#FFFFFF"/>
+  <text x="360" y="60" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">우리 아이에게 맞는 교재</text>
+  <text x="360" y="100" font-size="28" font-weight="900" text-anchor="middle" fill="#0E1B3D">유형별 추천 플로우</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#475569">단계별 정복이 핵심 — 절대 건너뛰지 마세요</text>
+
+  <!-- 시작 박스 -->
+  <g transform="translate(140, 180)">
+    <rect width="440" height="80" rx="40" fill="#0E1B3D"/>
+    <text x="220" y="52" font-size="24" font-weight="900" text-anchor="middle" fill="#FFFFFF">우리 아이 현재 수준은?</text>
+  </g>
+
+  <!-- 화살표 -->
+  <text x="360" y="295" font-size="40" font-weight="900" text-anchor="middle" fill="#94A3B8">↓</text>
+
+  <!-- 기초 -->
+  <g transform="translate(40, 310)">
+    <rect width="640" height="380" rx="20" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3"/>
+    <rect width="640" height="80" rx="20" fill="#FEF3C7"/>
+    <text x="40" y="36" font-size="24" font-weight="900" fill="#92400E">🟡 기초 (60점 미만)</text>
+    <text x="40" y="64" font-size="16" fill="#7C2D12">개념이 무너진 상태 · 서술형·응용 약함</text>
+
+    <text x="40" y="124" font-size="20" font-weight="900" fill="#92400E">추천 순서</text>
+
+    <text x="40" y="170" font-size="19" font-weight="900" fill="#92400E">STEP 1.</text>
+    <text x="160" y="170" font-size="20" font-weight="700" fill="#0E1B3D">개념원리 기본편</text>
+    <text x="40" y="196" font-size="16" fill="#64748B">개념을 처음부터 차근차근 다지기</text>
+
+    <text x="40" y="240" font-size="19" font-weight="900" fill="#92400E">STEP 2.</text>
+    <text x="160" y="240" font-size="20" font-weight="700" fill="#0E1B3D">쎈 A단계</text>
+    <text x="40" y="266" font-size="16" fill="#64748B">기본 유형 반복으로 자신감</text>
+
+    <text x="40" y="310" font-size="19" font-weight="900" fill="#92400E">STEP 3.</text>
+    <text x="160" y="310" font-size="20" font-weight="700" fill="#0E1B3D">개념원리 RPM</text>
+    <text x="40" y="336" font-size="16" fill="#64748B">개념·기본 유형 완성</text>
+
+    <line x1="40" y1="350" x2="600" y2="350" stroke="#E2E8F0" stroke-width="2"/>
+    <text x="40" y="372" font-size="16" font-style="italic" fill="#92400E" font-weight="700">🎯 목표: 단원평가 80점 이상</text>
+  </g>
+
+  <!-- 중상위권 -->
+  <g transform="translate(40, 720)">
+    <rect width="640" height="380" rx="20" fill="#FFFFFF" stroke="#2563EB" stroke-width="3"/>
+    <rect width="640" height="80" rx="20" fill="#DBEAFE"/>
+    <text x="40" y="36" font-size="24" font-weight="900" fill="#1E40AF">🔵 중상위권 (60~85점)</text>
+    <text x="40" y="64" font-size="16" fill="#1E3A8A">개념은 알지만 응용이 약함 · 자주 실수</text>
+
+    <text x="40" y="124" font-size="20" font-weight="900" fill="#1E40AF">추천 순서</text>
+
+    <text x="40" y="170" font-size="19" font-weight="900" fill="#1E40AF">STEP 1.</text>
+    <text x="160" y="170" font-size="20" font-weight="700" fill="#0E1B3D">수학의 바이블</text>
+    <text x="40" y="196" font-size="16" fill="#64748B">개념 + 유형 균형 있게</text>
+
+    <text x="40" y="240" font-size="19" font-weight="900" fill="#1E40AF">STEP 2.</text>
+    <text x="160" y="240" font-size="20" font-weight="700" fill="#0E1B3D">쎈 B·C단계</text>
+    <text x="40" y="266" font-size="16" fill="#64748B">유형 다양성으로 응용력 확장</text>
+
+    <text x="40" y="310" font-size="19" font-weight="900" fill="#1E40AF">STEP 3.</text>
+    <text x="160" y="310" font-size="20" font-weight="700" fill="#0E1B3D">일품 필수편</text>
+    <text x="40" y="336" font-size="16" fill="#64748B">한 단계 위 심화로 도약</text>
+
+    <line x1="40" y1="350" x2="600" y2="350" stroke="#E2E8F0" stroke-width="2"/>
+    <text x="40" y="372" font-size="16" font-style="italic" fill="#1E40AF" font-weight="700">🎯 목표: 단원평가 90점 이상</text>
+  </g>
+
+  <!-- 상위권 -->
+  <g transform="translate(40, 1130)">
+    <rect width="640" height="380" rx="20" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="640" height="80" rx="20" fill="#EDE9FE"/>
+    <text x="40" y="36" font-size="24" font-weight="900" fill="#5B21B6">🟣 상위권 (85점 이상)</text>
+    <text x="40" y="64" font-size="16" fill="#581C87">기본 유형은 다 맞음 · 킬러·신유형에서 막힘</text>
+
+    <text x="40" y="124" font-size="20" font-weight="900" fill="#5B21B6">추천 순서</text>
+
+    <text x="40" y="170" font-size="19" font-weight="900" fill="#5B21B6">STEP 1.</text>
+    <text x="160" y="170" font-size="20" font-weight="700" fill="#0E1B3D">쎈 C + 일품 발전</text>
+    <text x="40" y="196" font-size="16" fill="#64748B">유형 + 심화 동시 훈련</text>
+
+    <text x="40" y="240" font-size="19" font-weight="900" fill="#5B21B6">STEP 2.</text>
+    <text x="160" y="240" font-size="20" font-weight="700" fill="#0E1B3D">일품 최상위</text>
+    <text x="40" y="266" font-size="16" fill="#64748B">특목고·경시 대비 본격</text>
+
+    <text x="40" y="310" font-size="19" font-weight="900" fill="#5B21B6">STEP 3.</text>
+    <text x="160" y="310" font-size="20" font-weight="700" fill="#0E1B3D">블랙라벨 (선별)</text>
+    <text x="40" y="336" font-size="16" fill="#64748B">완성도 검증·킬러 대비</text>
+
+    <line x1="40" y1="350" x2="600" y2="350" stroke="#E2E8F0" stroke-width="2"/>
+    <text x="40" y="372" font-size="16" font-style="italic" fill="#5B21B6" font-weight="700">🎯 목표: 만점·경시 입상</text>
+  </g>
+
+  <!-- 하단 경고 -->
+  <g transform="translate(40, 1540)">
+    <rect width="640" height="80" rx="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+    <text x="320" y="50" font-size="20" font-weight="900" text-anchor="middle" fill="#991B1B">⚠️ 단계를 건너뛰면 안 됩니다</text>
+  </g>
+
+  <text x="360" y="1632" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1480" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1480" fill="#F0F9FF"/>
+  <text x="360" y="60" font-size="34" font-weight="900" text-anchor="middle" fill="#0E1B3D">시험 없는 자유학년제</text>
+  <text x="360" y="100" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">실력 확인 5가지 방법</text>
+  <text x="360" y="138" font-size="20" text-anchor="middle" fill="#475569">시험 없이도 우리 아이 위치를 확인하는 법</text>
+
+  <!-- 5장 카드 세로 배치 -->
+  <!-- 1 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="220" rx="18" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="3"/>
+    <circle cx="100" cy="100" r="50" fill="#E0F2FE"/>
+    <text x="100" y="118" font-size="50" text-anchor="middle">📝</text>
+    <text x="180" y="70" font-size="22" font-weight="900" fill="#0369A1">방법 ①</text>
+    <text x="180" y="105" font-size="28" font-weight="900" fill="#0E1B3D">학교 단원평가·수행평가</text>
+    <text x="180" y="142" font-size="20" fill="#334155">단원 끝날 때마다 치르는 학교 평가가</text>
+    <text x="180" y="170" font-size="20" fill="#334155">가장 정확한 지표</text>
+    <rect x="180" y="186" width="200" height="28" rx="14" fill="#E0F2FE"/>
+    <text x="280" y="206" font-size="18" text-anchor="middle" fill="#0369A1" font-weight="700">난이도 ★★☆☆☆</text>
+  </g>
+
+  <!-- 2 -->
+  <g transform="translate(40, 420)">
+    <rect width="640" height="220" rx="18" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <circle cx="100" cy="100" r="50" fill="#EDE9FE"/>
+    <text x="100" y="118" font-size="50" text-anchor="middle">🎯</text>
+    <text x="180" y="70" font-size="22" font-weight="900" fill="#5B21B6">방법 ②</text>
+    <text x="180" y="105" font-size="28" font-weight="900" fill="#0E1B3D">학원 정기 진단평가</text>
+    <text x="180" y="142" font-size="20" fill="#334155">월 1회·분기 1회 같은 학년 전체와</text>
+    <text x="180" y="170" font-size="20" fill="#334155">비교 가능한 표준화 평가</text>
+    <rect x="180" y="186" width="200" height="28" rx="14" fill="#EDE9FE"/>
+    <text x="280" y="206" font-size="18" text-anchor="middle" fill="#5B21B6" font-weight="700">난이도 ★★★☆☆</text>
+  </g>
+
+  <!-- 3 -->
+  <g transform="translate(40, 660)">
+    <rect width="640" height="220" rx="18" fill="#FFFFFF" stroke="#059669" stroke-width="3"/>
+    <circle cx="100" cy="100" r="50" fill="#D1FAE5"/>
+    <text x="100" y="118" font-size="50" text-anchor="middle">🏆</text>
+    <text x="180" y="70" font-size="22" font-weight="900" fill="#047857">방법 ③</text>
+    <text x="180" y="105" font-size="28" font-weight="900" fill="#0E1B3D">외부 모의고사</text>
+    <text x="180" y="142" font-size="20" fill="#334155">KMO·HME·KSA — 전국 백분위로</text>
+    <text x="180" y="170" font-size="20" fill="#334155">진짜 위치 확인 가능</text>
+    <rect x="180" y="186" width="200" height="28" rx="14" fill="#D1FAE5"/>
+    <text x="280" y="206" font-size="18" text-anchor="middle" fill="#047857" font-weight="700">난이도 ★★★★☆</text>
+  </g>
+
+  <!-- 4 -->
+  <g transform="translate(40, 900)">
+    <rect width="640" height="220" rx="18" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3"/>
+    <circle cx="100" cy="100" r="50" fill="#FEF3C7"/>
+    <text x="100" y="118" font-size="50" text-anchor="middle">🔍</text>
+    <text x="180" y="70" font-size="22" font-weight="900" fill="#B45309">방법 ④</text>
+    <text x="180" y="105" font-size="28" font-weight="900" fill="#0E1B3D">오답·풀이과정 분석</text>
+    <text x="180" y="142" font-size="20" fill="#334155">점수보다 '왜 틀렸나' — 개념·실수·</text>
+    <text x="180" y="170" font-size="20" fill="#334155">전략 중 어디서 막히는지 분류</text>
+    <rect x="180" y="186" width="200" height="28" rx="14" fill="#FEF3C7"/>
+    <text x="280" y="206" font-size="18" text-anchor="middle" fill="#B45309" font-weight="700">난이도 ★★★★★</text>
+  </g>
+
+  <!-- 5 -->
+  <g transform="translate(40, 1140)">
+    <rect width="640" height="220" rx="18" fill="#FFFFFF" stroke="#EC4899" stroke-width="3"/>
+    <circle cx="100" cy="100" r="50" fill="#FCE7F3"/>
+    <text x="100" y="118" font-size="50" text-anchor="middle">⏱️</text>
+    <text x="180" y="70" font-size="22" font-weight="900" fill="#9D174D">방법 ⑤</text>
+    <text x="180" y="105" font-size="28" font-weight="900" fill="#0E1B3D">학습 태도·시간 관찰</text>
+    <text x="180" y="142" font-size="20" fill="#334155">매주 공부 시간·집중도·</text>
+    <text x="180" y="170" font-size="20" fill="#334155">자기관리 기록</text>
+    <rect x="180" y="186" width="200" height="28" rx="14" fill="#FCE7F3"/>
+    <text x="280" y="206" font-size="18" text-anchor="middle" fill="#9D174D" font-weight="700">난이도 ★★☆☆☆</text>
+  </g>
+
+  <!-- 하단 메시지 -->
+  <g transform="translate(40, 1390)">
+    <rect width="640" height="70" rx="14" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2"/>
+    <text x="320" y="44" font-size="22" font-weight="900" text-anchor="middle" fill="#92400E">💡 5가지를 함께 봐야 입체적 진단</text>
+  </g>
+
+  <text x="360" y="1474" font-size="16" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" font-family="'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<defs><radialGradient id="g" cx="20%" cy="0%" r="80%"><stop offset="0" stop-color="#24407a"/><stop offset="1" stop-color="#0f1f3d"/></radialGradient>
+<pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse"><path d="M56 0H0V56" fill="none" stroke="rgba(255,255,255,0.05)"/></pattern></defs>
+<rect width="1200" height="630" fill="url(#g)"/><rect width="1200" height="630" fill="url(#grid)"/>
+<circle cx="980" cy="330" r="260" fill="none" stroke="#c6a969" stroke-opacity="0.22"/><circle cx="980" cy="330" r="360" fill="none" stroke="#c6a969" stroke-opacity="0.10"/>
+<rect x="80" y="96" width="6" height="52" fill="#c6a969"/>
+<text x="104" y="134" font-size="24" font-weight="700" fill="#c6a969" letter-spacing="4">수업 체크 · 10월 1일 시행</text>
+<text x="80" y="290" font-size="72" font-weight="900" fill="#ffffff">점수는 결과입니다.</text>
+<text x="80" y="380" font-size="72" font-weight="900" fill="#c6a969">수업 3시간이 보입니다.</text>
+<text x="80" y="460" font-size="28" fill="#b7c3da">입실부터 마무리까지 그날 수업이 학부모 페이지로</text>
+<text x="80" y="560" font-size="22" font-weight="700" fill="#ffffff" opacity="0.85">파란수학학원 <tspan fill="#c6a969">몰입관</tspan> · 관리형 몰입수업</text>
+</svg>

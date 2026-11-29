@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" font-family="'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<defs><radialGradient id="g" cx="20%" cy="0%" r="80%"><stop offset="0" stop-color="#24407a"/><stop offset="1" stop-color="#0f1f3d"/></radialGradient>
+<pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse"><path d="M56 0H0V56" fill="none" stroke="rgba(255,255,255,0.05)"/></pattern></defs>
+<rect width="1200" height="630" fill="url(#g)"/><rect width="1200" height="630" fill="url(#grid)"/>
+<g transform="translate(820 120)">
+  <rect x="0" y="0" width="300" height="380" rx="12" fill="#f8fafc" stroke="#c6a969" stroke-width="3"/>
+  <rect x="24" y="28" width="120" height="14" rx="4" fill="#24407a"/>
+  <g font-size="22" font-weight="800" fill="#1e3a8a">
+    <text x="30" y="92">10/19</text><text x="150" y="92">6 / 10</text>
+    <text x="30" y="142">10/21</text><text x="150" y="142">5 / 8</text>
+    <text x="30" y="192">10/23</text><text x="150" y="192">6 / 6</text>
+  </g>
+  <path d="M24 110H276M24 160H276M24 210H276" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="24" y="250" width="252" height="90" rx="10" fill="#fff7ed" stroke="#f59e0b" stroke-width="2"/>
+  <text x="40" y="288" font-size="20" font-weight="700" fill="#b45309">밀림 누적</text>
+  <text x="200" y="316" font-size="44" font-weight="900" fill="#dc2626" text-anchor="middle">9</text>
+  <text x="40" y="320" font-size="15" fill="#b45309">20개 → 보충 30분</text>
+</g>
+<rect x="80" y="96" width="6" height="52" fill="#c6a969"/>
+<text x="104" y="134" font-size="24" font-weight="700" fill="#c6a969" letter-spacing="4">오답노트 기준 · 10월 19일 시행</text>
+<text x="80" y="290" font-size="70" font-weight="900" fill="#ffffff">오답노트는</text>
+<text x="80" y="380" font-size="70" font-weight="900" fill="#c6a969">밀리지 않습니다</text>
+<text x="80" y="460" font-size="28" fill="#b7c3da">미작성 +5분 · 안 푼 개수 누적 20개 → 보충 30분</text>
+<text x="80" y="560" font-size="22" font-weight="700" fill="#ffffff" opacity="0.85">파란수학학원 <tspan fill="#c6a969">몰입관</tspan> · 관리형 몰입수업</text>
+</svg>

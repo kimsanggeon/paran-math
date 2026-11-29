@@ -48,32 +48,64 @@ window.storage = {
   },
   
   async set(key, value) {
+    // ⚡ 항상 로컬에 먼저 백업 — 서버 쓰기가 지연/실패해도 데이터 보존
+    try { localStorage.setItem(key, value); } catch (le) { /* 용량 초과 무시 */ }
+    // 🆕 학습 보고서가 저장되면 앱의 보고서 캐시를 무효화하라고 알린다.
+    //    보고서를 쓰는 곳이 16군데라 각각 고치는 대신 이 한 지점에서 신호를 보낸다.
+    try {
+      const m = /^(?:paran:)?report:(.+)$/.exec(key);
+      if (m) window.dispatchEvent(new CustomEvent('paran:reportSaved', { detail: m[1] }));
+    } catch (e) {}
     try {
       const docId = keyToDocId(key);
       const docRef = doc(db, 'storage', docId);
-      await setDoc(docRef, { 
-        key, 
-        value, 
-        updatedAt: new Date().toISOString() 
-      });
-      
-      // localStorage에도 백업
-      try {
-        localStorage.setItem(key, value);
-      } catch (le) {
-        // localStorage 용량 초과 무시
+      // 🆕 면제권 글로벌 신청함 보호 — 이 문서는 학생·선생님·원장 기기 6곳 이상이 '목록 통째로' 읽고 쓴다.
+      //    서버 읽기가 잠깐 실패한 기기는 자기 로컬의 낡은 목록을 읽고 그대로 서버에 써서,
+      //    원장이 승인·거절한 건이 '대기'로 되돌아갔다 (9/15~9/19 반복 확인).
+      //    쓰는 곳마다 고치는 대신 여기 한 곳에서 서버 최신본과 id별로 병합한다:
+      //      · 처리된 상태(승인/거절/취소)는 대기(pending)에 지지 않는다
+      //      · 둘 다 처리됐으면 나중에 처리된(resolvedAt) 쪽
+      //      · 어느 한쪽에만 있는 신청은 보존
+      if (key === 'paran:ticket-requests') {
+        try {
+          const incoming = JSON.parse(value);
+          const snap = await getDoc(docRef);
+          const server = snap.exists() ? JSON.parse(snap.data().value) : [];
+          if (Array.isArray(incoming) && Array.isArray(server)) {
+            const done = (s) => s === 'approved' || s === 'denied' || s === 'cancelled';
+            const byId = new Map(server.filter(r => r && r.id).map(r => [r.id, r]));
+            incoming.forEach(r => {
+              if (!r || !r.id) return;
+              const cur = byId.get(r.id);
+              if (!cur) { byId.set(r.id, r); return; }
+              if (done(cur.status) && !done(r.status)) return;                       // 서버가 처리됨 → 유지
+              if (done(cur.status) && done(r.status) && String(cur.resolvedAt || '') > String(r.resolvedAt || '')) return;
+              byId.set(r.id, { ...cur, ...r });
+            });
+            value = JSON.stringify([...byId.values()]);
+            try { localStorage.setItem(key, value); } catch (le) {}
+          }
+        } catch (e) { /* 병합 실패 시 원래 값으로 진행 */ }
       }
-      
+      // ⚡ 타임아웃 — Firestore는 할당량 초과(RESOURCE_EXHAUSTED)나 오프라인 시
+      //    쓰기를 무한 재시도하며 promise를 영원히 보류한다. 그러면 저장 버튼이
+      //    "저장 중..."에서 멈춘다. 12초 내 서버 확인이 없으면 대기를 끊고 진행하되,
+      //    쓰기 자체는 SDK 큐에 남아 연결/할당량 회복 시 자동 반영된다.
+      const ack = setDoc(docRef, { key, value, updatedAt: new Date().toISOString() });
+      let timer;
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('__TIMEOUT__'), 7000); });
+      const result = await Promise.race([ack.then(() => '__OK__'), timeout]);
+      clearTimeout(timer);
+      if (result === '__TIMEOUT__') {
+        console.warn('⏳ Firestore 쓰기 확인 지연 (할당량 초과/오프라인 가능) — 로컬 저장 후 진행:', key);
+        window.__paranWriteDeferred = (window.__paranWriteDeferred || 0) + 1;
+        ack.catch(() => {}); // 미처리 rejection 방지
+        return { key, value, deferred: true };
+      }
       return { key, value };
     } catch (e) {
       console.error('Firestore set error:', e);
-      // 오프라인 fallback: localStorage
-      try {
-        localStorage.setItem(key, value);
-        return { key, value };
-      } catch (le) {
-        return null;
-      }
+      return { key, value, localOnly: true }; // 로컬 백업은 위에서 완료
     }
   },
   
@@ -202,22 +234,52 @@ function PWAInstallBanner() {
       return () => window.removeEventListener('pwa-installable', onInstallable);
     }
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.ready.then(reg => {
-        // 즉시 업데이트 체크 (백그라운드)
-        reg.update().catch(() => {});
-        reg.addEventListener('updatefound', () => {
-          const nw = reg.installing;
-          nw?.addEventListener('statechange', () => {
-            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-              // ★ 자동 새로고침 제거 — SKIP_WAITING만 보내고 다음 방문 시 자연스럽게 적용
-              nw.postMessage({ type: 'SKIP_WAITING' });
-              setUpdateReady(true);
-            }
-          });
+  }, []);
+
+  // 🔄 새 버전 자동 적용 — 홈 화면에 설치한 앱(PWA)도 포함
+  //   예전엔 설치형 앱은 위 effect가 초반에 return 해서 업데이트 확인 코드가 아예 돌지 않았고,
+  //   새 서비스워커를 받아도 화면을 새로고침하지 않아 학생 기기 다수가 몇 주째 옛 번들을 실행했다.
+  //   (옛 번들 = 서버 데이터를 옛 규칙으로 덮어쓰는 '유령 되돌림' 문제의 근본 원인)
+  //   · 앱을 다시 볼 때(visible)·1시간마다 업데이트 확인
+  //   · 새 서비스워커가 제어권을 잡으면: 화면이 숨겨진 상태면 즉시, 보고 있는 중이면 다음에 앱을 다시 볼 때 새로고침
+  //   · 최초 설치(이전 controller 없음)는 새로고침하지 않음 — 새로고침 루프 방지
+  React.useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    let hadController = !!navigator.serviceWorker.controller;
+    let reloadPending = false, reloading = false;
+    const doReload = () => { if (reloading) return; reloading = true; window.location.reload(); };
+    const onController = () => {
+      if (!hadController) { hadController = true; return; } // 최초 설치
+      reloadPending = true;
+      if (document.visibilityState === 'hidden') doReload(); else setUpdateReady(true);
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onController);
+    const onVisibility = () => {
+      if (reloadPending) { doReload(); return; }
+      if (document.visibilityState === 'visible') {
+        navigator.serviceWorker.getRegistration().then(reg => reg && reg.update().catch(() => {})).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    let timer = null;
+    navigator.serviceWorker.ready.then(reg => {
+      reg.update().catch(() => {});
+      timer = setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        nw?.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            nw.postMessage({ type: 'SKIP_WAITING' });
+            setUpdateReady(true);
+          }
         });
       });
-    }
+    }).catch(() => {});
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', onController);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (timer) clearInterval(timer);
+    };
   }, []);
 
   const handleInstall = async () => {

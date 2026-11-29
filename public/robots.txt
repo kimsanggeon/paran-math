@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /clear-cache.html
+
+# 학원 관리 시스템 + 학부모 대상 교육 블로그
+# 블로그 글은 사이트맵을 통해 안내합니다.
+
+Sitemap: https://paran-math.vercel.app/sitemap.xml

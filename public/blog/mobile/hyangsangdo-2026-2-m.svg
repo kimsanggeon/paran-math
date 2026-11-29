@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1000" viewBox="0 0 720 1000" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <defs>
+    <linearGradient id="mbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/><stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="mBarUs" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="1000" fill="url(#mbg)"/>
+
+  <!-- 제목 -->
+  <text x="44" y="62" font-size="23" font-weight="700" fill="#93C5FD">316명 실측 · 1학기 기말 → 2학기 중간</text>
+  <text x="44" y="126" font-size="46" font-weight="900" fill="#FFFFFF">한 학기 만에</text>
+  <text x="44" y="182" font-size="46" font-weight="900" fill="#FFFFFF">무슨 일이 있었나</text>
+  <text x="44" y="240" font-size="31" font-weight="800" fill="#FBBF24">몰입관 학생 75%의</text>
+  <text x="44" y="282" font-size="31" font-weight="800" fill="#FBBF24">순위가 올랐습니다</text>
+  <rect x="44" y="306" width="112" height="5" rx="2.5" fill="#FBBF24"/>
+
+  <!-- 핵심 수치 카드 3장 (세로 적층) -->
+  <g>
+    <rect x="44" y="340" width="632" height="108" rx="16" fill="#FFFFFF" fill-opacity="0.07" stroke="#FBBF24" stroke-width="2"/>
+    <text x="76" y="396" font-size="46" font-weight="900" fill="#FBBF24">75%</text>
+    <text x="228" y="386" font-size="25" font-weight="700" fill="#E2E8F0">성적이 오른 학생</text>
+    <text x="228" y="420" font-size="21" fill="#94A3B8">전체 평균 51.6% · 28명 중 21명</text>
+
+    <rect x="44" y="466" width="632" height="108" rx="16" fill="#FFFFFF" fill-opacity="0.07" stroke="#60A5FA" stroke-width="2"/>
+    <text x="76" y="522" font-size="46" font-weight="900" fill="#60A5FA">+17.2</text>
+    <text x="258" y="512" font-size="25" font-weight="700" fill="#E2E8F0">평균 점수 상승</text>
+    <text x="258" y="546" font-size="21" fill="#94A3B8">그 외 팀 +1.6점 · 향상도 1위</text>
+
+    <rect x="44" y="592" width="632" height="108" rx="16" fill="#FFFFFF" fill-opacity="0.07" stroke="#34D399" stroke-width="2"/>
+    <text x="76" y="648" font-size="46" font-weight="900" fill="#34D399">+13.8</text>
+    <text x="258" y="638" font-size="25" font-weight="700" fill="#E2E8F0">논서술형 상승</text>
+    <text x="258" y="672" font-size="21" fill="#94A3B8">타 3개 팀은 오히려 하락</text>
+  </g>
+
+  <!-- 순위 상승폭 비교 (2개 막대로 단순화) -->
+  <text x="44" y="746" font-size="23" font-weight="700" fill="#CBD5E1">순위 상승폭 (백분위)</text>
+  <line x1="44" y1="872" x2="676" y2="872" stroke="#475569" stroke-width="2"/>
+
+  <rect x="118" y="772" width="160" height="100" rx="8" fill="url(#mBarUs)"/>
+  <text x="198" y="757" font-size="36" font-weight="900" fill="#FBBF24" text-anchor="middle">+18.5</text>
+  <text x="198" y="906" font-size="24" font-weight="800" fill="#FBBF24" text-anchor="middle">몰입관</text>
+
+  <rect x="442" y="872" width="160" height="9" rx="4" fill="#7F1D1D"/>
+  <text x="522" y="908" font-size="30" font-weight="800" fill="#F87171" text-anchor="middle">−0.8</text>
+  <text x="522" y="938" font-size="22" fill="#94A3B8" text-anchor="middle">다른 4개 팀</text>
+
+  <!-- 하단 바 -->
+  <rect x="0" y="952" width="720" height="48" fill="#000000" fill-opacity="0.25"/>
+  <text x="360" y="982" font-size="21" font-weight="700" fill="#CBD5E1" text-anchor="middle">파란수학학원 몰입관 · 실제 성적 데이터</text>
+</svg>

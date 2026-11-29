@@ -3,3 +3,12 @@ dist/
 .vercel
 .env*.local
 .claude/
+
+# 🔐 비밀번호·데이터 백업 (평문 포함) — 절대 커밋 금지
+backup-*.json
+새-학부모-비밀번호-*.json
+
+# Firebase 에뮬레이터 로그 · 서비스 계정 키 (절대 커밋·배포 금지)
+*-debug.log
+*service-account*.json
+*adminsdk*.json

@@ -1,0 +1,9 @@
+# 수업체크는 별도 Vercel 프로젝트로 배포되므로 몰입관 웹앱 배포에는 포함하지 않는다
+paran-check
+# 로컬 백업 파일 (수 MB)
+backup-*.json
+
+*-debug.log
+*service-account*.json
+*adminsdk*.json
+tests

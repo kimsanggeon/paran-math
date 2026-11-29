@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1740" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1740" fill="#FFFFFF"/>
+  <text x="360" y="60" font-size="30" font-weight="900" text-anchor="middle" fill="#0E1B3D">외고·국제고를 노린다면</text>
+  <text x="360" y="100" font-size="28" font-weight="900" text-anchor="middle" fill="#1E40AF">중1~중3 영어 로드맵</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#475569">'중2부터'가 아니라 — 승부는 중1에서 갈립니다</text>
+
+  <!-- 세로 타임라인 -->
+  <line x1="120" y1="200" x2="120" y2="1620" stroke="#CBD5E1" stroke-width="5"/>
+
+  <!-- 중1 -->
+  <g transform="translate(40, 180)">
+    <circle cx="80" cy="40" r="22" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="160" y="0" width="520" height="240" rx="16" fill="#E0F2FE" stroke="#0EA5E9" stroke-width="3"/>
+    <text x="180" y="40" font-size="26" font-weight="900" fill="#0369A1">중1 (자유학년제)</text>
+    <text x="180" y="68" font-size="17" fill="#475569">시험 없음 · 시간 여유 ⭐ 결정적 시기</text>
+    <text x="180" y="106" font-size="22" font-weight="900" fill="#0E1B3D">⭐ 기초 다지기</text>
+    <text x="180" y="138" font-size="19" fill="#1E293B">• 영문법 기본 1회독</text>
+    <text x="180" y="168" font-size="19" fill="#1E293B">• 어휘 누적 3,000개</text>
+    <text x="180" y="198" font-size="19" fill="#1E293B">• 영어 원서 월 1~2권</text>
+    <text x="180" y="228" font-size="19" fill="#1E293B">• 듣기·쉐도잉 매일 20분</text>
+  </g>
+
+  <!-- 중2 1학기 -->
+  <g transform="translate(40, 450)">
+    <circle cx="80" cy="40" r="22" fill="#2563EB" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="160" y="0" width="520" height="240" rx="16" fill="#DBEAFE" stroke="#2563EB" stroke-width="3"/>
+    <text x="180" y="40" font-size="26" font-weight="900" fill="#1E40AF">중2 1학기</text>
+    <text x="180" y="68" font-size="17" fill="#DC2626" font-weight="700">★ 내신 반영 시작!</text>
+    <text x="180" y="106" font-size="22" font-weight="900" fill="#0E1B3D">🎯 90점대 안정화</text>
+    <text x="180" y="138" font-size="19" fill="#1E293B">• 교과서 본문 완전 암기</text>
+    <text x="180" y="168" font-size="19" fill="#1E293B">• 변형 문제 반복</text>
+    <text x="180" y="198" font-size="19" fill="#1E293B">• 수행평가 만점 사수</text>
+    <text x="180" y="228" font-size="19" fill="#1E293B">• 1등급 기준 감 잡기</text>
+  </g>
+
+  <!-- 중2 2학기 -->
+  <g transform="translate(40, 720)">
+    <circle cx="80" cy="40" r="22" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="160" y="0" width="520" height="240" rx="16" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="3"/>
+    <text x="180" y="40" font-size="26" font-weight="900" fill="#1E40AF">중2 2학기</text>
+    <text x="180" y="68" font-size="17" fill="#475569">내신 반영 (160점 中 약 40점)</text>
+    <text x="180" y="106" font-size="22" font-weight="900" fill="#0E1B3D">🎯 1등급 굳히기</text>
+    <text x="180" y="138" font-size="19" fill="#1E293B">• 외부지문 독해 훈련</text>
+    <text x="180" y="168" font-size="19" fill="#1E293B">• 서술형·영작 강화</text>
+    <text x="180" y="198" font-size="19" fill="#1E293B">• 어휘 5,000개 누적</text>
+    <text x="180" y="228" font-size="19" fill="#1E293B">• 자소서 소재 누적 시작</text>
+  </g>
+
+  <!-- 중3 1학기 -->
+  <g transform="translate(40, 990)">
+    <circle cx="80" cy="40" r="22" fill="#7C3AED" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="160" y="0" width="520" height="240" rx="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+    <text x="180" y="40" font-size="26" font-weight="900" fill="#5B21B6">중3 1학기</text>
+    <text x="180" y="68" font-size="17" fill="#DC2626" font-weight="700">★ 마지막 반영!</text>
+    <text x="180" y="106" font-size="22" font-weight="900" fill="#0E1B3D">🎯 만점 사수</text>
+    <text x="180" y="138" font-size="19" fill="#1E293B">• 한 문제도 놓치지 않기</text>
+    <text x="180" y="168" font-size="19" fill="#1E293B">• 모의면접 시작</text>
+    <text x="180" y="198" font-size="19" fill="#1E293B">• 자소서 초안 작성</text>
+    <text x="180" y="228" font-size="19" fill="#1E293B">• 학교별 정보 수집</text>
+  </g>
+
+  <!-- 중3 2학기 -->
+  <g transform="translate(40, 1260)">
+    <circle cx="80" cy="40" r="22" fill="#DC2626" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="160" y="0" width="520" height="240" rx="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+    <text x="180" y="40" font-size="26" font-weight="900" fill="#991B1B">중3 2학기</text>
+    <text x="180" y="68" font-size="17" fill="#475569">원서 접수·면접 실전</text>
+    <text x="180" y="106" font-size="22" font-weight="900" fill="#0E1B3D">🏁 실전</text>
+    <text x="180" y="138" font-size="19" fill="#1E293B">• 원서 접수 (10~11월)</text>
+    <text x="180" y="168" font-size="19" fill="#1E293B">• 1단계 발표</text>
+    <text x="180" y="198" font-size="19" fill="#1E293B">• 자소서 최종본 제출</text>
+    <text x="180" y="228" font-size="19" fill="#1E293B">• 면접 (11~12월)</text>
+  </g>
+
+  <!-- 하단 핵심 메시지 -->
+  <g transform="translate(40, 1560)">
+    <rect width="640" height="160" rx="16" fill="#FEF3C7" stroke="#F59E0B" stroke-width="3"/>
+    <text x="40" y="50" font-size="22" font-weight="900" fill="#92400E">⚡ 중2 1학기 첫 시험이</text>
+    <text x="40" y="82" font-size="22" font-weight="900" fill="#92400E">사실상 운명을 가릅니다</text>
+    <text x="40" y="118" font-size="17" fill="#7C2D12">중1에 기초를 다지지 않으면,</text>
+    <text x="40" y="146" font-size="17" fill="#7C2D12">중2부터 따라잡기 매우 어려움</text>
+  </g>
+
+  <text x="360" y="1734" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>

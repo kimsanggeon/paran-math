@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0E1B3D"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="#F8FAFC"/>
+  <text x="640" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#0E1B3D">서울대 의대 6관왕 이주안이 말한</text>
+  <text x="640" y="94" font-size="32" font-weight="900" text-anchor="middle" fill="#1E40AF">중학생 수학 공부의 4가지 원칙</text>
+  <text x="640" y="128" font-size="14" text-anchor="middle" fill="#475569">한국경제·서울신문·다음뉴스 2026.4.2 인터뷰 검증 출처</text>
+
+  <!-- ① 개념 이해 -->
+  <g transform="translate(60, 170)">
+    <rect width="280" height="240" rx="18" fill="#FFFFFF" stroke="#2563EB" stroke-width="3"/>
+    <rect width="280" height="60" rx="18" fill="#EFF6FF"/>
+    <text x="140" y="40" font-size="22" font-weight="900" text-anchor="middle" fill="#1E40AF">① 개념 이해</text>
+    <circle cx="50" cy="110" r="32" fill="#DBEAFE"/>
+    <text x="50" y="123" font-size="34" text-anchor="middle">📖</text>
+    <text x="100" y="100" font-size="15" font-weight="900" fill="#0E1B3D">모든 수학의 시작</text>
+    <text x="100" y="125" font-size="13" fill="#475569">문제 풀이만 있는</text>
+    <text x="100" y="143" font-size="13" fill="#475569">교재 → 설명 충실한 교재</text>
+    <rect x="20" y="170" width="240" height="56" rx="10" fill="#F0F9FF"/>
+    <text x="35" y="190" font-size="11" fill="#1E40AF" font-weight="900">💬 베리타스알파(idxno=6188)</text>
+    <text x="35" y="208" font-size="11" fill="#334155">"어떤 고교에 가든 공부법은</text>
+    <text x="35" y="222" font-size="11" fill="#334155">개념 이해가 기본이다"</text>
+  </g>
+
+  <!-- ② 고1까지 선행 -->
+  <g transform="translate(360, 170)">
+    <rect width="280" height="240" rx="18" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3"/>
+    <rect width="280" height="60" rx="18" fill="#F3E8FF"/>
+    <text x="140" y="40" font-size="22" font-weight="900" text-anchor="middle" fill="#5B21B6">② 고1까지 선행</text>
+    <circle cx="50" cy="110" r="32" fill="#EDE9FE"/>
+    <text x="50" y="123" font-size="34" text-anchor="middle">⏩</text>
+    <text x="100" y="100" font-size="15" font-weight="900" fill="#0E1B3D">최소 고1 수학까지</text>
+    <text x="100" y="125" font-size="13" fill="#475569">중학교 때 끝내야</text>
+    <text x="100" y="143" font-size="13" fill="#475569">고교 내신에 유리</text>
+    <rect x="20" y="170" width="240" height="56" rx="10" fill="#FAF5FF"/>
+    <text x="35" y="190" font-size="11" fill="#5B21B6" font-weight="900">💬 이주안 (서울대 의대)</text>
+    <text x="35" y="208" font-size="11" fill="#334155">"중학교 때 최소한 고1 수학</text>
+    <text x="35" y="222" font-size="11" fill="#334155">까지는 끝내고 가는 것"</text>
+  </g>
+
+  <!-- ③ 심화 건드려보기 -->
+  <g transform="translate(660, 170)">
+    <rect width="280" height="240" rx="18" fill="#FFFFFF" stroke="#EC4899" stroke-width="3"/>
+    <rect width="280" height="60" rx="18" fill="#FCE7F3"/>
+    <text x="140" y="40" font-size="22" font-weight="900" text-anchor="middle" fill="#9D174D">③ 심화 건드려보기</text>
+    <circle cx="50" cy="110" r="32" fill="#FBCFE8"/>
+    <text x="50" y="123" font-size="34" text-anchor="middle">🎯</text>
+    <text x="100" y="100" font-size="15" font-weight="900" fill="#0E1B3D">완벽히 못 풀어도</text>
+    <text x="100" y="125" font-size="13" fill="#475569">한 번쯤 '건드려'</text>
+    <text x="100" y="143" font-size="13" fill="#475569">수준을 경험하는 게 핵심</text>
+    <rect x="20" y="170" width="240" height="56" rx="10" fill="#FDF2F8"/>
+    <text x="35" y="190" font-size="11" fill="#9D174D" font-weight="900">💬 이주안 학생 인터뷰</text>
+    <text x="35" y="208" font-size="11" fill="#334155">"심화도 완벽히 못 풀더라도</text>
+    <text x="35" y="222" font-size="11" fill="#334155">한 번쯤 건드려 보며 경험"</text>
+  </g>
+
+  <!-- ④ 깊이가 진도보다 중요 -->
+  <g transform="translate(960, 170)">
+    <rect width="260" height="240" rx="18" fill="#FFFFFF" stroke="#059669" stroke-width="3"/>
+    <rect width="260" height="60" rx="18" fill="#D1FAE5"/>
+    <text x="130" y="40" font-size="20" font-weight="900" text-anchor="middle" fill="#047857">④ 깊이 &gt; 진도</text>
+    <circle cx="45" cy="110" r="32" fill="#A7F3D0"/>
+    <text x="45" y="123" font-size="34" text-anchor="middle">🔬</text>
+    <text x="90" y="100" font-size="15" font-weight="900" fill="#0E1B3D">한 문제를 깊이</text>
+    <text x="90" y="125" font-size="13" fill="#475569">"얼마나 꼼꼼히"가</text>
+    <text x="90" y="143" font-size="13" fill="#475569">진도보다 압도적으로 중요</text>
+    <rect x="20" y="170" width="220" height="56" rx="10" fill="#F0FDF4"/>
+    <text x="35" y="190" font-size="11" fill="#047857" font-weight="900">💬 의대생 칼럼 (Orbi)</text>
+    <text x="35" y="208" font-size="11" fill="#334155">"선행을 어디까지가 아니라</text>
+    <text x="35" y="222" font-size="11" fill="#334155">얼마나 꼼꼼히 했느냐"</text>
+  </g>
+
+  <!-- 하단 핵심 -->
+  <g transform="translate(80, 450)">
+    <rect width="1120" height="200" rx="16" fill="url(#hdrGrad)"/>
+    <text x="40" y="46" font-size="20" font-weight="900" fill="#FCD34D">📌 핵심 통찰 — 4개를 합치면</text>
+    <text x="40" y="86" font-size="18" fill="#FFFFFF">"개념을 깊이 이해하고(①), 진도는 고1까지 빼되(②), </text>
+    <text x="40" y="116" font-size="18" fill="#FFFFFF">심화는 일찍 경험해 보며(③), 결국 한 문제를 깊이 푸는 힘(④)이 길러져야 한다."</text>
+    <line x1="40" y1="138" x2="1080" y2="138" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
+    <text x="40" y="170" font-size="14" fill="#BFDBFE">이주안 (대치동 일반고, 내신 1.07): 서울대·연세대·고려대·가톨릭대·성균관대·중앙대 의대 동시 합격</text>
+  </g>
+
+  <text x="640" y="700" font-size="11" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관 · 학부모 교육 블로그</text>
+</svg>

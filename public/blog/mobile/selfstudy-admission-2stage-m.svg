@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1480" font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <rect width="720" height="1480" fill="#F8FAFC"/>
+  <text x="360" y="60" font-size="32" font-weight="900" text-anchor="middle" fill="#0E1B3D">외고·국제고 자기주도학습전형</text>
+  <text x="360" y="100" font-size="28" font-weight="900" text-anchor="middle" fill="#0E1B3D">2단계 한눈에 보기</text>
+  <text x="360" y="138" font-size="18" text-anchor="middle" fill="#475569">고양국제고 포함 전국 외고·국제고 공통 구조</text>
+
+  <!-- 1단계 박스 -->
+  <g transform="translate(40, 180)">
+    <rect width="640" height="560" rx="20" fill="#FFFFFF" stroke="#2563EB" stroke-width="4"/>
+    <rect width="640" height="80" rx="20" fill="#2563EB"/>
+    <text x="320" y="56" font-size="30" font-weight="900" text-anchor="middle" fill="#FFFFFF">1단계 — 영어 내신 + 출결</text>
+
+    <text x="40" y="130" font-size="20" font-weight="900" fill="#0E1B3D">평가 항목</text>
+    <line x1="40" y1="142" x2="600" y2="142" stroke="#E2E8F0" stroke-width="2"/>
+
+    <g transform="translate(40, 170)">
+      <rect width="560" height="110" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="2"/>
+      <text x="30" y="42" font-size="22" font-weight="900" fill="#1E40AF">📚 영어 내신 (중2~중3)</text>
+      <text x="30" y="76" font-size="18" fill="#475569">중2 1·2학기 + 중3 1학기</text>
+      <text x="30" y="100" font-size="18" fill="#475569">영어 성적</text>
+      <text x="530" y="80" font-size="40" font-weight="900" text-anchor="end" fill="#DC2626">160점</text>
+    </g>
+
+    <g transform="translate(40, 300)">
+      <rect width="560" height="80" rx="14" fill="#FEF3C7" stroke="#FCD34D" stroke-width="2"/>
+      <text x="30" y="42" font-size="22" font-weight="900" fill="#92400E">📅 출결 (감점제)</text>
+      <text x="30" y="66" font-size="17" fill="#475569">미인정 결석·지각·조퇴 일수</text>
+    </g>
+
+    <g transform="translate(40, 400)">
+      <text x="0" y="0" font-size="18" font-weight="900" fill="#0E1B3D">▶ 선발 방식</text>
+      <text x="0" y="32" font-size="18" fill="#334155">• 모집정원의 <tspan font-weight="900" fill="#DC2626">1.5~2배수</tspan>가 2단계 진출</text>
+      <text x="0" y="62" font-size="18" fill="#334155">• 영어 성적이 사실상 절대적 기준</text>
+      <text x="0" y="92" font-size="18" fill="#334155">• 다른 과목은 1단계에서 보지 <tspan font-weight="900">않음</tspan></text>
+    </g>
+  </g>
+
+  <!-- 화살표 -->
+  <g transform="translate(330, 760)">
+    <text x="30" y="40" font-size="56" fill="#2563EB" font-weight="900" text-anchor="middle">↓</text>
+    <text x="30" y="68" font-size="16" fill="#64748B" font-weight="700" text-anchor="middle">합격하면</text>
+  </g>
+
+  <!-- 2단계 박스 -->
+  <g transform="translate(40, 840)">
+    <rect width="640" height="600" rx="20" fill="#FFFFFF" stroke="#7C3AED" stroke-width="4"/>
+    <rect width="640" height="80" rx="20" fill="#7C3AED"/>
+    <text x="320" y="56" font-size="28" font-weight="900" text-anchor="middle" fill="#FFFFFF">2단계 — 자기주도학습 면접</text>
+
+    <text x="40" y="130" font-size="18" font-weight="900" fill="#0E1B3D">자기소개서 기반 심층 면접 — 4가지 평가</text>
+    <line x1="40" y1="142" x2="600" y2="142" stroke="#E2E8F0" stroke-width="2"/>
+
+    <!-- 4개 박스 2x2 -->
+    <g transform="translate(40, 170)">
+      <rect width="270" height="100" rx="14" fill="#EDE9FE" stroke="#C4B5FD" stroke-width="2"/>
+      <text x="135" y="46" font-size="22" font-weight="900" text-anchor="middle" fill="#5B21B6">① 자기주도학습</text>
+      <text x="135" y="78" font-size="15" text-anchor="middle" fill="#475569">스스로 공부 과정·독서</text>
+    </g>
+    <g transform="translate(330, 170)">
+      <rect width="270" height="100" rx="14" fill="#EDE9FE" stroke="#C4B5FD" stroke-width="2"/>
+      <text x="135" y="46" font-size="22" font-weight="900" text-anchor="middle" fill="#5B21B6">② 지원동기</text>
+      <text x="135" y="78" font-size="15" text-anchor="middle" fill="#475569">왜 이 학교인가</text>
+    </g>
+    <g transform="translate(40, 290)">
+      <rect width="270" height="100" rx="14" fill="#EDE9FE" stroke="#C4B5FD" stroke-width="2"/>
+      <text x="135" y="46" font-size="22" font-weight="900" text-anchor="middle" fill="#5B21B6">③ 진로계획</text>
+      <text x="135" y="78" font-size="15" text-anchor="middle" fill="#475569">고교 후 계획·진로</text>
+    </g>
+    <g transform="translate(330, 290)">
+      <rect width="270" height="100" rx="14" fill="#EDE9FE" stroke="#C4B5FD" stroke-width="2"/>
+      <text x="135" y="46" font-size="22" font-weight="900" text-anchor="middle" fill="#5B21B6">④ 인성</text>
+      <text x="135" y="78" font-size="15" text-anchor="middle" fill="#475569">봉사·배려·공동체</text>
+    </g>
+
+    <g transform="translate(40, 420)">
+      <text x="0" y="0" font-size="18" font-weight="900" fill="#0E1B3D">▶ 면접 진행 방식</text>
+      <text x="0" y="32" font-size="17" fill="#334155">• 자기소개서 기반 심층 질문</text>
+      <text x="0" y="62" font-size="17" fill="#334155">• <tspan font-weight="900">사실 확인 + 심화 질문</tspan></text>
+      <text x="0" y="92" font-size="17" fill="#334155">• <tspan font-weight="900" fill="#DC2626">진정성·구체성</tspan>이 결정적</text>
+    </g>
+
+    <g transform="translate(40, 540)">
+      <rect width="560" height="50" rx="12" fill="#F3E8FF" stroke="#D8B4FE" stroke-width="2"/>
+      <text x="280" y="32" font-size="18" font-weight="900" text-anchor="middle" fill="#6B21A8">⚡ 중1부터 '경험' 만들어 두기</text>
+    </g>
+  </g>
+
+  <text x="360" y="1470" font-size="14" text-anchor="middle" fill="#94A3B8" font-style="italic">파란수학학원 몰입관</text>
+</svg>
