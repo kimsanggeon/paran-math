@@ -335,7 +335,8 @@ function problemBlock(p, i, math) {
     out.push(P([img], { alignment: AlignmentType.CENTER, spacing: { after: 100 }, keepNext: !!choices.length }));
   }
   // 보기는 한 단 안에 모아 둔다 (마지막 보기 전까지 '다음과 같은 쪽')
-  choices.forEach((c, k) => out.push(P(richRuns(c, math, { size: 20 }), { spacing: { after: 40 }, indent: { left: 200 }, keepNext: k < choices.length - 1 })));
+  //   보기 사이 간격을 일정하게 넉넉히 (분수 보기의 분모·분자가 위아래로 닿지 않게: 줄 높이 최소 16pt + 뒤 5pt)
+  choices.forEach((c, k) => out.push(P(richRuns(c, math, { size: 20 }), { spacing: { before: 0, after: 100, line: 320, lineRule: 'atLeast' }, indent: { left: 200 }, keepNext: k < choices.length - 1 })));
   return out;   // 풀이 공간은 문제 칸의 높이(아래 problemGrid)가 맡는다
 }
 
